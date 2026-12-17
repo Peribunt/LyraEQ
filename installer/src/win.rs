@@ -15,14 +15,36 @@ type Hkey = isize;
 
 const HKEY_LOCAL_MACHINE: Hkey = 0x80000002u32 as i32 as isize;
 const KEY_READ: u32 = 0x20019;
+const KEY_WRITE: u32 = 0x20006;
+const KEY_QUERY_VALUE: u32 = 0x0001;
+const KEY_SET_VALUE: u32 = 0x0002;
+const KEY_DELETE: u32 = 0x0001_0000;
 const KEY_ALL_ACCESS: u32 = 0x000F_003F;
 const KEY_WOW64_64KEY: u32 = 0x0100;
+const READ_CONTROL: u32 = 0x0002_0000;
+const WRITE_DAC: u32 = 0x0004_0000;
+const WRITE_OWNER: u32 = 0x0008_0000;
+const DACL_SECURITY_INFORMATION: u32 = 0x0000_0004;
+const OWNER_SECURITY_INFORMATION: u32 = 0x0000_0001;
+const SE_PRIVILEGE_ENABLED: u32 = 0x0000_0002;
+const TOKEN_ADJUST_PRIVILEGES: u32 = 0x0020;
+const TOKEN_QUERY: u32 = 0x0008;
+const TRUSTEE_IS_SID: u32 = 0;
+const TRUSTEE_IS_GROUP: u32 = 2;
+const SET_ACCESS: u32 = 2;
+const SUB_CONTAINERS_AND_OBJECTS_INHERIT: u32 = 0x3;
+const SECURITY_DESCRIPTOR_REVISION: u32 = 1;
+const SECURITY_DESCRIPTOR_MIN_LENGTH: usize = 40;
+const SECURITY_BUILTIN_DOMAIN_RID: u32 = 0x20;
+const DOMAIN_ALIAS_RID_ADMINS: u32 = 0x220;
 const REG_SZ: u32 = 1;
 const REG_EXPAND_SZ: u32 = 2;
 const REG_DWORD: u32 = 4;
 const REG_MULTI_SZ: u32 = 7;
 const ERROR_SUCCESS: i32 = 0;
+const ERROR_INSUFFICIENT_BUFFER: i32 = 122;
 const ERROR_MORE_DATA: i32 = 234;
+const LMEM_ZEROINIT: u32 = 0x0040;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const MB_OK: u32 = 0x0000_0000;
 const MB_YESNO: u32 = 0x0000_0004;
@@ -112,6 +134,76 @@ extern "system" {
         lpftlastwritetime: *mut c_void,
     ) -> i32;
     fn RegCloseKey(hkey: Hkey) -> i32;
+    fn RegGetKeySecurity(
+        hkey: Hkey,
+        securityinformation: u32,
+        psecuritydescriptor: *mut c_void,
+        lpcbsecuritydescriptor: *mut u32,
+    ) -> i32;
+    fn RegSetKeySecurity(
+        hkey: Hkey,
+        securityinformation: u32,
+        psecuritydescriptor: *mut c_void,
+    ) -> i32;
+    fn OpenProcessToken(
+        processhandle: *mut c_void,
+        desiredaccess: u32,
+        tokenhandle: *mut *mut c_void,
+    ) -> i32;
+    fn LookupPrivilegeValueW(
+        lpsystemname: *const u16,
+        lpname: *const u16,
+        lpluid: *mut Luid,
+    ) -> i32;
+    fn AdjustTokenPrivileges(
+        tokenhandle: *mut c_void,
+        disableallprivileges: i32,
+        newstate: *const TokenPrivileges,
+        bufferlength: u32,
+        previousstate: *mut c_void,
+        returnlength: *mut u32,
+    ) -> i32;
+    fn AllocateAndInitializeSid(
+        pidentifierauthority: *const SidIdentifierAuthority,
+        nsubauthority: u8,
+        subauthority0: u32,
+        subauthority1: u32,
+        subauthority2: u32,
+        subauthority3: u32,
+        subauthority4: u32,
+        subauthority5: u32,
+        subauthority6: u32,
+        subauthority7: u32,
+        psid: *mut *mut c_void,
+    ) -> i32;
+    fn FreeSid(psid: *mut c_void) -> *mut c_void;
+    fn GetSecurityDescriptorDacl(
+        psecuritydescriptor: *mut c_void,
+        lpdaclpresents: *mut i32,
+        ppdacl: *mut *mut c_void,
+        lpdacldefaulted: *mut i32,
+    ) -> i32;
+    fn InitializeSecurityDescriptor(
+        psecuritydescriptor: *mut c_void,
+        dwrevision: u32,
+    ) -> i32;
+    fn SetSecurityDescriptorOwner(
+        psecuritydescriptor: *mut c_void,
+        powner: *mut c_void,
+        bownerdefaulted: i32,
+    ) -> i32;
+    fn SetSecurityDescriptorDacl(
+        psecuritydescriptor: *mut c_void,
+        bdaclpresent: i32,
+        pdacl: *mut c_void,
+        bdacldefaulted: i32,
+    ) -> i32;
+    fn SetEntriesInAclW(
+        ulc: u32,
+        pexplicitentries: *const ExplicitAccessW,
+        poldexplicitentries: *mut c_void,
+        pnewacl: *mut *mut c_void,
+    ) -> u32;
 }
 
 #[link(name = "shell32")]
@@ -147,6 +239,50 @@ struct WinSystemTime {
 #[link(name = "kernel32")]
 extern "system" {
     fn GetLocalTime(lpSystemTime: *mut WinSystemTime);
+    fn GetCurrentProcess() -> *mut c_void;
+    fn CloseHandle(hObject: *mut c_void) -> i32;
+    fn LocalAlloc(uFlags: u32, uBytes: usize) -> *mut c_void;
+    fn LocalFree(hMem: *mut c_void) -> *mut c_void;
+}
+
+#[repr(C)]
+struct SidIdentifierAuthority {
+    value: [u8; 6],
+}
+
+#[repr(C)]
+struct TrusteeW {
+    multiple_trustee: *mut c_void,
+    multiple_trustee_operation: u32,
+    trustee_form: u32,
+    trustee_type: u32,
+    name: *mut u16,
+}
+
+#[repr(C)]
+struct ExplicitAccessW {
+    access_permissions: u32,
+    access_mode: u32,
+    inheritance: u32,
+    trustee: TrusteeW,
+}
+
+#[repr(C)]
+struct Luid {
+    low: u32,
+    high: u32,
+}
+
+#[repr(C)]
+struct LuidAndAttributes {
+    luid: Luid,
+    attributes: u32,
+}
+
+#[repr(C)]
+struct TokenPrivileges {
+    privilege_count: u32,
+    privileges: [LuidAndAttributes; 1],
 }
 
 pub fn local_timestamp() -> String {
@@ -254,65 +390,61 @@ impl RegKey {
     }
 
     fn open_write(path: &str) -> Option<RegKey> {
-        const KEY_DELETE: u32 = 0x0001_0000;
-        Self::open_with_access(path, KEY_READ | 0x0000_0006 | KEY_DELETE | KEY_WOW64_64KEY)
+        Self::open_with_access(
+            path,
+            KEY_QUERY_VALUE | KEY_SET_VALUE | KEY_WOW64_64KEY,
+        )
+    }
+
+    fn open_manage(path: &str) -> Option<RegKey> {
+        Self::open_with_access(path, KEY_READ | KEY_SET_VALUE | KEY_WOW64_64KEY)
+    }
+
+    fn open_delete(path: &str) -> Option<RegKey> {
+        Self::open_with_access(path, KEY_READ | KEY_WRITE | KEY_DELETE | KEY_WOW64_64KEY)
     }
 
     fn open_with_access(path: &str, access: u32) -> Option<RegKey> {
-        let mut handle = HKEY_LOCAL_MACHINE;
-        let mut owned: Option<RegKey> = None;
-        for segment in path.split('\\').filter(|part| !part.is_empty()) {
-            let segment_w = wide(segment);
-            let mut next: Hkey = 0;
-            let status = unsafe {
-                RegOpenKeyExW(
-                    handle,
-                    segment_w.as_ptr(),
-                    0,
-                    access,
-                    &mut next,
-                )
-            };
-            if status != ERROR_SUCCESS {
-                return None;
-            }
-            let previous = owned.take();
-            drop(previous);
-            owned = Some(RegKey(next));
-            handle = next;
+        let path_w = wide(path);
+        let mut handle: Hkey = 0;
+        let status = unsafe {
+            RegOpenKeyExW(
+                HKEY_LOCAL_MACHINE,
+                path_w.as_ptr(),
+                0,
+                access,
+                &mut handle,
+            )
+        };
+        if status == ERROR_SUCCESS {
+            Some(RegKey(handle))
+        } else {
+            None
         }
-        owned
     }
 
     fn create(path: &str) -> Result<RegKey, String> {
-        let mut handle = HKEY_LOCAL_MACHINE;
-        let mut owned: Option<RegKey> = None;
-        for segment in path.split('\\').filter(|part| !part.is_empty()) {
-            let segment_w = wide(segment);
-            let mut next: Hkey = 0;
-            let mut disposition: u32 = 0;
-            let status = unsafe {
-                RegCreateKeyExW(
-                    handle,
-                    segment_w.as_ptr(),
-                    0,
-                    null(),
-                    0,
-                    KEY_ALL_ACCESS | KEY_WOW64_64KEY,
-                    null_mut(),
-                    &mut next,
-                    &mut disposition,
-                )
-            };
-            if status != ERROR_SUCCESS {
-                return Err(format!("RegCreateKeyExW({}) failed: {}", path, status));
-            }
-            let previous = owned.take();
-            drop(previous);
-            owned = Some(RegKey(next));
-            handle = next;
+        let path_w = wide(path);
+        let mut handle: Hkey = 0;
+        let mut disposition: u32 = 0;
+        let status = unsafe {
+            RegCreateKeyExW(
+                HKEY_LOCAL_MACHINE,
+                path_w.as_ptr(),
+                0,
+                null(),
+                0,
+                KEY_READ | KEY_WRITE | KEY_WOW64_64KEY,
+                null_mut(),
+                &mut handle,
+                &mut disposition,
+            )
+        };
+        if status == ERROR_SUCCESS {
+            Ok(RegKey(handle))
+        } else {
+            Err(format!("RegCreateKeyExW({}) failed: {}", path, status))
         }
-        owned.ok_or_else(|| format!("empty registry path: {}", path))
     }
 
     fn raw_value(&self, name: &str) -> Option<(u32, Vec<u8>)> {
@@ -484,6 +616,255 @@ impl RegKey {
     }
 }
 
+fn enable_privilege(privilege_name: &str) -> bool {
+    let mut token: *mut c_void = null_mut();
+    let opened = unsafe {
+        OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+            &mut token,
+        )
+    };
+    if opened == 0 {
+        return false;
+    }
+    let name_w = wide(privilege_name);
+    let mut luid = Luid { low: 0, high: 0 };
+    let looked_up = unsafe { LookupPrivilegeValueW(null(), name_w.as_ptr(), &mut luid) } != 0;
+    let mut adjusted = false;
+    if looked_up {
+        let privileges = TokenPrivileges {
+            privilege_count: 1,
+            privileges: [LuidAndAttributes {
+                luid,
+                attributes: SE_PRIVILEGE_ENABLED,
+            }],
+        };
+        adjusted = unsafe {
+            AdjustTokenPrivileges(token, 0, &privileges, 0, null_mut(), null_mut())
+        } != 0;
+    }
+    unsafe {
+        CloseHandle(token);
+    }
+    adjusted
+}
+
+fn allocate_administrators_sid() -> Option<*mut c_void> {
+    let authority = SidIdentifierAuthority {
+        value: [0, 0, 0, 0, 0, 5],
+    };
+    let mut sid: *mut c_void = null_mut();
+    let status = unsafe {
+        AllocateAndInitializeSid(
+            &authority,
+            2,
+            SECURITY_BUILTIN_DOMAIN_RID,
+            DOMAIN_ALIAS_RID_ADMINS,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            &mut sid,
+        )
+    };
+    if status == 0 {
+        None
+    } else {
+        Some(sid)
+    }
+}
+
+fn take_registry_key_ownership(path: &str) -> Result<(), String> {
+    enable_privilege("SeTakeOwnershipPrivilege");
+    let key = RegKey::open_with_access(path, WRITE_OWNER | KEY_WOW64_64KEY)
+        .ok_or_else(|| format!("open {} with WRITE_OWNER failed", path))?;
+    let sid = allocate_administrators_sid()
+        .ok_or_else(|| "AllocateAndInitializeSid(Administrators) failed".to_string())?;
+    let sd = unsafe { LocalAlloc(LMEM_ZEROINIT, SECURITY_DESCRIPTOR_MIN_LENGTH) };
+    if sd.is_null() {
+        unsafe {
+            let _ = FreeSid(sid);
+        }
+        return Err("LocalAlloc(security descriptor) failed".to_string());
+    }
+    let initialized =
+        unsafe { InitializeSecurityDescriptor(sd, SECURITY_DESCRIPTOR_REVISION) } != 0;
+    let owner_set = initialized && unsafe { SetSecurityDescriptorOwner(sd, sid, 0) } != 0;
+    let status = if owner_set {
+        unsafe { RegSetKeySecurity(key.0, OWNER_SECURITY_INFORMATION, sd) }
+    } else {
+        -1
+    };
+    unsafe {
+        let _ = LocalFree(sd);
+        let _ = FreeSid(sid);
+    }
+    if status == ERROR_SUCCESS {
+        Ok(())
+    } else {
+        Err(format!("taking ownership of {} failed: {}", path, status))
+    }
+}
+
+fn make_registry_key_writable(path: &str) -> Result<(), String> {
+    let key = RegKey::open_with_access(path, READ_CONTROL | WRITE_DAC | KEY_WOW64_64KEY)
+        .ok_or_else(|| format!("open {} with WRITE_DAC failed", path))?;
+    let mut size: u32 = 0;
+    let status = unsafe {
+        RegGetKeySecurity(key.0, DACL_SECURITY_INFORMATION, null_mut(), &mut size)
+    };
+    if status != ERROR_SUCCESS && status != ERROR_INSUFFICIENT_BUFFER {
+        return Err(format!("RegGetKeySecurity({}) failed: {}", path, status));
+    }
+    if size == 0 {
+        size = 1;
+    }
+    let old_sd = unsafe { LocalAlloc(LMEM_ZEROINIT, size as usize) };
+    if old_sd.is_null() {
+        return Err("LocalAlloc(old security descriptor) failed".to_string());
+    }
+    let status = unsafe {
+        RegGetKeySecurity(key.0, DACL_SECURITY_INFORMATION, old_sd, &mut size)
+    };
+    if status != ERROR_SUCCESS {
+        unsafe {
+            let _ = LocalFree(old_sd);
+        }
+        return Err(format!("RegGetKeySecurity({}) failed: {}", path, status));
+    }
+    let mut acl_present = 0;
+    let mut old_acl: *mut c_void = null_mut();
+    let mut acl_defaulted = 0;
+    let got_acl = unsafe {
+        GetSecurityDescriptorDacl(old_sd, &mut acl_present, &mut old_acl, &mut acl_defaulted)
+    } != 0;
+    if !got_acl {
+        unsafe {
+            let _ = LocalFree(old_sd);
+        }
+        return Err(format!(
+            "GetSecurityDescriptorDacl({}) failed",
+            path
+        ));
+    }
+    let sid = match allocate_administrators_sid() {
+        Some(sid) => sid,
+        None => {
+            unsafe {
+                let _ = LocalFree(old_sd);
+            }
+            return Err("AllocateAndInitializeSid(Administrators) failed".to_string());
+        }
+    };
+    let entries = ExplicitAccessW {
+        access_permissions: KEY_ALL_ACCESS,
+        access_mode: SET_ACCESS,
+        inheritance: SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+        trustee: TrusteeW {
+            multiple_trustee: null_mut(),
+            multiple_trustee_operation: 0,
+            trustee_form: TRUSTEE_IS_SID,
+            trustee_type: TRUSTEE_IS_GROUP,
+            name: sid as *mut u16,
+        },
+    };
+    let mut new_acl: *mut c_void = null_mut();
+    let acl_status =
+        unsafe { SetEntriesInAclW(1, &entries, old_acl, &mut new_acl) };
+    if acl_status != 0 {
+        unsafe {
+            let _ = FreeSid(sid);
+            let _ = LocalFree(old_sd);
+        }
+        return Err(format!("SetEntriesInAclW({}) failed: {}", path, acl_status));
+    }
+    let sd = unsafe { LocalAlloc(LMEM_ZEROINIT, SECURITY_DESCRIPTOR_MIN_LENGTH) };
+    if sd.is_null() {
+        unsafe {
+            let _ = LocalFree(new_acl);
+            let _ = FreeSid(sid);
+            let _ = LocalFree(old_sd);
+        }
+        return Err("LocalAlloc(new security descriptor) failed".to_string());
+    }
+    let initialized =
+        unsafe { InitializeSecurityDescriptor(sd, SECURITY_DESCRIPTOR_REVISION) } != 0;
+    let dacl_set =
+        initialized && unsafe { SetSecurityDescriptorDacl(sd, 1, new_acl, 0) } != 0;
+    let status = if dacl_set {
+        unsafe { RegSetKeySecurity(key.0, DACL_SECURITY_INFORMATION, sd) }
+    } else {
+        -1
+    };
+    unsafe {
+        let _ = LocalFree(sd);
+        let _ = LocalFree(new_acl);
+        let _ = FreeSid(sid);
+        let _ = LocalFree(old_sd);
+    }
+    if status == ERROR_SUCCESS {
+        Ok(())
+    } else {
+        Err(format!("making {} writable failed: {}", path, status))
+    }
+}
+
+fn open_fx_key_for_write(path: &str) -> Option<RegKey> {
+    if let Some(key) = RegKey::open_write(path) {
+        return Some(key);
+    }
+    if make_registry_key_writable(path).is_ok() {
+        if let Some(key) = RegKey::open_write(path) {
+            return Some(key);
+        }
+    }
+    if take_registry_key_ownership(path).is_ok() && make_registry_key_writable(path).is_ok() {
+        if let Some(key) = RegKey::open_write(path) {
+            return Some(key);
+        }
+    }
+    None
+}
+
+fn create_fx_key(fx_path: &str, device_path: &str) -> Result<RegKey, String> {
+    match RegKey::create(fx_path) {
+        Ok(key) => Ok(key),
+        Err(first_error) => {
+            take_registry_key_ownership(device_path).map_err(|error| {
+                format!(
+                    "create {}: {} (ownership fallback failed: {})",
+                    fx_path, first_error, error
+                )
+            })?;
+            make_registry_key_writable(device_path).map_err(|error| {
+                format!(
+                    "create {}: {} (writable fallback failed: {})",
+                    fx_path, first_error, error
+                )
+            })?;
+            RegKey::create(fx_path).map_err(|error| {
+                format!(
+                    "create {}: {} (after permission fallback; initial error: {})",
+                    fx_path, error, first_error
+                )
+            })
+        }
+    }
+}
+
+fn open_key_for_delete(path: &str) -> Option<RegKey> {
+    if let Some(key) = RegKey::open_delete(path) {
+        return Some(key);
+    }
+    if take_registry_key_ownership(path).is_ok() && make_registry_key_writable(path).is_ok() {
+        return RegKey::open_delete(path);
+    }
+    None
+}
+
 fn delete_reg_tree(path: &str) -> bool {
     if let Some(key) = RegKey::open(path) {
         let children = key.subkeys();
@@ -493,7 +874,7 @@ fn delete_reg_tree(path: &str) -> bool {
         }
     }
     if let Some((parent, name)) = path.rsplit_once('\\') {
-        if let Some(key) = RegKey::open_write(parent) {
+        if let Some(key) = open_key_for_delete(parent) {
             let name_w = wide(name);
             let status = unsafe {
                 RegDeleteKeyExW(key.0, name_w.as_ptr(), KEY_WOW64_64KEY, 0)
@@ -744,8 +1125,12 @@ pub fn uninstall_device(device: &AudioDevice) -> Result<(), String> {
             .map(|name| child.get_string(name))
             .collect();
         if original.first().and_then(|value| value.as_deref()) == Some("!KEY") {
-            delete_reg_tree(&fx_path);
-        } else if let Some(fx) = RegKey::open_write(&fx_path) {
+            if !delete_reg_tree(&fx_path) && RegKey::open(&fx_path).is_some() {
+                return Err(format!("cannot delete registry key {}", fx_path));
+            }
+        } else {
+            let fx = open_fx_key_for_write(&fx_path)
+                .ok_or_else(|| format!("cannot open registry key {} for writing", fx_path))?;
             for (name, value) in APO_VALUE_NAMES.iter().zip(original.iter()) {
                 match value.as_deref() {
                     Some("!VALUE") | Some("!KEY") | None => fx.delete_value(name),
@@ -753,7 +1138,9 @@ pub fn uninstall_device(device: &AudioDevice) -> Result<(), String> {
                 }
             }
         }
-    } else if let Some(fx) = RegKey::open_write(&fx_path) {
+    } else if RegKey::open(&fx_path).is_some() {
+        let fx = open_fx_key_for_write(&fx_path)
+            .ok_or_else(|| format!("cannot open registry key {} for writing", fx_path))?;
         for name in APO_VALUE_NAMES {
             if let Some(value) = fx.get_string(name) {
                 if guid_is_ours(&value) {
@@ -763,7 +1150,7 @@ pub fn uninstall_device(device: &AudioDevice) -> Result<(), String> {
         }
     }
     delete_reg_tree(&child_path);
-    if let Some(parent) = RegKey::open_write(CHILD_APO_KEY) {
+    if let Some(parent) = RegKey::open_manage(CHILD_APO_KEY) {
         parent.delete_value(&device.id);
         if parent.subkeys().is_empty() {
             drop(parent);
@@ -790,7 +1177,11 @@ pub fn install_device(device: &AudioDevice) -> Result<(), String> {
     let child_path = format!("{}\\{}", CHILD_APO_KEY, device.id);
 
     let fx_existed = RegKey::open(&fx_path).is_some();
-    let existing_fx = if fx_existed { RegKey::open_write(&fx_path) } else { None };
+    let existing_fx = if fx_existed {
+        open_fx_key_for_write(&fx_path)
+    } else {
+        None
+    };
     if fx_existed && existing_fx.is_none() {
         return Err(format!("cannot open registry key {} for writing", fx_path));
     }
@@ -918,7 +1309,7 @@ pub fn install_device(device: &AudioDevice) -> Result<(), String> {
     let fx = if let Some(key) = existing_fx {
         key
     } else {
-        let key = RegKey::create(&fx_path)?;
+        let key = create_fx_key(&fx_path, &device_path)?;
         key.set_string(FX_TITLE_NAME, "Equalizer APO")?;
         key
     };
@@ -1091,5 +1482,25 @@ pub fn show_warning(title: &str, text: &str) {
             title_w.as_ptr(),
             MB_OK | MB_ICONWARNING,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opens_existing_fxproperties_with_minimal_write_access() {
+        let Some(device) = enumerate_devices().into_iter().find(|device| !device.input) else {
+            return;
+        };
+        let path = format!("{}\\FxProperties", device.registry_path());
+        if RegKey::open(&path).is_some() {
+            assert!(
+                RegKey::open_write(&path).is_some(),
+                "open_write must not request DELETE or CREATE_SUB_KEY on {}",
+                path
+            );
+        }
     }
 }

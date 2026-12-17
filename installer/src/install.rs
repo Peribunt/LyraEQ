@@ -382,8 +382,18 @@ fn run_install(plan: &InstallPlan, sender: &std::sync::mpsc::Sender<InstallEvent
         emit_progress(sender, percent, format!("Configuring {}", selection.device.name));
         let installed = win::device_is_installed(&selection.device);
         if selection.selected {
-            win::install_device(&selection.device)?;
-            emit_log(sender, format!("{}: enabled for Lyra EQ", selection.device.name));
+            if installed {
+                emit_log(
+                    sender,
+                    format!(
+                        "{}: existing Equalizer APO device configuration preserved",
+                        selection.device.name
+                    ),
+                );
+            } else {
+                win::install_device(&selection.device)?;
+                emit_log(sender, format!("{}: enabled for Lyra EQ", selection.device.name));
+            }
         } else if installed {
             win::uninstall_device(&selection.device)?;
             emit_log(sender, format!("{}: removed Equalizer APO support", selection.device.name));

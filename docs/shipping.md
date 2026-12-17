@@ -74,14 +74,21 @@ The wizard follows the Equalizer APO setup flow with Lyra EQ branding:
    - registers `EqualizerAPO.dll` with `regsvr32 /s` and writes
      `HKLM\SOFTWARE\EqualizerAPO` (`InstallPath`, `ConfigPath`, `EnableTrace`,
      `Start Menu Folder`) and `DisableProtectedAudioDG = 1`,
-   - configures each selected endpoint using the same registry model as
-     Equalizer APO Device Selector: `FxProperties` APO GUIDs
+   - preserves existing Equalizer APO device registrations for endpoints that
+     are already enabled and remain selected, avoiding unnecessary
+     `FxProperties` writes during an engine upgrade,
+   - configures newly selected or deselected endpoints using the same registry
+     model as Equalizer APO Device Selector: `FxProperties` APO GUIDs
      (`EACD2258-FCAC-4FF4-B36D-419E924A6D79` pre-mix /
      `EC1CC9CE-FAED-4822-828A-82A81A6F018F` post-mix), `Child APOs\<deviceGuid>`
      backup values (`Version = 2`, `PreMixChild`, `PostMixChild`,
      `AllowSilentBufferModification = false`), choosing LFX/GFX, SFX/MFX or
      SFX/EFX per device and restoring original APOs for unchecked installed
-     devices,
+     devices. Endpoint `FxProperties` handles are opened with only
+     `KEY_QUERY_VALUE | KEY_SET_VALUE` (matching the limited
+     `Administrators: SetValue, ReadKey` ACL used by Windows Audio), with a
+     take-ownership/make-writable fallback when creating a missing key or when
+     the key ACL is otherwise insufficient,
    - creates shortcuts and the uninstall entry
      `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\LyraEQ`,
    - restarts `Audiosrv` and removes `.old` replaced files when possible.
