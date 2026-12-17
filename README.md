@@ -6,6 +6,51 @@
 
 Self-contained workspace with a SIMD-optimized EqualizerAPO 1.4.2 source tree, measured Release x64 builds, and a real-time unlimited-band EQ UI.
 
+## Linux
+
+Build the native Studio app with a current stable Rust toolchain, a C linker and
+pkg-config. The GUI supports Wayland and X11 with OpenGL. Install your desktop's
+xdg-desktop-portal backend for native file dialogs.
+
+```sh
+cd studio
+cargo build --locked --release
+./target/release/lyra-eq
+```
+
+### Live audio
+
+Use PipeWire with WirePlumber and the commands `pw-cat`, `wpctl` and GNU
+`stdbuf`. On Arch these come from `pipewire-audio` / `pipewire`, `wireplumber`
+and `coreutils`. PulseAudio clients can use `pipewire-pulse`. A standalone
+PulseAudio or ALSA setup can still run the editor and export configs.
+
+1. Select your speakers or headphones as the default output.
+2. Click **Start PipeWire EQ** in the menu bar.
+3. Route individual apps to **Lyra EQ** in sound settings or select it as the
+   default output. Start at low volume and reduce preamp gain for boosted bands.
+4. Keep Studio open. **Bypass** passes the stereo signal through. **Stop PipeWire EQ**
+   removes the virtual output. Stop and restart EQ to change the playback device.
+
+The Linux engine processes stereo at 48 kHz. PipeWire handles device sample-rate
+conversion. It uses Studio's parametric filters, a 4096-tap FIR for graphic EQ,
+and four-path room convolution with optional dry mix. Changes take effect after
+the editor saves. Processing adds latency, especially in graphic EQ mode.
+Only audio routed to Lyra EQ is processed. Room preview uses `pw-cat` and goes
+directly to the selected playback device while live EQ is running.
+
+The Windows APO, installer and automatic updater are Windows-only. Linux uses
+Studio settings directly and keeps exporting APO text and BRIR WAVs for
+interchange. It does not execute arbitrary APO directives or plug-ins.
+The default export is `~/.config/lyra-eq/config.txt` and the state directory is
+`~/.local/share/lyra-eq/`. These respect `XDG_CONFIG_HOME` and `XDG_DATA_HOME`
+or the explicit `--config` and `--data-dir` options.
+
+Run `cargo test --locked` in `studio` for unit tests. From the repository root,
+`bash tools/test_linux_audio.sh` tests signal levels, live updates and preview
+in a separate PipeWire session with a null output. It requires `dbus-run-session`,
+`pw-cli` and WirePlumber with the policy profile.
+
 ## Deliverables
 
 | Path | Contents |

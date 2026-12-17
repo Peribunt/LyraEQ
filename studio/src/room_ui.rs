@@ -174,7 +174,9 @@ impl RoomUi {
         }
     }
 
-    fn play_audio(&mut self, room: &RoomState, original_mix_enabled: bool, original_mix_db: f64) {
+    fn play_audio(&mut self, room: &RoomState, studio: &Studio) {
+        let original_mix_enabled = studio.original_mix_enabled;
+        let original_mix_db = studio.original_mix_db;
         if self.playing {
             stop_preview();
             self.playing = false;
@@ -204,12 +206,23 @@ impl RoomUi {
         let left: Vec<f32> = left.iter().map(|v| (v * gain).clamp(-1.0, 1.0)).collect();
         let right: Vec<f32> = right.iter().map(|v| (v * gain).clamp(-1.0, 1.0)).collect();
         let bytes = encode_pcm16_wav(&left, &right, response.sample_rate);
+        #[cfg(target_os = "linux")]
+        let temp = match tempfile::Builder::new().suffix(".wav").tempfile() {
+            Ok(file) => file,
+            Err(e) => {
+                self.audio_status = format!("Preview file failed: {e}");
+                return;
+            }
+        };
+        #[cfg(target_os = "linux")]
+        let path = temp.path().to_owned();
+        #[cfg(not(target_os = "linux"))]
         let path = std::env::temp_dir().join("eqapo-studio-preview.wav");
         if let Err(error) = std::fs::write(&path, &bytes) {
             self.audio_status = format!("Preview write failed: {}", error);
             return;
         }
-        match play_preview_wav(&path) {
+        match play_preview_wav(&path, studio) {
             Ok(()) => {
                 self.playing = true;
                 self.audio_status = if dry_mix {
@@ -1420,7 +1433,7 @@ impl RoomUi {
                     self.ensure_synth(&room);
                 }
                 if do_play {
-                    self.play_audio(&room, studio.original_mix_enabled, studio.original_mix_db);
+                    self.play_audio(&room, studio);
                 }
                 if do_stop {
                     self.stop_audio();
@@ -1490,7 +1503,7 @@ impl RoomUi {
                         ui.horizontal_wrapped(|ui| {
                             let mut applied = studio.room_applied;
                             if ui
-                                .checkbox(&mut applied, "Apply room circuit to all Equalizer APO audio devices")
+                                .checkbox(&mut applied, if cfg!(target_os = "linux") { "Apply room circuit to Lyra EQ and APO export" } else { "Apply room circuit to all Equalizer APO audio devices" })
                                 .changed()
                             {
                                 apply_action = Some(applied);
@@ -1511,7 +1524,7 @@ impl RoomUi {
                     match studio.set_room_applied(applied) {
                         Ok(()) => {
                             self.audio_status = if applied {
-                                "Applied to all Equalizer APO devices".to_string()
+                                if cfg!(target_os = "linux") { "Room circuit enabled".to_string() } else { "Applied to all Equalizer APO devices".to_string() }
                             } else {
                                 "Not applied".to_string()
                             };
