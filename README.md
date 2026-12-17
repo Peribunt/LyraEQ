@@ -29,7 +29,7 @@ launch-studio-native.cmd
 
 or `LyraEQ.exe [--config <config.txt>] [--data-dir <dir>] [--no-sync]`. The native app uses Rust + eframe/egui and writes the Equalizer APO config, state JSON and BRIR WAV files directly — **no HTTP server, Node.js, Edge, HTML, CSS or JavaScript** is involved. Build/test with `cd studio && cargo test && cargo build --release`; see `studio/README.md`.
 
-For shipping, run `LyraEQ-Setup.exe` (built by `tools\build_installer.cmd`). It is a self-contained Lyra EQ installation wizard with UAC elevation, license, install-folder/Start-Menu pages, **audio-device selection** for playback and capture endpoints, registry/APO registration, shortcuts, audio-service restart and an uninstaller. See `docs/shipping.md`. Preview without elevation: `LyraEQ-Setup.exe --no-elevate`.
+For shipping, run `LyraEQ-Setup.exe` (built by `tools\build_installer.cmd`). It is a self-contained Lyra EQ installation wizard with UAC elevation, license, install-folder/Start-Menu pages, **audio-device selection** for playback and capture endpoints, registry/APO registration, shortcuts, audio-service restart and an uninstaller. Existing legacy Equalizer APO installations are detected, upgraded to the refined engine bundled with Lyra EQ, and fully backed up to a sibling `*-legacy-backup-<timestamp>` folder before replacement; already-refined installs skip the backup. See `docs/shipping.md`. Preview without elevation: `LyraEQ-Setup.exe --no-elevate`.
 
 The legacy browser UI is still available with `ui\launch-studio-web.cmd` (Node loopback server + Edge app mode).
 

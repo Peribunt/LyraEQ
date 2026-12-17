@@ -13,11 +13,35 @@ The installer embeds every payload file using `include_bytes!`, so shipping only
 `LyraEQ-Setup.exe` is sufficient. No network access, Node.js, or external runtime
 is required.
 
+## Existing Equalizer APO detection and legacy upgrade
+
+Before installation, the wizard inspects the selected install folder:
+
+- **Legacy installation** — `EqualizerAPO.dll` is present but does not match the
+  refined engine embedded in the installer. Welcome, Install Location and Ready
+  pages warn that the legacy installation will be upgraded to the refined
+  Equalizer APO engine bundled with Lyra EQ. During installation, before any
+  files are replaced and before Windows Audio is stopped, the entire old install
+  folder (engine, tools, configs and subfolders) is copied to a sibling folder:
+  `<install folder>-legacy-backup-YYYYMMDD-HHMMSS` (for example
+  `C:\Program Files\EqualizerAPO-legacy-backup-20261216-210500`). The Finish page
+  shows the exact backup path.
+- **Refined installation** — `EqualizerAPO.dll` is byte-for-byte identical to the
+  refined engine embedded in the installer. The wizard reports that the refined
+  engine is already installed and skips creating a legacy backup.
+- **No existing installation** — the wizard reports a fresh refined engine
+  installation will be created.
+
+The backup is a crash-safe prerequisite: if copying the legacy installation
+fails, installation stops before modifying files or stopping the audio service.
+The uninstaller leaves sibling legacy backup folders untouched.
+
 ## Installer wizard flow
 
 The wizard follows the Equalizer APO setup flow with Lyra EQ branding:
 
-1. **Welcome** — product overview.
+1. **Welcome** — product overview and existing Equalizer APO engine status
+   (legacy upgrade + backup / refined already installed / fresh install).
 2. **License Agreement** — GNU GPL v2 text for the bundled Equalizer APO engine.
 3. **Install Location** — defaults to the existing `HKLM\SOFTWARE\EqualizerAPO`
    `InstallPath` when present, otherwise `%ProgramFiles%\Lyra EQ`. Existing
@@ -34,9 +58,11 @@ The wizard follows the Equalizer APO setup flow with Lyra EQ branding:
 6. **Installation Options** — component summary, desktop shortcut and
    launch-after-install options.
 7. **Ready to Install** — summary of install folder, Start Menu folder, selected
-   device counts and options.
+   device counts, engine status/backup notice and options.
 8. **Installing** — progress bar and live log. The installer:
    - elevates via UAC (`ShellExecuteW runas`) if not already elevated,
+   - detects an existing Equalizer APO engine and creates a full sibling backup
+     when upgrading a legacy installation (skipped for refined installs),
    - stops `Audiosrv` so runtime DLLs can be replaced safely,
    - writes `LyraEQ.exe`, `EqualizerAPO.dll`, `fftw3f.dll`,
      `fftw3f_threads.dll`, `sndfile.dll`, `License.txt`, uninstaller copy and
@@ -91,7 +117,8 @@ Run **Uninstall Lyra EQ** from the Start Menu or `<install dir>\Uninstall.exe`.
 The uninstaller restores/removes Equalizer APO device integration for all audio
 endpoints where it is installed, unregisters `EqualizerAPO.dll`, removes
 shortcuts, registry keys and known runtime files, restarts Windows Audio, and
-preserves user EQ configuration files in `<install dir>\config`.
+preserves user EQ configuration files in `<install dir>\config`. Sibling legacy
+backup folders created during an upgrade are also preserved.
 
 ## Build
 
@@ -107,6 +134,13 @@ Preview the wizard without UAC or installing anything:
 
 ```bat
 LyraEQ-Setup.exe --no-elevate
+```
+
+Preview against a specific folder (for example to check legacy-upgrade or
+refined-engine detection on a test directory):
+
+```bat
+LyraEQ-Setup.exe --no-elevate --install-dir "C:\path\to\EqualizerAPO"
 ```
 
 Normal launch requests administrator privileges so files, registry entries,

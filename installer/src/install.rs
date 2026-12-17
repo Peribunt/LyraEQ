@@ -24,10 +24,40 @@ pub struct InstallPlan {
     pub devices: Vec<DeviceSelection>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExistingEngine {
+    None,
+    Legacy { path: PathBuf },
+    Refined { path: PathBuf },
+}
+
+impl ExistingEngine {
+    pub fn path(&self) -> Option<&Path> {
+        match self {
+            ExistingEngine::None => None,
+            ExistingEngine::Legacy { path } | ExistingEngine::Refined { path } => Some(path),
+        }
+    }
+
+    pub fn is_legacy(&self) -> bool {
+        matches!(self, ExistingEngine::Legacy { .. })
+    }
+
+    pub fn is_refined(&self) -> bool {
+        matches!(self, ExistingEngine::Refined { .. })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct InstallOutcome {
+    pub previous_engine: ExistingEngine,
+    pub legacy_backup: Option<PathBuf>,
+}
+
 pub enum InstallEvent {
     Progress(u8, String),
     Log(String),
-    Done(Result<(), String>),
+    Done(Result<InstallOutcome, String>),
 }
 
 fn emit_progress(sender: &std::sync::mpsc::Sender<InstallEvent>, percent: u8, text: impl Into<String>) {
@@ -36,6 +66,127 @@ fn emit_progress(sender: &std::sync::mpsc::Sender<InstallEvent>, percent: u8, te
 
 fn emit_log(sender: &std::sync::mpsc::Sender<InstallEvent>, text: impl Into<String>) {
     let _ = sender.send(InstallEvent::Log(text.into()));
+}
+
+//
+// Inspect an installation directory and classify Equalizer APO before any files
+// are changed. Byte-for-byte equality with the embedded optimized engine is the
+// definition of "already refined".
+//
+pub fn inspect_existing_engine(install_dir: &Path) -> ExistingEngine {
+    let dll = install_dir.join("EqualizerAPO.dll");
+    if !dll.is_file() {
+        return ExistingEngine::None;
+    }
+    let refined_bytes = PAYLOAD
+        .iter()
+        .find(|file| file.relative_path.eq_ignore_ascii_case("EqualizerAPO.dll"))
+        .map(|file| file.bytes)
+        .unwrap_or(&[]);
+    let is_refined = !refined_bytes.is_empty()
+        && fs::read(&dll)
+            .map(|bytes| bytes.as_slice() == refined_bytes)
+            .unwrap_or(false);
+    if is_refined {
+        ExistingEngine::Refined {
+            path: install_dir.to_path_buf(),
+        }
+    } else {
+        ExistingEngine::Legacy {
+            path: install_dir.to_path_buf(),
+        }
+    }
+}
+
+fn backup_location_parts(install_dir: &Path) -> (PathBuf, String) {
+    let stem = install_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or("EqualizerAPO")
+        .to_string();
+    let parent = install_dir
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    (parent, stem)
+}
+
+pub fn legacy_backup_preview(install_dir: &Path) -> String {
+    let (parent, stem) = backup_location_parts(install_dir);
+    parent
+        .join(format!("{}-legacy-backup-<timestamp>", stem))
+        .to_string_lossy()
+        .to_string()
+}
+
+fn copy_directory_tree(source: &Path, destination: &Path) -> Result<(u64, u64), String> {
+    let entries = fs::read_dir(source)
+        .map_err(|error| format!("read backup source {}: {}", source.display(), error))?;
+    let mut files = 0u64;
+    let mut bytes = 0u64;
+    for entry in entries {
+        let entry = entry.map_err(|error| {
+            format!("read backup source {}: {}", source.display(), error)
+        })?;
+        let file_type = entry.file_type().map_err(|error| {
+            format!("inspect backup source {}: {}", entry.path().display(), error)
+        })?;
+        let target = destination.join(entry.file_name());
+        if file_type.is_dir() {
+            fs::create_dir_all(&target)
+                .map_err(|error| format!("create backup folder {}: {}", target.display(), error))?;
+            let (child_files, child_bytes) = copy_directory_tree(&entry.path(), &target)?;
+            files += child_files;
+            bytes += child_bytes;
+        } else if file_type.is_file() {
+            let copied = fs::copy(entry.path(), &target).map_err(|error| {
+                format!(
+                    "copy {} to backup {}: {}",
+                    entry.path().display(),
+                    target.display(),
+                    error
+                )
+            })?;
+            files += 1;
+            bytes += copied;
+        }
+    }
+    Ok((files, bytes))
+}
+
+fn create_legacy_backup(install_dir: &Path) -> Result<(PathBuf, u64, u64), String> {
+    let (parent, stem) = backup_location_parts(install_dir);
+    let timestamp = win::local_timestamp();
+    let mut backup = parent.join(format!("{}-legacy-backup-{}", stem, timestamp));
+    let mut suffix = 2u32;
+    while backup.exists() {
+        backup = parent.join(format!(
+            "{}-legacy-backup-{}-{}",
+            stem, timestamp, suffix
+        ));
+        suffix += 1;
+    }
+    fs::create_dir_all(&backup)
+        .map_err(|error| format!("create legacy backup folder {}: {}", backup.display(), error))?;
+    match copy_directory_tree(install_dir, &backup) {
+        Ok((files, bytes)) => Ok((backup, files, bytes)),
+        Err(error) => {
+            let _ = fs::remove_dir_all(&backup);
+            Err(error)
+        }
+    }
+}
+
+fn format_size(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else if bytes >= 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{} bytes", bytes)
+    }
 }
 
 fn write_file_replacing(path: &Path, bytes: &[u8]) -> Result<Option<PathBuf>, String> {
@@ -114,16 +265,61 @@ pub fn execute_install(plan: &InstallPlan, sender: &std::sync::mpsc::Sender<Inst
     let _ = sender.send(InstallEvent::Done(result));
 }
 
-fn run_install(plan: &InstallPlan, sender: &std::sync::mpsc::Sender<InstallEvent>) -> Result<(), String> {
+fn run_install(plan: &InstallPlan, sender: &std::sync::mpsc::Sender<InstallEvent>) -> Result<InstallOutcome, String> {
     let install_dir = &plan.install_dir;
-    emit_progress(sender, 4, "Preparing installation folders");
+    emit_progress(sender, 4, "Inspecting existing Equalizer APO installation");
+    let previous_engine = inspect_existing_engine(install_dir);
+    match &previous_engine {
+        ExistingEngine::Legacy { path } => emit_log(
+            sender,
+            format!(
+                "Legacy Equalizer APO installation detected at {} — it will be upgraded to the refined engine bundled with Lyra EQ",
+                path.display()
+            ),
+        ),
+        ExistingEngine::Refined { path } => emit_log(
+            sender,
+            format!(
+                "Refined Equalizer APO installation detected at {} — already using the refined engine, skipping legacy backup",
+                path.display()
+            ),
+        ),
+        ExistingEngine::None => emit_log(
+            sender,
+            "No existing Equalizer APO installation detected — installing the refined engine",
+        ),
+    }
+
+    let mut legacy_backup: Option<PathBuf> = None;
+    if previous_engine.is_legacy() {
+        emit_progress(sender, 8, "Backing up legacy Equalizer APO installation");
+        emit_log(
+            sender,
+            "Backing up the existing Equalizer APO installation before replacing any files",
+        );
+        let (backup_path, files, bytes) = create_legacy_backup(install_dir)
+            .map_err(|error| format!("back up legacy Equalizer APO installation: {}", error))?;
+        emit_log(
+            sender,
+            format!(
+                "Legacy Equalizer APO backup complete: {} files ({}) saved to {}",
+                files,
+                format_size(bytes),
+                backup_path.display()
+            ),
+        );
+        legacy_backup = Some(backup_path);
+        emit_progress(sender, 14, "Legacy Equalizer APO backup complete");
+    }
+
+    emit_progress(sender, 16, "Preparing installation folders");
     fs::create_dir_all(install_dir)
         .map_err(|error| format!("create {}: {}", install_dir.display(), error))?;
     let config_dir = install_dir.join("config");
     fs::create_dir_all(&config_dir)
         .map_err(|error| format!("create {}: {}", config_dir.display(), error))?;
 
-    emit_progress(sender, 8, "Stopping Windows Audio service");
+    emit_progress(sender, 18, "Stopping Windows Audio service");
     let mut audio_guard = AudioServiceGuard { stopped: false };
     match win::stop_audio_service() {
         Ok(()) => {
@@ -138,7 +334,7 @@ fn run_install(plan: &InstallPlan, sender: &std::sync::mpsc::Sender<InstallEvent
     for (index, file) in PAYLOAD.iter().enumerate() {
         emit_progress(
             sender,
-            15 + ((index as u32 * 40) / total_files as u32) as u8,
+            20 + ((index as u32 * 36) / total_files as u32) as u8,
             format!("Installing {}", file.relative_path),
         );
         let target = install_dir.join(file.relative_path);
@@ -147,6 +343,9 @@ fn run_install(plan: &InstallPlan, sender: &std::sync::mpsc::Sender<InstallEvent
             Ok(None) => {}
             Err(error) => return Err(error),
         }
+    }
+    if previous_engine.is_legacy() {
+        emit_log(sender, "Legacy Equalizer APO installation upgraded to the refined Lyra EQ engine");
     }
 
     emit_progress(sender, 56, "Preparing default configuration");
@@ -254,11 +453,17 @@ fn run_install(plan: &InstallPlan, sender: &std::sync::mpsc::Sender<InstallEvent
 
     emit_log(sender, "Installation complete");
     emit_progress(sender, 100, "Installation complete");
-    Ok(())
+    Ok(InstallOutcome {
+        previous_engine,
+        legacy_backup,
+    })
 }
 
 pub fn execute_uninstall(sender: Option<&std::sync::mpsc::Sender<InstallEvent>>) {
-    let result = run_uninstall(sender);
+    let result = run_uninstall(sender).map(|()| InstallOutcome {
+        previous_engine: ExistingEngine::None,
+        legacy_backup: None,
+    });
     if let Some(sender) = sender {
         let _ = sender.send(InstallEvent::Done(result));
     }
@@ -365,5 +570,81 @@ fn run_uninstall(sender: Option<&std::sync::mpsc::Sender<InstallEvent>>) -> Resu
         Ok(())
     } else {
         Err(failures.join("\n"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_legacy_and_refined_engine_and_backs_up_legacy() {
+        let base = std::env::temp_dir().join(format!(
+            "lyra-installer-engine-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let install_dir = base.join("EqualizerAPO");
+        assert_eq!(inspect_existing_engine(&install_dir), ExistingEngine::None);
+
+        fs::create_dir_all(install_dir.join("config")).unwrap();
+        fs::create_dir_all(install_dir.join("qt")).unwrap();
+        fs::write(
+            install_dir.join("EqualizerAPO.dll"),
+            b"legacy-engine-bytes",
+        )
+        .unwrap();
+        fs::write(install_dir.join("Editor.exe"), b"legacy-editor").unwrap();
+        fs::write(install_dir.join("config").join("config.txt"), b"Preamp: -1\n").unwrap();
+        fs::write(install_dir.join("qt").join("Qt6Core.dll"), b"qt").unwrap();
+
+        assert_eq!(
+            inspect_existing_engine(&install_dir),
+            ExistingEngine::Legacy {
+                path: install_dir.clone()
+            }
+        );
+        assert!(legacy_backup_preview(&install_dir).contains("-legacy-backup-<timestamp>"));
+
+        let (backup, files, bytes) = create_legacy_backup(&install_dir).unwrap();
+        assert!(backup.starts_with(&base));
+        assert!(backup
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .contains("-legacy-backup-"));
+        assert_eq!(files, 4);
+        assert!(bytes > 0);
+        assert_eq!(
+            fs::read(backup.join("EqualizerAPO.dll")).unwrap(),
+            b"legacy-engine-bytes"
+        );
+        assert_eq!(
+            fs::read(backup.join("Editor.exe")).unwrap(),
+            b"legacy-editor"
+        );
+        assert_eq!(
+            fs::read(backup.join("config").join("config.txt")).unwrap(),
+            b"Preamp: -1\n"
+        );
+        assert_eq!(
+            fs::read(backup.join("qt").join("Qt6Core.dll")).unwrap(),
+            b"qt"
+        );
+
+        let refined = PAYLOAD
+            .iter()
+            .find(|file| file.relative_path == "EqualizerAPO.dll")
+            .unwrap()
+            .bytes;
+        fs::write(install_dir.join("EqualizerAPO.dll"), refined).unwrap();
+        assert_eq!(
+            inspect_existing_engine(&install_dir),
+            ExistingEngine::Refined {
+                path: install_dir.clone()
+            }
+        );
+        let _ = fs::remove_dir_all(&base);
     }
 }

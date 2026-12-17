@@ -4,7 +4,7 @@ mod install;
 mod payload;
 mod win;
 
-use install::{DeviceSelection, InstallEvent, InstallPlan};
+use install::{DeviceSelection, ExistingEngine, InstallEvent, InstallOutcome, InstallPlan};
 use payload::{APP_VERSION, LICENSE_TEXT, PRODUCT_NAME};
 use eframe::egui;
 use egui::{
@@ -96,9 +96,11 @@ struct SetupApp {
     installer_log: Vec<String>,
     install_progress: u8,
     install_status: String,
-    install_result: Option<Result<(), String>>,
+    install_result: Option<Result<InstallOutcome, String>>,
     receiver: Option<Receiver<InstallEvent>>,
     elevated: bool,
+    engine: ExistingEngine,
+    engine_dir: String,
 }
 
 fn program_files_dir() -> PathBuf {
@@ -107,12 +109,27 @@ fn program_files_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("C:\\Program Files"))
 }
 
+fn default_install_dir() -> PathBuf {
+    let registered = win::existing_install_path().filter(|path| !path.as_os_str().is_empty());
+    if let Some(path) = &registered {
+        if path.join("EqualizerAPO.dll").is_file() {
+            return path.clone();
+        }
+    }
+    let conventional = program_files_dir().join("EqualizerAPO");
+    if conventional.join("EqualizerAPO.dll").is_file() {
+        return conventional;
+    }
+    registered.unwrap_or_else(|| program_files_dir().join("Lyra EQ"))
+}
+
 impl SetupApp {
-    fn new(elevated: bool) -> Self {
-        let existing = win::existing_install_path();
-        let install_dir = existing
+    fn new(elevated: bool, install_dir_override: Option<PathBuf>) -> Self {
+        let install_dir = install_dir_override
             .filter(|path| !path.as_os_str().is_empty())
-            .unwrap_or_else(|| program_files_dir().join("Lyra EQ"));
+            .unwrap_or_else(default_install_dir);
+        let install_text = install_dir.to_string_lossy().to_string();
+        let engine = install::inspect_existing_engine(Path::new(&install_text));
         let devices = win::enumerate_devices()
             .into_iter()
             .map(|device| DeviceSelection {
@@ -122,7 +139,7 @@ impl SetupApp {
             .collect();
         SetupApp {
             page: Page::Welcome,
-            install_dir: install_dir.to_string_lossy().to_string(),
+            install_dir: install_text.clone(),
             start_menu_folder: "Lyra EQ".to_string(),
             desktop_shortcut: true,
             launch_after_install: true,
@@ -134,6 +151,20 @@ impl SetupApp {
             install_result: None,
             receiver: None,
             elevated,
+            engine,
+            engine_dir: install_text,
+        }
+    }
+
+    fn refresh_engine_detection(&mut self) {
+        let current = self
+            .install_dir
+            .trim()
+            .trim_matches('"')
+            .to_string();
+        if current != self.engine_dir {
+            self.engine_dir = current;
+            self.engine = install::inspect_existing_engine(Path::new(&self.engine_dir));
         }
     }
 
@@ -210,7 +241,7 @@ impl SetupApp {
                 events.push(event);
             }
         }
-        let mut done: Option<Result<(), String>> = None;
+        let mut done: Option<Result<InstallOutcome, String>> = None;
         for event in events {
             match event {
                 InstallEvent::Progress(percent, text) => {
@@ -228,7 +259,7 @@ impl SetupApp {
             self.install_result = Some(result.clone());
             self.page = Page::Finish;
             match result {
-                Ok(()) => {
+                Ok(_) => {
                     self.install_progress = 100;
                     self.install_status = "Installation complete".to_string();
                 }
@@ -387,7 +418,9 @@ impl SetupApp {
             13.0,
             TEXT_SOFT,
         ));
-        ui.add_space(14.0);
+        ui.add_space(12.0);
+        engine_notice_card(ui, &self.engine);
+        ui.add_space(12.0);
         info_card(ui, |ui| {
             bullet(ui, "Choose the playback and capture audio devices Lyra EQ should process.");
             bullet(ui, "Installs LyraEQ.exe, EqualizerAPO.dll and the optimized audio runtime.");
@@ -468,6 +501,9 @@ impl SetupApp {
                 }
             }
         });
+        self.refresh_engine_detection();
+        ui.add_space(10.0);
+        engine_notice_card(ui, &self.engine);
         ui.add_space(10.0);
         let path = Path::new(self.install_dir.trim());
         if !self.install_dir.trim().is_empty() {
@@ -671,9 +707,39 @@ impl SetupApp {
                     self.selected_capture()
                 ),
             );
+            summary_row(ui, "Equalizer APO engine", engine_summary(&self.engine));
+            if self.engine.is_legacy() {
+                summary_row(ui, "Legacy backup", "Full backup before upgrade");
+            }
             summary_row(ui, "Desktop shortcut", if self.desktop_shortcut { "Yes" } else { "No" });
             summary_row(ui, "Launch after install", if self.launch_after_install { "Yes" } else { "No" });
         });
+        if let ExistingEngine::Legacy { path } = &self.engine {
+            ui.add_space(10.0);
+            info_card(ui, |ui| {
+                ui.label(body_text(
+                    "The existing legacy Equalizer APO installation will be upgraded to the refined engine bundled with Lyra EQ.",
+                    11.0,
+                    WARNING,
+                ));
+                ui.add_space(3.0);
+                ui.label(body_text(
+                    format!(
+                        "Backup destination: {}",
+                        install::legacy_backup_preview(path)
+                    ),
+                    11.0,
+                    TEXT_SOFT,
+                ));
+            });
+        } else if self.engine.is_refined() {
+            ui.add_space(10.0);
+            ui.label(body_text(
+                "The refined Equalizer APO engine is already installed — no legacy backup is required.",
+                11.0,
+                SUCCESS,
+            ));
+        }
         ui.add_space(12.0);
         if !self.elevated {
             ui.label(body_text(
@@ -749,8 +815,11 @@ impl SetupApp {
     }
 
     fn draw_finish(&mut self, ui: &mut Ui) {
-        let success = self.install_result.as_ref().map(|result| result.is_ok()).unwrap_or(false);
-        if success {
+        let outcome = match &self.install_result {
+            Some(Ok(outcome)) => Some(outcome.clone()),
+            _ => None,
+        };
+        if let Some(outcome) = outcome {
             ui.label(RichText::new("Installation complete").font(heading_font(22.0)).color(SUCCESS));
             ui.add_space(8.0);
             ui.label(body_text(
@@ -771,7 +840,27 @@ impl SetupApp {
                         self.selected_capture()
                     ),
                 );
+                summary_row(ui, "Equalizer APO engine", engine_outcome_summary(&outcome.previous_engine));
             });
+            if let Some(backup) = &outcome.legacy_backup {
+                ui.add_space(10.0);
+                info_card(ui, |ui| {
+                    ui.label(body_text(
+                        "Backup of the previous legacy Equalizer APO installation",
+                        11.5,
+                        WARNING,
+                    ));
+                    ui.add_space(3.0);
+                    ui.label(body_text(backup.to_string_lossy().to_string(), 11.0, TEXT_SOFT));
+                });
+            } else if outcome.previous_engine.is_refined() {
+                ui.add_space(10.0);
+                ui.label(body_text(
+                    "Refined Equalizer APO was already installed — no legacy backup was required.",
+                    11.0,
+                    SUCCESS,
+                ));
+            }
             ui.add_space(12.0);
             ui.checkbox(
                 &mut self.launch_after_install,
@@ -834,6 +923,7 @@ impl eframe::App for SetupApp {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         apply_dark_titlebar();
+        self.refresh_engine_detection();
         self.poll_install(ctx);
         self.draw_header(ctx);
         let (go_back, go_next, cancel, start_install, finish) = self.draw_nav(ctx);
@@ -915,6 +1005,94 @@ fn nav_button(ui: &mut Ui, text: &str, primary: bool, enabled: bool) -> egui::Re
         .corner_radius(6)
         .min_size(Vec2::new(108.0, 34.0));
     ui.add_enabled(enabled, button)
+}
+
+fn engine_summary(engine: &ExistingEngine) -> &'static str {
+    match engine {
+        ExistingEngine::Legacy { .. } => "Legacy — will be upgraded + backed up",
+        ExistingEngine::Refined { .. } => "Refined engine already installed",
+        ExistingEngine::None => "Fresh refined engine installation",
+    }
+}
+
+fn engine_outcome_summary(engine: &ExistingEngine) -> &'static str {
+    match engine {
+        ExistingEngine::Legacy { .. } => "Legacy installation upgraded to refined engine",
+        ExistingEngine::Refined { .. } => "Refined engine already installed",
+        ExistingEngine::None => "Fresh refined engine installed",
+    }
+}
+
+fn engine_notice_card(ui: &mut Ui, engine: &ExistingEngine) {
+    match engine {
+        ExistingEngine::Legacy { path } => {
+            let body = format!(
+                "Found at {}. Lyra EQ will upgrade this legacy Equalizer APO installation to the refined Equalizer APO engine that is part of Lyra EQ. A full backup of the old installation will be created before any files are replaced.",
+                path.display()
+            );
+            let detail = format!(
+                "Backup folder: {}",
+                install::legacy_backup_preview(path)
+            );
+            engine_card(
+                ui,
+                "Existing legacy Equalizer APO installation detected",
+                &body,
+                Some(&detail),
+                WARNING,
+                Color32::from_rgb(42, 31, 16),
+            );
+        }
+        ExistingEngine::Refined { path } => {
+            let body = format!(
+                "Found at {}. This installation already uses the refined Equalizer APO engine bundled with Lyra EQ, so it will be kept in place and no legacy backup is needed.",
+                path.display()
+            );
+            engine_card(
+                ui,
+                "Refined Equalizer APO installation detected",
+                &body,
+                None,
+                SUCCESS,
+                Color32::from_rgb(16, 34, 24),
+            );
+        }
+        ExistingEngine::None => {
+            engine_card(
+                ui,
+                "No existing Equalizer APO installation detected",
+                "A fresh installation using the refined Equalizer APO engine bundled with Lyra EQ will be created.",
+                None,
+                TEXT_FAINT,
+                SURFACE_SOFT,
+            );
+        }
+    }
+}
+
+fn engine_card(
+    ui: &mut Ui,
+    title: &str,
+    body: &str,
+    detail: Option<&str>,
+    accent: Color32,
+    fill: Color32,
+) {
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(Stroke::new(1.0, accent))
+        .corner_radius(8)
+        .inner_margin(Margin::same(14))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(title).font(heading_font(13.0)).color(accent));
+            ui.add_space(4.0);
+            ui.label(body_text(body, 11.5, TEXT_SOFT));
+            if let Some(detail) = detail {
+                ui.add_space(4.0);
+                ui.label(body_text(detail, 10.5, accent));
+            }
+        });
 }
 
 fn info_card(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
@@ -1122,6 +1300,10 @@ fn main() -> eframe::Result<()> {
         .unwrap_or_default();
     let uninstall_mode = args.iter().any(|arg| arg == "--uninstall") || exe_name.starts_with("uninstall");
     let no_elevate = args.iter().any(|arg| arg == "--no-elevate");
+    let install_dir_override = args
+        .windows(2)
+        .find(|pair| pair[0] == "--install-dir")
+        .map(|pair| PathBuf::from(&pair[1]));
     let elevated = win::is_elevated();
     if !elevated && !no_elevate {
         let mut pass_args = args.clone();
@@ -1174,7 +1356,7 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |creation_context| {
             configure_style(&creation_context.egui_ctx);
-            Ok(Box::new(SetupApp::new(elevated)) as Box<dyn eframe::App>)
+            Ok(Box::new(SetupApp::new(elevated, install_dir_override)) as Box<dyn eframe::App>)
         }),
     )
 }
