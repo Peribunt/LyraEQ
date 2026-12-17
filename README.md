@@ -67,6 +67,8 @@ Dispatch can be capped for testing with `EAPO_SIMD_LEVEL=scalar|sse2|avx2|avx512
 | 3 s room IR, 8 channels, 480 | 6.300% | 0.810% | 7.78× |
 | IIR cascade, 8 channels, 480 | 0.350% | 0.120% | 2.92× |
 
+![SIMD performance speedup by workload](docs/simd-speedup.svg)
+
 All 17 baseline-vs-optimized float null tests passed (worst max absolute difference `4.47e-8`; PK/IIR bit-exact) and all 12 forced-ISA dispatch checks passed. Full table and details: `docs/measurements.md`.
 
 ## Build
