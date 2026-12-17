@@ -1,5 +1,6 @@
 # Rust build outputs
 /studio/target/
+/installer/target/
 
 # Legacy browser runtime profile/cache (machine-specific)
 /ui/data/edge-profile/

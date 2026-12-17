@@ -19,8 +19,10 @@ LyraEQ.exe [--config <config.txt>] [--data-dir <dir>] [--no-sync]
 ```
 
 - Default target: `ConfigPath\config.txt` from `HKLM\SOFTWARE\EqualizerAPO`, falling back to `C:\Program Files\EqualizerAPO\config\config.txt`.
-- Default data directory: the existing workspace `ui\data` (state.json, room-state.json, room-applied.json), found relative to the executable.
+- Default data directory: the existing workspace `ui\data` when running from a repository; when installed outside the repository, Lyra EQ falls back to `%LOCALAPPDATA%\Lyra EQ` for writable state (`state.json`, room state/applied, saved configs/rooms, theme).
 - `--config` / `--data-dir` select a sandbox target and state directory.
+
+Shipped installs use `LyraEQ-Setup.exe` (source in `installer/`, details in `docs/shipping.md`). The wizard elevates via UAC, lets the user select playback/capture audio devices for Equalizer APO support, installs the optimizer runtime and Lyra EQ, and creates an uninstaller.
 
 ## Build and test
 

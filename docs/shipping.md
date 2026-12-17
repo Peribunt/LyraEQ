@@ -1,0 +1,113 @@
+# Lyra EQ shipping and installation
+
+## Deliverables
+
+| File | Purpose |
+| --- | --- |
+| `LyraEQ-Setup.exe` | Self-contained Windows x64 installation wizard (Lyra EQ + optimized Equalizer APO engine) |
+| `LyraEQ.exe` | Lyra EQ desktop application (also embedded inside the installer) |
+| `installer/` | Native Rust/egui installer source |
+| `studio/` | Lyra EQ native application source |
+
+The installer embeds every payload file using `include_bytes!`, so shipping only
+`LyraEQ-Setup.exe` is sufficient. No network access, Node.js, or external runtime
+is required.
+
+## Installer wizard flow
+
+The wizard follows the Equalizer APO setup flow with Lyra EQ branding:
+
+1. **Welcome** — product overview.
+2. **License Agreement** — GNU GPL v2 text for the bundled Equalizer APO engine.
+3. **Install Location** — defaults to the existing `HKLM\SOFTWARE\EqualizerAPO`
+   `InstallPath` when present, otherwise `%ProgramFiles%\Lyra EQ`. Existing
+   `config\config.txt` is detected and preserved.
+4. **Start Menu Folder** — default `Lyra EQ`; creates `Lyra EQ` and
+   `Uninstall Lyra EQ` shortcuts (blank skips Start Menu shortcuts).
+5. **Select Audio Devices** — enumerates playback and capture endpoints from
+   `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\{Render,Capture}`.
+   - Each endpoint has a checkbox and shows `Equalizer APO installed`,
+     `Not installed`, `Disabled` or `Unplugged`.
+   - Existing Equalizer APO devices start checked; other active devices start
+     unchecked. Buttons: Refresh, Select all playback, Select all capture, Clear.
+   - At least one device must be selected to continue.
+6. **Installation Options** — component summary, desktop shortcut and
+   launch-after-install options.
+7. **Ready to Install** — summary of install folder, Start Menu folder, selected
+   device counts and options.
+8. **Installing** — progress bar and live log. The installer:
+   - elevates via UAC (`ShellExecuteW runas`) if not already elevated,
+   - stops `Audiosrv` so runtime DLLs can be replaced safely,
+   - writes `LyraEQ.exe`, `EqualizerAPO.dll`, `fftw3f.dll`,
+     `fftw3f_threads.dll`, `sndfile.dll`, `License.txt`, uninstaller copy and
+     config template `.txt` files (never overwrites existing files),
+   - creates `config\config.txt` with `# Lyra EQ` / `Preamp: 0` if missing,
+   - grants Users modify access on `config\` with `icacls` so Lyra EQ can save
+     settings and BRIR files without elevation,
+   - registers `EqualizerAPO.dll` with `regsvr32 /s` and writes
+     `HKLM\SOFTWARE\EqualizerAPO` (`InstallPath`, `ConfigPath`, `EnableTrace`,
+     `Start Menu Folder`) and `DisableProtectedAudioDG = 1`,
+   - configures each selected endpoint using the same registry model as
+     Equalizer APO Device Selector: `FxProperties` APO GUIDs
+     (`EACD2258-FCAC-4FF4-B36D-419E924A6D79` pre-mix /
+     `EC1CC9CE-FAED-4822-828A-82A81A6F018F` post-mix), `Child APOs\<deviceGuid>`
+     backup values (`Version = 2`, `PreMixChild`, `PostMixChild`,
+     `AllowSilentBufferModification = false`), choosing LFX/GFX, SFX/MFX or
+     SFX/EFX per device and restoring original APOs for unchecked installed
+     devices,
+   - creates shortcuts and the uninstall entry
+     `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\LyraEQ`,
+   - restarts `Audiosrv` and removes `.old` replaced files when possible.
+9. **Finish** — optionally launches Lyra EQ unelevated; reboot may be required
+   if the audio service did not restart cleanly.
+
+## Installed layout
+
+```
+<install dir>\
+  LyraEQ.exe
+  Uninstall.exe              (copy of the setup executable; runs uninstall mode)
+  EqualizerAPO.dll
+  fftw3f.dll
+  fftw3f_threads.dll
+  sndfile.dll
+  License.txt
+  config\
+    config.txt               (preserved on upgrade; default created if missing)
+    example.txt, demo.txt, multichannel.txt, iir_lowpass.txt, selective_delay.txt
+```
+
+When Lyra EQ is installed outside the repository, its writable state directory
+falls back to `%LOCALAPPDATA%\Lyra EQ` (`state.json`, `room-state.json`,
+`room-applied.json`, `saved-configs.json`, `saved-rooms.json`, `ui-theme.json`).
+The active Equalizer APO config path comes from
+`HKLM\SOFTWARE\EqualizerAPO\ConfigPath` (`<install dir>\config`). Existing
+repository installs continue to use `ui\data` when the repository markers are
+present.
+
+## Uninstall
+
+Run **Uninstall Lyra EQ** from the Start Menu or `<install dir>\Uninstall.exe`.
+The uninstaller restores/removes Equalizer APO device integration for all audio
+endpoints where it is installed, unregisters `EqualizerAPO.dll`, removes
+shortcuts, registry keys and known runtime files, restarts Windows Audio, and
+preserves user EQ configuration files in `<install dir>\config`.
+
+## Build
+
+```bat
+tools\build_installer.cmd
+```
+
+The script runs `cargo test` and `cargo build --release` for `studio/`, refreshes
+`LyraEQ.exe`, builds `installer/`, and copies the result to
+`LyraEQ-Setup.exe` at the repository root.
+
+Preview the wizard without UAC or installing anything:
+
+```bat
+LyraEQ-Setup.exe --no-elevate
+```
+
+Normal launch requests administrator privileges so files, registry entries,
+audio devices and the Windows Audio service can be updated.

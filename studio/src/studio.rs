@@ -263,6 +263,23 @@ pub fn resolve_config_path(explicit: Option<PathBuf>) -> PathBuf {
     PathBuf::from("C:\\Program Files\\EqualizerAPO\\config\\config.txt")
 }
 
+fn default_user_data_dir() -> PathBuf {
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        if !local.is_empty() {
+            return PathBuf::from(local).join("Lyra EQ");
+        }
+    }
+    if let Some(roaming) = std::env::var_os("APPDATA") {
+        if !roaming.is_empty() {
+            return PathBuf::from(roaming).join("Lyra EQ");
+        }
+    }
+    std::env::current_dir()
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join("ui")
+        .join("data")
+}
+
 fn find_repo_data_dir() -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
@@ -336,7 +353,7 @@ impl Studio {
         let target_path = resolve_config_path(config_path);
         let data_dir = data_dir
             .or_else(find_repo_data_dir)
-            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")).join("ui").join("data"));
+            .unwrap_or_else(default_user_data_dir);
         fs::create_dir_all(&data_dir).map_err(|e| format!("create data dir: {}", e))?;
         let state_path = data_dir.join("state.json");
         let room_state_path = data_dir.join("room-state.json");

@@ -11,8 +11,11 @@ Self-contained workspace with a SIMD-optimized EqualizerAPO 1.4.2 source tree, m
 | `build/optimized/` | Optimized x64 `Benchmark.exe`, `EqualizerAPO.dll`, runtime DLLs |
 | `studio/` | Native Rust/egui Lyra EQ (no HTTP server or browser UI) |
 | `LyraEQ.exe` | Prebuilt native Rust Lyra EQ executable |
+| `LyraEQ-Setup.exe` | Prebuilt shipping installation wizard (Lyra EQ + optimized Equalizer APO engine + audio-device selection) |
+| `installer/` | Native Rust/egui Lyra EQ setup wizard source |
 | `ui/` | Legacy Equalizer APO Studio web UI (Node server + Edge app mode), kept for reference |
 | `tools/` | Build helper, benchmark harness, WAV generator/comparator, install scripts |
+| `docs/shipping.md` | Installer flow, payload, installed layout, uninstall behavior and build instructions |
 | `docs/measurements.md` | Full baseline-vs-optimized benchmark and null/dispatch verification report |
 | `docs/simd-implementation.md` | Implementation details, commits, verification notes and limits |
 | `docs/room-simulation.md` | Room Simulator physics model, UI workflow, persistence API, and limits |
@@ -24,16 +27,17 @@ Self-contained workspace with a SIMD-optimized EqualizerAPO 1.4.2 source tree, m
 launch-studio-native.cmd
 ```
 
-or `LyraEQ.exe [--config <config.txt>] [--data-dir <dir>] [--no-sync]`. The native app uses Rust + eframe/egui and writes the Equalizer APO config, JSON state, backups and BRIR WAV files directly — **no HTTP server, Node.js, Edge, HTML, CSS or JavaScript** is involved. Build/test with `cd studio && cargo test && cargo build --release`; see `studio/README.md`.
+or `LyraEQ.exe [--config <config.txt>] [--data-dir <dir>] [--no-sync]`. The native app uses Rust + eframe/egui and writes the Equalizer APO config, state JSON and BRIR WAV files directly — **no HTTP server, Node.js, Edge, HTML, CSS or JavaScript** is involved. Build/test with `cd studio && cargo test && cargo build --release`; see `studio/README.md`.
+
+For shipping, run `LyraEQ-Setup.exe` (built by `tools\build_installer.cmd`). It is a self-contained Lyra EQ installation wizard with UAC elevation, license, install-folder/Start-Menu pages, **audio-device selection** for playback and capture endpoints, registry/APO registration, shortcuts, audio-service restart and an uninstaller. See `docs/shipping.md`. Preview without elevation: `LyraEQ-Setup.exe --no-elevate`.
 
 The legacy browser UI is still available with `ui\launch-studio-web.cmd` (Node loopback server + Edge app mode).
 
 Capabilities:
 
-- Drag band handles on the 20 Hz–20 kHz graph; vertical drag changes gain, horizontal drag changes logarithmic frequency, scroll over a handle adjusts Q.
-- Double-click the graph to add a band at that frequency/gain; add unlimited bands with **+ Add band** (auto-spaces all band dots evenly across the 20 Hz–20 kHz log axis) or remove them individually.
-- Precise numeric editing for frequency (0.01 Hz), gain (0.01 dB), Q (0.001), filter type (`PK`, `LSC`, `HSC`, `LPQ`, `HPQ`, `BP`, `NO`, `AP`), enable/disable and global bypass.
-- Preamp control, graph dB range (±12/±24/±48 dB), presets, JSON import/export, generated-config copy, one-time backup/restore of an existing target config.
+- Drag band handles on the 20 Hz–20 kHz graph; vertical drag changes gain, horizontal drag changes logarithmic frequency, scroll over a handle adjusts Q in PEQ mode. Multi-select filter types per band (`PK`, `LSC`, `HSC`, `LPQ`, `HPQ`, `BP`, `NO`, `AP`) with per-band Q; GEQ clamped-curve mode joins points and clamps each segment to the next point.
+- Equalizer APO / Peace Equalizer curve import/export in APO notation (file or pasted text), including `Preamp`, numbered `Filter N:` lines, `Channel:` directives, `GraphicEQ`, `Include:` resolution and Peace `.peace` presets; Lossless JSON state persistence and undo/redo.
+- Write history, one-click **Flatten**, saved EQ configurations dropdown, configurable graph range (±12/±24/±48 dB), presets, generated-config copy, one-time backup/restore of an existing target config.
 - Ctrl+Z undoes the last EQ setting change (drag/wheel gestures and continuous edits are grouped).
 - Config writer coalesces changes (~120 ms), writes atomically with retry, and Equalizer APO reloads automatically with its ~10 ms crossfade.
 - Default target resolves Equalizer APO's installed `ConfigPath\config.txt`; pass `--config <file>` to target a sandbox. On first overwrite of a non-Studio file, the original is copied to `<target>.eapo-studio-backup`.
