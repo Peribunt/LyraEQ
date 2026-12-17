@@ -963,12 +963,15 @@ impl StudioApp {
             )
             .show(ctx, |ui| {
                 ui.allocate_ui_with_layout(
-                    Vec2::new(ui.available_width(), 22.0),
+                    Vec2::new(ui.available_width(), 28.0),
                     Layout::left_to_right(Align::Center),
                     |ui| {
                         ui.label(body_text("TARGET", 9.5, text_faint()));
                         let target = self.studio.target_path.display().to_string();
-                        let target_width = (ui.available_width() - 730.0).max(140.0);
+                        let target_width = (ui.available_width()
+                            - 780.0
+                            - self.peak_meter.extra_width())
+                            .max(140.0);
                         ui.allocate_ui_with_layout(
                             Vec2::new(target_width, 18.0),
                             Layout::left_to_right(Align::Center),
@@ -991,6 +994,15 @@ impl StudioApp {
                             ui.label(body_text("CONFIG", 9.5, text_faint()));
                             ui.add_space(14.0);
                             self.peak_meter.ui(ui);
+                            ui.add_space(4.0);
+                            let split = self.peak_meter.is_split();
+                            if ui
+                                .selectable_label(split, "L/R")
+                                .on_hover_text("Split peak meter into left and right channels")
+                                .clicked()
+                            {
+                                self.peak_meter.toggle_split();
+                            }
                         });
                     },
                 );

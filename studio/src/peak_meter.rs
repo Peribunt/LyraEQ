@@ -4,7 +4,7 @@
 //! current peak level and peak-hold marker, and latches a CLIP indicator when
 //! any sample reaches full scale.
 
-use crate::ui_theme::{border, danger, graph_bg, success, text_faint, text_soft, warning};
+use crate::ui_theme::{border, danger, graph_bg, success, text_faint, text_soft, warning, with_alpha};
 use eframe::egui;
 use egui::{Align2, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use std::ptr;
@@ -33,7 +33,10 @@ const METER_DECAY_DB_PER_SEC: f32 = 24.0;
 const CLIP_THRESHOLD: f32 = 0.999;
 const REPAINT_INTERVAL_MS: u64 = 50;
 const METER_WIDTH: f32 = 246.0;
-const METER_HEIGHT: f32 = 20.0;
+const SPLIT_METER_WIDTH: f32 = 336.0;
+const METER_HEIGHT: f32 = 28.0;
+const PEAK_RED_DB: f32 = -1.0;
+const PEAK_WARNING_DB: f32 = -6.0;
 
 struct OwnedHandle(HANDLE);
 unsafe impl Send for OwnedHandle {}
@@ -90,8 +93,10 @@ impl Drop for ComGuard {
 
 #[derive(Default)]
 struct CaptureState {
-    peak_pending: f32,
-    clip_pending: bool,
+    peak_left_pending: f32,
+    peak_right_pending: f32,
+    clip_left_pending: bool,
+    clip_right_pending: bool,
     error: Option<String>,
 }
 
@@ -113,13 +118,19 @@ impl Shared {
         }
     }
 
-    fn report(&self, peak: f32) {
+    fn report(&self, left: f32, right: f32) {
         if let Ok(mut state) = self.state.lock() {
-            if peak > state.peak_pending {
-                state.peak_pending = peak;
+            if left > state.peak_left_pending {
+                state.peak_left_pending = left;
             }
-            if peak >= CLIP_THRESHOLD {
-                state.clip_pending = true;
+            if right > state.peak_right_pending {
+                state.peak_right_pending = right;
+            }
+            if left >= CLIP_THRESHOLD {
+                state.clip_left_pending = true;
+            }
+            if right >= CLIP_THRESHOLD {
+                state.clip_right_pending = true;
             }
         }
     }
@@ -128,11 +139,12 @@ impl Shared {
 pub struct PeakMeter {
     shared: Arc<Shared>,
     join: Option<JoinHandle<()>>,
-    display_peak: f32,
-    peak_hold: f32,
-    clip_hold: bool,
+    display_peak: [f32; 2],
+    peak_hold: [f32; 2],
+    clip_hold: [bool; 2],
     error: Option<String>,
     last_update: Instant,
+    split: bool,
 }
 
 impl PeakMeter {
@@ -146,11 +158,28 @@ impl PeakMeter {
         Self {
             shared,
             join: Some(join),
-            display_peak: 0.0,
-            peak_hold: 0.0,
-            clip_hold: false,
+            display_peak: [0.0, 0.0],
+            peak_hold: [0.0, 0.0],
+            clip_hold: [false, false],
             error: None,
             last_update: Instant::now(),
+            split: false,
+        }
+    }
+
+    pub fn is_split(&self) -> bool {
+        self.split
+    }
+
+    pub fn toggle_split(&mut self) {
+        self.split = !self.split;
+    }
+
+    pub fn extra_width(&self) -> f32 {
+        if self.split {
+            SPLIT_METER_WIDTH - METER_WIDTH
+        } else {
+            0.0
         }
     }
 
@@ -162,110 +191,163 @@ impl PeakMeter {
     }
 
     fn reset_hold(&mut self) {
-        self.peak_hold = 0.0;
-        self.clip_hold = false;
+        self.peak_hold = [0.0, 0.0];
+        self.clip_hold = [false, false];
     }
 
     fn update(&mut self) {
         let now = Instant::now();
         let elapsed = now.duration_since(self.last_update).as_secs_f32();
         self.last_update = now;
-        let current_db = linear_to_db(self.display_peak);
-        let decayed_db = current_db - METER_DECAY_DB_PER_SEC * elapsed;
-        let decayed = if decayed_db <= METER_FLOOR_DB {
-            0.0
-        } else {
-            10.0f32.powf(decayed_db / 20.0)
-        };
         let (pending, clip, error) = match self.shared.state.lock() {
             Ok(mut state) => {
-                let pending = state.peak_pending;
-                state.peak_pending = 0.0;
-                let clip = state.clip_pending;
-                state.clip_pending = false;
+                let pending = [state.peak_left_pending, state.peak_right_pending];
+                state.peak_left_pending = 0.0;
+                state.peak_right_pending = 0.0;
+                let clip = [state.clip_left_pending, state.clip_right_pending];
+                state.clip_left_pending = false;
+                state.clip_right_pending = false;
                 (pending, clip, state.error.clone())
             }
-            Err(_) => (0.0, false, None),
+            Err(_) => ([0.0, 0.0], [false, false], None),
         };
-        self.display_peak = decayed.max(pending);
-        if pending > self.peak_hold {
-            self.peak_hold = pending;
-        }
-        if clip {
-            self.clip_hold = true;
+        let decay = 10.0f32.powf((-METER_DECAY_DB_PER_SEC * elapsed) / 20.0);
+        for channel in 0..2 {
+            let decayed = if linear_to_db(self.display_peak[channel]) <= METER_FLOOR_DB {
+                0.0
+            } else {
+                self.display_peak[channel] * decay
+            };
+            self.display_peak[channel] = decayed.max(pending[channel]);
+            if pending[channel] > self.peak_hold[channel] {
+                self.peak_hold[channel] = pending[channel];
+            }
+            if clip[channel] {
+                self.clip_hold[channel] = true;
+            }
         }
         self.error = error;
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         self.update();
-        let (rect, response) = ui.allocate_exact_size(
-            Vec2::new(METER_WIDTH, METER_HEIGHT),
-            Sense::click(),
-        );
+        let width = if self.split { SPLIT_METER_WIDTH } else { METER_WIDTH };
+        let (rect, response) =
+            ui.allocate_exact_size(Vec2::new(width, METER_HEIGHT), Sense::click());
         let painter = ui.painter_at(rect);
-        let clipped = self.clip_hold;
-        let label_color = if clipped { danger() } else { text_faint() };
-        painter.text(
-            Pos2::new(rect.left() + 1.0, rect.center().y),
-            Align2::LEFT_CENTER,
-            if clipped { "CLIP" } else { "PEAK" },
-            FontId::proportional(9.5),
-            label_color,
-        );
-        let bar_rect = Rect::from_min_size(
-            Pos2::new(rect.left() + 34.0, rect.center().y - 4.0),
-            Vec2::new(112.0, 8.0),
-        );
-        painter.rect_filled(bar_rect, CornerRadius::same(3), graph_bg());
-        painter.rect_stroke(
-            bar_rect,
-            CornerRadius::same(3),
-            Stroke::new(1.0, border()),
-            StrokeKind::Inside,
-        );
-        let current_fraction = peak_fraction(self.display_peak);
-        let hold_fraction = peak_fraction(self.peak_hold);
-        if current_fraction > 0.0 {
-            let fill_rect = Rect::from_min_size(
-                bar_rect.min,
-                Vec2::new(bar_rect.width() * current_fraction, bar_rect.height()),
+        if self.split {
+            let row_height = METER_HEIGHT / 2.0;
+            for channel in 0..2 {
+                let row = Rect::from_min_size(
+                    Pos2::new(rect.left(), rect.top() + channel as f32 * row_height),
+                    Vec2::new(rect.width(), row_height),
+                );
+                let center_y = row.center().y;
+                let current = self.display_peak[channel];
+                let hold = self.peak_hold[channel];
+                let clipped = self.clip_hold[channel];
+                let hot = clipped || linear_to_db(hold) >= PEAK_RED_DB;
+                let label_color = if hot { danger() } else { text_faint() };
+                painter.text(
+                    Pos2::new(row.left() + 1.0, center_y),
+                    Align2::LEFT_CENTER,
+                    if channel == 0 { "L" } else { "R" },
+                    FontId::proportional(9.5),
+                    label_color,
+                );
+                let bar_rect = Rect::from_min_size(
+                    Pos2::new(row.left() + 16.0, center_y - 3.0),
+                    Vec2::new(196.0, 6.0),
+                );
+                draw_meter_bar(&painter, bar_rect, current, hold, clipped);
+                let value_text = if self.error.is_some() && hold <= 0.0 {
+                    "--".to_string()
+                } else {
+                    format_peak(hold)
+                };
+                let value_color = if hot {
+                    danger()
+                } else if linear_to_db(hold) >= PEAK_WARNING_DB {
+                    warning()
+                } else {
+                    text_soft()
+                };
+                painter.text(
+                    Pos2::new(row.right() - 1.0, center_y),
+                    Align2::RIGHT_CENTER,
+                    value_text,
+                    FontId::proportional(10.0),
+                    value_color,
+                );
+            }
+        } else {
+            let current = self.display_peak[0].max(self.display_peak[1]);
+            let hold = self.peak_hold[0].max(self.peak_hold[1]);
+            let clipped = self.clip_hold[0] || self.clip_hold[1];
+            let hot = clipped || linear_to_db(hold) >= PEAK_RED_DB;
+            let label_color = if hot { danger() } else { text_faint() };
+            painter.text(
+                Pos2::new(rect.left() + 1.0, rect.center().y),
+                Align2::LEFT_CENTER,
+                if clipped { "CLIP" } else { "PEAK" },
+                FontId::proportional(9.5),
+                label_color,
             );
-            let db = linear_to_db(self.display_peak);
-            let color = if clipped || db > -1.0 {
+            let bar_rect = Rect::from_min_size(
+                Pos2::new(rect.left() + 34.0, rect.center().y - 5.0),
+                Vec2::new(112.0, 10.0),
+            );
+            draw_meter_bar(&painter, bar_rect, current, hold, clipped);
+            let value_text = if self.error.is_some() && hold <= 0.0 {
+                "--".to_string()
+            } else {
+                format_peak(hold)
+            };
+            let value_color = if hot {
                 danger()
-            } else if db > -6.0 {
+            } else if linear_to_db(hold) >= PEAK_WARNING_DB {
                 warning()
             } else {
-                success()
+                text_soft()
             };
-            painter.rect_filled(fill_rect, CornerRadius::same(2), color);
-        }
-        if hold_fraction > 0.0 {
-            let x = bar_rect.left() + bar_rect.width() * hold_fraction;
-            painter.line_segment(
-                [Pos2::new(x, bar_rect.top() - 1.0), Pos2::new(x, bar_rect.bottom() + 1.0)],
-                Stroke::new(1.5, if clipped { danger() } else { text_soft() }),
+            painter.text(
+                Pos2::new(rect.right() - 1.0, rect.center().y),
+                Align2::RIGHT_CENTER,
+                value_text,
+                FontId::proportional(10.5),
+                value_color,
             );
         }
-        let value_text = if self.error.is_some() && self.peak_hold <= 0.0 {
-            "--".to_string()
+        let current_text = if self.split {
+            format!(
+                "L {} / R {}",
+                format_peak(self.display_peak[0]),
+                format_peak(self.display_peak[1])
+            )
         } else {
-            format_peak(self.peak_hold)
+            format_peak(self.display_peak[0].max(self.display_peak[1]))
         };
-        let value_color = if clipped { danger() } else { text_soft() };
-        painter.text(
-            Pos2::new(rect.right() - 1.0, rect.center().y),
-            Align2::RIGHT_CENTER,
-            value_text,
-            FontId::proportional(10.5),
-            value_color,
-        );
-        let current_text = format_peak(self.display_peak);
-        let hold_text = format_peak(self.peak_hold);
+        let hold_text = if self.split {
+            format!(
+                "L {} / R {}",
+                format_peak(self.peak_hold[0]),
+                format_peak(self.peak_hold[1])
+            )
+        } else {
+            format_peak(self.peak_hold[0].max(self.peak_hold[1]))
+        };
+        let clip_text = if self.clip_hold[0] && self.clip_hold[1] {
+            " (L+R clipped)"
+        } else if self.clip_hold[0] {
+            " (L clipped)"
+        } else if self.clip_hold[1] {
+            " (R clipped)"
+        } else {
+            ""
+        };
         let mut tooltip = format!(
-            "Default-output peak via WASAPI loopback. Current: {}. Max since reset: {}. Click to reset peak hold and clip.",
-            current_text, hold_text
+            "Default-output peak via WASAPI loopback. Current: {}. Max since reset: {}{}. Click to reset peak hold and clip.",
+            current_text, hold_text, clip_text
         );
         if let Some(error) = &self.error {
             tooltip.push_str(&format!(" Meter error: {error}"));
@@ -276,6 +358,50 @@ impl PeakMeter {
         }
         ui.ctx()
             .request_repaint_after(Duration::from_millis(REPAINT_INTERVAL_MS));
+    }
+}
+
+fn draw_meter_bar(painter: &egui::Painter, bar_rect: Rect, current: f32, hold: f32, clipped: bool) {
+    let hot = clipped || linear_to_db(hold.max(current)) >= PEAK_RED_DB;
+    let background = if hot {
+        with_alpha(danger(), 36)
+    } else {
+        graph_bg()
+    };
+    painter.rect_filled(bar_rect, CornerRadius::same(3), background);
+    painter.rect_stroke(
+        bar_rect,
+        CornerRadius::same(3),
+        Stroke::new(1.0, if hot { danger() } else { border() }),
+        StrokeKind::Inside,
+    );
+    let current_fraction = peak_fraction(current);
+    if current_fraction > 0.0 {
+        let fill_rect = Rect::from_min_size(
+            bar_rect.min,
+            Vec2::new(bar_rect.width() * current_fraction, bar_rect.height()),
+        );
+        let db = linear_to_db(current);
+        let color = if hot || db >= PEAK_RED_DB {
+            danger()
+        } else if db >= PEAK_WARNING_DB {
+            warning()
+        } else {
+            success()
+        };
+        painter.rect_filled(fill_rect, CornerRadius::same(2), color);
+    }
+    let hold_fraction = peak_fraction(hold);
+    if hold_fraction > 0.0 {
+        let x = bar_rect.left() + bar_rect.width() * hold_fraction;
+        let color = if hot { danger() } else { text_soft() };
+        painter.line_segment(
+            [
+                Pos2::new(x, bar_rect.top() - 1.0),
+                Pos2::new(x, bar_rect.bottom() + 1.0),
+            ],
+            Stroke::new(1.5, color),
+        );
     }
 }
 
@@ -406,7 +532,8 @@ fn capture_session(shared: &Shared) -> Result<(), String> {
                     .GetBuffer(&mut data, &mut frames, &mut packet_flags, None, None)
                     .map_err(|error| format!("peak meter buffer: {error}"))?;
             }
-            let mut peak = 0.0f32;
+            let mut left_peak = 0.0f32;
+            let mut right_peak = 0.0f32;
             if frames > 0
                 && (packet_flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) == 0
                 && !data.is_null()
@@ -414,10 +541,14 @@ fn capture_session(shared: &Shared) -> Result<(), String> {
                 let samples = unsafe {
                     std::slice::from_raw_parts(data as *const f32, frames as usize * 2)
                 };
-                for sample in samples {
-                    let magnitude = sample.abs();
-                    if magnitude.is_finite() && magnitude > peak {
-                        peak = magnitude;
+                for frame in samples.chunks_exact(2) {
+                    let left = frame[0].abs();
+                    let right = frame[1].abs();
+                    if left.is_finite() && left > left_peak {
+                        left_peak = left;
+                    }
+                    if right.is_finite() && right > right_peak {
+                        right_peak = right;
                     }
                 }
             }
@@ -426,8 +557,8 @@ fn capture_session(shared: &Shared) -> Result<(), String> {
                     .ReleaseBuffer(frames)
                     .map_err(|error| format!("peak meter release: {error}"))?;
             }
-            if peak > 0.0 {
-                shared.report(peak);
+            if left_peak > 0.0 || right_peak > 0.0 {
+                shared.report(left_peak, right_peak);
             }
         }
     }
@@ -457,10 +588,12 @@ mod tests {
             state: Mutex::new(CaptureState::default()),
             stop: AtomicBool::new(false),
         };
-        shared.report(CLIP_THRESHOLD);
+        shared.report(0.5, CLIP_THRESHOLD);
         let state = shared.state.lock().unwrap();
-        assert!(state.clip_pending);
-        assert!((state.peak_pending - CLIP_THRESHOLD).abs() < 1e-6);
+        assert!(!state.clip_left_pending);
+        assert!(state.clip_right_pending);
+        assert!((state.peak_left_pending - 0.5).abs() < 1e-6);
+        assert!((state.peak_right_pending - CLIP_THRESHOLD).abs() < 1e-6);
     }
 
     #[test]
@@ -488,7 +621,11 @@ mod tests {
         for _ in 0..30 {
             thread::sleep(Duration::from_millis(100));
             meter.update();
-            observed = observed.max(meter.display_peak).max(meter.peak_hold);
+            observed = observed
+                .max(meter.display_peak[0])
+                .max(meter.display_peak[1])
+                .max(meter.peak_hold[0])
+                .max(meter.peak_hold[1]);
             if observed > 0.05 {
                 break;
             }
