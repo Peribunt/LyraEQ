@@ -11,6 +11,7 @@ mod room_ui;
 mod room_view3d;
 mod studio;
 mod ui_theme;
+mod update;
 
 use app::StudioApp;
 use studio::Studio;
@@ -25,6 +26,7 @@ fn main() -> eframe::Result<()> {
         println!("{}", studio::usage());
         return Ok(());
     }
+    let auto_update = !cli.no_update;
     let studio = match Studio::new(cli.config_path, cli.data_dir, cli.no_sync) {
         Ok(studio) => studio,
         Err(error) => {
@@ -44,7 +46,7 @@ fn main() -> eframe::Result<()> {
         "Lyra EQ",
         options,
         Box::new(move |creation_context| {
-            let app = StudioApp::new(studio);
+            let app = StudioApp::new(studio, auto_update);
             ui_theme::configure_style(&creation_context.egui_ctx);
             Ok(Box::new(app) as Box<dyn eframe::App>)
         }),

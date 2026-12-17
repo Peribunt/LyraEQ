@@ -19,6 +19,7 @@ pub struct DeviceSelection {
 pub struct InstallPlan {
     pub install_dir: PathBuf,
     pub start_menu_folder: String,
+    pub start_menu_shortcut: bool,
     pub desktop_shortcut: bool,
     pub launch_after_install: bool,
     pub devices: Vec<DeviceSelection>,
@@ -371,7 +372,12 @@ fn run_install(plan: &InstallPlan, sender: &std::sync::mpsc::Sender<InstallEvent
     emit_log(sender, "EqualizerAPO.dll registered");
 
     emit_progress(sender, 72, "Writing Equalizer APO registry configuration");
-    win::write_install_registry(install_dir, &plan.start_menu_folder)?;
+    let start_menu_folder = if plan.start_menu_shortcut {
+        plan.start_menu_folder.trim()
+    } else {
+        ""
+    };
+    win::write_install_registry(install_dir, start_menu_folder)?;
     win::set_disable_protected_audio_dg()?;
     emit_log(sender, "Equalizer APO registry configuration written");
 
@@ -411,8 +417,8 @@ fn run_install(plan: &InstallPlan, sender: &std::sync::mpsc::Sender<InstallEvent
         }
     }
     let start_menu_root = win::start_menu_programs_dir();
-    if !plan.start_menu_folder.trim().is_empty() {
-        let folder = start_menu_root.join(plan.start_menu_folder.trim());
+    if !start_menu_folder.is_empty() {
+        let folder = start_menu_root.join(start_menu_folder);
         if let Err(error) = win::create_shortcut(
             &folder.join("Lyra EQ.lnk"),
             &program_exe,

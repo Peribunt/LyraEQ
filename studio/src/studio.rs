@@ -321,6 +321,7 @@ pub struct CliOptions {
     pub config_path: Option<PathBuf>,
     pub data_dir: Option<PathBuf>,
     pub no_sync: bool,
+    pub no_update: bool,
     pub help: bool,
 }
 
@@ -329,6 +330,7 @@ pub fn parse_cli() -> CliOptions {
         config_path: None,
         data_dir: None,
         no_sync: false,
+        no_update: false,
         help: false,
     };
     let mut args = std::env::args().skip(1);
@@ -337,6 +339,7 @@ pub fn parse_cli() -> CliOptions {
             "--config" => options.config_path = args.next().map(PathBuf::from),
             "--data-dir" => options.data_dir = args.next().map(PathBuf::from),
             "--no-sync" => options.no_sync = true,
+            "--no-update" => options.no_update = true,
             "--help" | "-h" => options.help = true,
             _ => {}
         }
@@ -345,7 +348,7 @@ pub fn parse_cli() -> CliOptions {
 }
 
 pub fn usage() -> &'static str {
-    "Lyra EQ (native Rust)\n\nUsage: lyra-eq [--config <config.txt>] [--data-dir <dir>] [--no-sync]\n\n  --config    Target Equalizer APO config file (default: registry ConfigPath\\config.txt)\n  --data-dir  Directory for state.json, room-state.json, room-applied.json (default: <repo>\\ui\\data)\n  --no-sync   Do not overwrite the target config on startup\n"
+    "Lyra EQ (native Rust)\n\nUsage: lyra-eq [--config <config.txt>] [--data-dir <dir>] [--no-sync] [--no-update]\n\n  --config     Target Equalizer APO config file (default: registry ConfigPath\\config.txt)\n  --data-dir   Directory for state.json, room-state.json, room-applied.json (default: <repo>\\ui\\data)\n  --no-sync    Do not overwrite the target config on startup\n  --no-update  Skip the automatic update check at startup\n"
 }
 
 impl Studio {

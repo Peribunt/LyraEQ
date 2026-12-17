@@ -89,6 +89,7 @@ struct SetupApp {
     page: Page,
     install_dir: String,
     start_menu_folder: String,
+    start_menu_shortcut: bool,
     desktop_shortcut: bool,
     launch_after_install: bool,
     license_accepted: bool,
@@ -308,6 +309,7 @@ impl SetupApp {
             page: Page::Welcome,
             install_dir: install_text.clone(),
             start_menu_folder: "Lyra EQ".to_string(),
+            start_menu_shortcut: true,
             desktop_shortcut: true,
             launch_after_install: true,
             license_accepted: false,
@@ -358,7 +360,9 @@ impl SetupApp {
             Page::Welcome => true,
             Page::License => self.license_accepted,
             Page::Directory => !self.install_dir.trim().is_empty(),
-            Page::StartMenu => true,
+            Page::StartMenu => {
+                !self.start_menu_shortcut || !self.start_menu_folder.trim().is_empty()
+            }
             Page::Devices => self.selected_count() > 0,
             Page::Options => true,
             Page::Ready => true,
@@ -388,6 +392,7 @@ impl SetupApp {
         let plan = InstallPlan {
             install_dir: PathBuf::from(self.install_dir.trim().trim_matches('"')),
             start_menu_folder: self.start_menu_folder.trim().to_string(),
+            start_menu_shortcut: self.start_menu_shortcut,
             desktop_shortcut: self.desktop_shortcut,
             launch_after_install: self.launch_after_install,
             devices: self.devices.clone(),
@@ -694,25 +699,44 @@ impl SetupApp {
     }
 
     fn draw_start_menu(&mut self, ui: &mut Ui) {
-        page_heading(ui, "Start Menu Folder");
+        page_heading(ui, "Start Menu Shortcuts");
         ui.add_space(4.0);
         ui.label(body_text(
-            "Choose a Start Menu folder for the Lyra EQ shortcuts. Leave blank to skip creating Start Menu shortcuts.",
+            "Choose whether to create Start Menu shortcuts and which Start Menu folder to use.",
             12.0,
             TEXT_SOFT,
         ));
-        ui.add_space(16.0);
-        field_label(ui, "Start Menu folder");
-        ui.add_sized(
-            [ui.available_width(), 32.0],
-            egui::TextEdit::singleline(&mut self.start_menu_folder)
-                .vertical_align(Align::Center)
-                .margin(Margin::symmetric(10, 0)),
+        ui.add_space(14.0);
+        ui.checkbox(
+            &mut self.start_menu_shortcut,
+            RichText::new("Create Start Menu shortcuts").color(TEXT),
         );
+        ui.add_space(10.0);
+        ui.add_enabled_ui(self.start_menu_shortcut, |ui| {
+            field_label(ui, "Start Menu folder");
+            ui.add_sized(
+                [ui.available_width(), 32.0],
+                egui::TextEdit::singleline(&mut self.start_menu_folder)
+                    .vertical_align(Align::Center)
+                    .margin(Margin::symmetric(10, 0)),
+            );
+        });
+        if self.start_menu_shortcut && self.start_menu_folder.trim().is_empty() {
+            ui.add_space(4.0);
+            ui.label(body_text(
+                "Enter a Start Menu folder name to continue.",
+                11.0,
+                WARNING,
+            ));
+        }
         ui.add_space(12.0);
         info_card(ui, |ui| {
             ui.label(body_text(
-                "Shortcuts created in this folder: Lyra EQ and Uninstall Lyra EQ.",
+                if self.start_menu_shortcut {
+                    "Shortcuts created in this folder: Lyra EQ and Uninstall Lyra EQ."
+                } else {
+                    "Start Menu shortcuts will not be created."
+                },
                 11.0,
                 TEXT_SOFT,
             ));
@@ -823,13 +847,18 @@ impl SetupApp {
             component_row(ui, "Lyra EQ desktop application (LyraEQ.exe)");
             component_row(ui, "Equalizer APO engine — optimized x64 runtime (EqualizerAPO.dll, FFT/audio libraries)");
             component_row(ui, "Equalizer APO configuration examples and License.txt");
-            component_row(ui, "Uninstaller and Start Menu shortcuts");
+            component_row(ui, "Uninstaller and optional desktop / Start Menu shortcuts");
         });
         ui.add_space(14.0);
         field_label(ui, "Additional options");
         ui.checkbox(
             &mut self.desktop_shortcut,
             RichText::new("Create a desktop shortcut").color(TEXT),
+        );
+        ui.add_space(6.0);
+        ui.checkbox(
+            &mut self.start_menu_shortcut,
+            RichText::new("Create Start Menu shortcuts").color(TEXT),
         );
         ui.add_space(6.0);
         ui.checkbox(
@@ -855,15 +884,14 @@ impl SetupApp {
         ui.add_space(14.0);
         info_card(ui, |ui| {
             summary_row(ui, "Install folder", self.install_dir.trim());
-            summary_row(
-                ui,
-                "Start Menu folder",
-                if self.start_menu_folder.trim().is_empty() {
-                    "(none)"
-                } else {
-                    self.start_menu_folder.trim()
-                },
-            );
+            let start_menu_summary = if !self.start_menu_shortcut {
+                "No".to_string()
+            } else if self.start_menu_folder.trim().is_empty() {
+                "Yes (folder required)".to_string()
+            } else {
+                self.start_menu_folder.trim().to_string()
+            };
+            summary_row(ui, "Start Menu shortcuts", &start_menu_summary);
             summary_row(
                 ui,
                 "Audio devices",
@@ -1518,6 +1546,50 @@ fn apply_dark_titlebar() {
     APPLIED.store(true, Ordering::Relaxed);
 }
 
+fn run_silent_update(relaunch: bool, install_dir_override: Option<PathBuf>) -> Result<(), String> {
+    let install_dir = install_dir_override.unwrap_or_else(default_install_dir);
+    let (start_menu_shortcut, start_menu_folder) = match win::existing_start_menu_folder_raw() {
+        Some(folder) if folder.trim().is_empty() => (false, String::new()),
+        Some(folder) => (true, folder.trim().to_string()),
+        None => (true, "Lyra EQ".to_string()),
+    };
+    let desktop_shortcut = win::public_desktop_dir().join("Lyra EQ.lnk").is_file();
+    let devices = win::enumerate_devices()
+        .into_iter()
+        .map(|device| DeviceSelection {
+            selected: device.installed,
+            device,
+        })
+        .collect();
+    let plan = InstallPlan {
+        install_dir: install_dir.clone(),
+        start_menu_folder,
+        start_menu_shortcut,
+        desktop_shortcut,
+        launch_after_install: relaunch,
+        devices,
+    };
+    let (sender, receiver) = mpsc::channel();
+    install::execute_install(&plan, &sender);
+    let mut result: Option<Result<InstallOutcome, String>> = None;
+    while let Ok(event) = receiver.try_recv() {
+        if let InstallEvent::Done(outcome) = event {
+            result = Some(outcome);
+        }
+    }
+    let _outcome = result
+        .unwrap_or_else(|| Err("installer did not report completion".to_string()))?;
+    if relaunch {
+        if let Err(error) = win::launch_unelevated(&install_dir.join("LyraEQ.exe")) {
+            win::show_warning(
+                "Lyra EQ Update",
+                &format!("Update installed, but Lyra EQ could not be restarted:\n\n{}", error),
+            );
+        }
+    }
+    Ok(())
+}
+
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let exe_name = std::env::current_exe()
@@ -1525,6 +1597,8 @@ fn main() -> eframe::Result<()> {
         .and_then(|path| path.file_stem().map(|stem| stem.to_string_lossy().to_lowercase()))
         .unwrap_or_default();
     let uninstall_mode = args.iter().any(|arg| arg == "--uninstall") || exe_name.starts_with("uninstall");
+    let silent_update = args.iter().any(|arg| arg == "--silent-update");
+    let relaunch_after_update = args.iter().any(|arg| arg == "--relaunch");
     let no_elevate = args.iter().any(|arg| arg == "--no-elevate");
     let install_dir_override = args
         .windows(2)
@@ -1547,6 +1621,17 @@ fn main() -> eframe::Result<()> {
                 return Ok(());
             }
         }
+    }
+    if silent_update {
+        match run_silent_update(relaunch_after_update, install_dir_override) {
+            Ok(()) => {}
+            Err(error) => win::message_box(
+                "Lyra EQ Update",
+                &format!("Automatic update failed:\n\n{}", error),
+                true,
+            ),
+        }
+        return Ok(());
     }
     if uninstall_mode {
         if !win::confirm_yes_no(

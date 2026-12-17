@@ -165,6 +165,7 @@ pub struct StudioApp {
     saved_config_selected: Option<String>,
     curve_paste_open: bool,
     curve_paste_text: String,
+    update_receiver: Option<std::sync::mpsc::Receiver<crate::update::UpdateEvent>>,
 }
 
 #[derive(Clone, Copy)]
@@ -190,13 +191,18 @@ fn filter_type_label(kind: &str) -> &'static str {
 }
 
 impl StudioApp {
-    pub fn new(studio: Studio) -> Self {
+    pub fn new(studio: Studio, auto_update: bool) -> Self {
         let initial_tab = match std::env::var("EQAPO_STUDIO_TAB") {
             Ok(value) if value.eq_ignore_ascii_case("room") => Tab::Room,
             _ => Tab::Equalizer,
         };
         let theme = load_theme_preference(&studio.data_dir);
         set_theme(theme);
+        let update_receiver = if auto_update && crate::update::should_check_on_start() {
+            Some(crate::update::spawn_check(env!("CARGO_PKG_VERSION")))
+        } else {
+            None
+        };
         let mut app = StudioApp {
             studio,
             tab: initial_tab,
@@ -219,9 +225,51 @@ impl StudioApp {
             saved_config_selected: None,
             curve_paste_open: false,
             curve_paste_text: String::new(),
+            update_receiver,
         };
         app.ensure_curve();
         app
+    }
+
+    fn poll_update(&mut self, ctx: &egui::Context) {
+        let mut ready: Option<(String, std::path::PathBuf)> = None;
+        let mut disconnected = false;
+        if let Some(receiver) = &self.update_receiver {
+            loop {
+                match receiver.try_recv() {
+                    Ok(crate::update::UpdateEvent::Ready { version, installer }) => {
+                        ready = Some((version, installer));
+                        break;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some((version, installer)) = ready {
+            self.update_receiver = None;
+            if self.studio.pending() {
+                let _ = self.studio.flush_now();
+            }
+            match crate::update::launch_installer(&installer) {
+                Ok(()) => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                Err(error) => {
+                    self.notify(
+                        format!("Update {} downloaded, but the installer could not start: {}", version, error),
+                        true,
+                    );
+                }
+            }
+        } else if disconnected {
+            self.update_receiver = None;
+        } else if self.update_receiver.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
     }
 
     fn notify(&mut self, text: impl Into<String>, error: bool) {
@@ -628,6 +676,7 @@ impl eframe::App for StudioApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         apply_dark_titlebar();
         crate::ui_theme::sync_window_icon(ctx);
+        self.poll_update(ctx);
         // Never write config/state/BRIR files mid-drag; wait until the pointer
         // interaction ends and the debounce window has been idle.
         if !self.room_ui.is_dragging() && self.graph_drag.is_none() {

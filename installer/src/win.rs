@@ -903,6 +903,10 @@ pub fn existing_start_menu_folder() -> String {
         .unwrap_or_else(|| "Lyra EQ".to_string())
 }
 
+pub fn existing_start_menu_folder_raw() -> Option<String> {
+    RegKey::open(EQUALIZERAPO_KEY).and_then(|key| key.get_string("Start Menu Folder"))
+}
+
 pub fn config_path_from_registry() -> Option<PathBuf> {
     let key = RegKey::open(EQUALIZERAPO_KEY)?;
     key.get_string("ConfigPath").map(PathBuf::from)

@@ -47,8 +47,9 @@ The wizard follows the Equalizer APO setup flow with Lyra EQ branding:
 3. **Install Location** — defaults to the existing `HKLM\SOFTWARE\EqualizerAPO`
    `InstallPath` when present, otherwise `%ProgramFiles%\Lyra EQ`. Existing
    `config\config.txt` is detected and preserved.
-4. **Start Menu Folder** — default `Lyra EQ`; creates `Lyra EQ` and
-   `Uninstall Lyra EQ` shortcuts (blank skips Start Menu shortcuts).
+4. **Start Menu Shortcuts** — checkbox to enable/disable Start Menu shortcuts
+   (default enabled) and a folder field defaulting to `Lyra EQ`; creates
+   `Lyra EQ` and `Uninstall Lyra EQ` shortcuts when enabled.
 5. **Select Audio Devices** — enumerates playback and capture endpoints from
    `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\{Render,Capture}`.
    - Each endpoint has a checkbox and shows `Equalizer APO installed`,
@@ -56,12 +57,14 @@ The wizard follows the Equalizer APO setup flow with Lyra EQ branding:
    - Existing Equalizer APO devices start checked; other active devices start
      unchecked. Buttons: Refresh, Select all playback, Select all capture, Clear.
    - At least one device must be selected to continue.
-6. **Installation Options** — component summary, desktop shortcut and
-   launch-after-install options.
-7. **Ready to Install** — summary of install folder, Start Menu folder, selected
-   device counts, engine status/backup notice and options.
+6. **Installation Options** — component summary plus checkboxes for
+   **Create a desktop shortcut**, **Create Start Menu shortcuts**, and
+   **Launch Lyra EQ after installation**.
+7. **Ready to Install** — summary of install folder, Start Menu shortcut choice,
+   selected device counts, engine status/backup notice and options.
 8. **Installing** — progress bar and live log. The installer:
-   - elevates via UAC (`ShellExecuteW runas`) if not already elevated,
+   - requests UAC elevation through its `requireAdministrator` manifest on
+     launch (with a `ShellExecuteW runas` fallback for debug builds),
    - detects an existing Equalizer APO engine and creates a full sibling backup
      when upgrading a legacy installation (skipped for refined installs),
    - stops `Audiosrv` so runtime DLLs can be replaced safely,
@@ -94,6 +97,31 @@ The wizard follows the Equalizer APO setup flow with Lyra EQ branding:
    - restarts `Audiosrv` and removes `.old` replaced files when possible.
 9. **Finish** — optionally launches Lyra EQ unelevated; reboot may be required
    if the audio service did not restart cleanly.
+
+## Automatic updates
+
+Installed Lyra EQ builds (`Uninstall.exe` present beside `LyraEQ.exe`) check
+`https://api.github.com/repos/Peribunt/LyraEQ/releases/latest` in a background
+thread when the app starts. The check is skipped for repository development
+launches and can be disabled with `--no-update`;
+`LYRA_FORCE_UPDATE_CHECK=1` enables it for testing. If the latest stable release
+tag is a newer semantic version than the app's package version, Lyra EQ:
+
+1. downloads the release's `LyraEQ-Setup.exe` asset with the Windows system
+   `curl.exe` to `%LOCALAPPDATA%\Lyra EQ\updates\LyraEQ-Setup-<version>.exe`
+   (verifying the reported asset size and PE `MZ` header),
+2. flushes state/config, launches the installer elevated via
+   `ShellExecuteW("runas")` with `--silent-update --relaunch`, and exits so the
+   installer can replace `LyraEQ.exe` safely.
+
+`LyraEQ-Setup.exe --silent-update [--relaunch]` runs the normal install pipeline
+without wizard UI, preserving the existing install directory, Start Menu/desktop
+shortcut choices, audio-device registrations, and user configuration, then
+restarts Lyra EQ when `--relaunch` is supplied. Download/network failures are
+ignored silently; a cancelled UAC prompt leaves the current app running. A newer
+release must use a higher package version in `studio/Cargo.toml` and
+`installer/Cargo.toml` (`APP_VERSION` in `payload.rs`) so the updated build does
+not flag the same release again.
 
 ## Installed layout
 
