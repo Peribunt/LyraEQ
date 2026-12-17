@@ -1,12 +1,15 @@
-//! Live default-output peak meter using WASAPI loopback capture.
+//! Live output peak meter.
 //!
-//! Captures the render endpoint mix after Equalizer APO processing, shows the
-//! current peak level and peak-hold marker, and latches a CLIP indicator when
-//! any sample reaches full scale.
+//! Reads the post-processing output tap published by Equalizer APO's post-mix
+//! APO (after preamp, filters and room simulation) and falls back to WASAPI
+//! loopback capture of the default render endpoint when the tap is unavailable.
+//! Shows the current peak level and peak-hold marker, and latches a CLIP
+//! indicator when any sample reaches full scale.
 
 use crate::ui_theme::{border, danger, graph_bg, success, text_faint, text_soft, warning, with_alpha};
 use eframe::egui;
 use egui::{Align2, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
+use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -21,7 +24,12 @@ use windows::Win32::Media::Audio::{
     AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, EDataFlow, ERole, WAVEFORMATEX,
 };
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
+    COINIT_MULTITHREADED,
+};
+use windows::Win32::System::Memory::{
+    MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, FILE_MAP, FILE_MAP_READ, FILE_MAP_WRITE,
+    MEMORY_MAPPED_VIEW_ADDRESS,
 };
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
@@ -37,6 +45,92 @@ const SPLIT_METER_WIDTH: f32 = 336.0;
 const METER_HEIGHT: f32 = 28.0;
 const PEAK_RED_DB: f32 = -1.0;
 const PEAK_WARNING_DB: f32 = -6.0;
+const APO_METER_MAPPING_NAME: &str = "Global\\LyraEQPeakMeter_v1";
+const APO_METER_VERSION: i32 = 1;
+const APO_METER_SLOT_COUNT: usize = 16;
+const APO_METER_GUID_CHARS: usize = 64;
+const APO_METER_POLL_MS: u64 = 16;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ApoPeakSlot {
+    claimed: i32,
+    hold_left_bits: i32,
+    hold_right_bits: i32,
+    clip_left: i32,
+    clip_right: i32,
+    endpoint_guid: [u16; APO_METER_GUID_CHARS],
+}
+
+#[repr(C)]
+struct ApoPeakShared {
+    version: i32,
+    reserved: [i32; 3],
+    slots: [ApoPeakSlot; APO_METER_SLOT_COUNT],
+}
+
+struct ApoMapping {
+    mapping: HANDLE,
+    view: MEMORY_MAPPED_VIEW_ADDRESS,
+}
+
+unsafe impl Send for ApoMapping {}
+
+impl ApoMapping {
+    fn open() -> Option<Self> {
+        let name: Vec<u16> = APO_METER_MAPPING_NAME
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let mapping = unsafe {
+            OpenFileMappingW(
+                FILE_MAP_READ.0 | FILE_MAP_WRITE.0,
+                false,
+                PCWSTR(name.as_ptr()),
+            )
+        }
+        .ok()?;
+        let view = unsafe {
+            MapViewOfFile(
+                mapping,
+                FILE_MAP(FILE_MAP_READ.0 | FILE_MAP_WRITE.0),
+                0,
+                0,
+                std::mem::size_of::<ApoPeakShared>(),
+            )
+        };
+        if view.Value.is_null() {
+            unsafe {
+                let _ = CloseHandle(mapping);
+            }
+            return None;
+        }
+        let version = unsafe {
+            ptr::read_volatile(ptr::addr_of!((*(view.Value as *const ApoPeakShared)).version))
+        };
+        if version != APO_METER_VERSION {
+            unsafe {
+                let _ = UnmapViewOfFile(view);
+                let _ = CloseHandle(mapping);
+            }
+            return None;
+        }
+        Some(Self { mapping, view })
+    }
+
+    fn shared_ptr(&self) -> *const ApoPeakShared {
+        self.view.Value as *const ApoPeakShared
+    }
+}
+
+impl Drop for ApoMapping {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = UnmapViewOfFile(self.view);
+            let _ = CloseHandle(self.mapping);
+        }
+    }
+}
 
 struct OwnedHandle(HANDLE);
 unsafe impl Send for OwnedHandle {}
@@ -103,6 +197,8 @@ struct CaptureState {
 struct Shared {
     state: Mutex<CaptureState>,
     stop: AtomicBool,
+    apo_active: AtomicBool,
+    reset_requested: AtomicBool,
 }
 
 impl Shared {
@@ -115,6 +211,16 @@ impl Shared {
     fn clear_error(&self) {
         if let Ok(mut state) = self.state.lock() {
             state.error = None;
+        }
+    }
+
+    fn request_reset(&self) {
+        self.reset_requested.store(true, Ordering::Release);
+        if let Ok(mut state) = self.state.lock() {
+            state.peak_left_pending = 0.0;
+            state.peak_right_pending = 0.0;
+            state.clip_left_pending = false;
+            state.clip_right_pending = false;
         }
     }
 
@@ -134,17 +240,46 @@ impl Shared {
             }
         }
     }
+
+    fn report_peak(&self, left: f32, right: f32) {
+        if left <= 0.0 && right <= 0.0 {
+            return;
+        }
+        if let Ok(mut state) = self.state.lock() {
+            if left > state.peak_left_pending {
+                state.peak_left_pending = left;
+            }
+            if right > state.peak_right_pending {
+                state.peak_right_pending = right;
+            }
+        }
+    }
+
+    fn report_clip(&self, left: bool, right: bool) {
+        if !left && !right {
+            return;
+        }
+        if let Ok(mut state) = self.state.lock() {
+            if left {
+                state.clip_left_pending = true;
+            }
+            if right {
+                state.clip_right_pending = true;
+            }
+        }
+    }
 }
 
 pub struct PeakMeter {
     shared: Arc<Shared>,
-    join: Option<JoinHandle<()>>,
+    joins: Vec<JoinHandle<()>>,
     display_peak: [f32; 2],
     peak_hold: [f32; 2],
     clip_hold: [bool; 2],
     error: Option<String>,
     last_update: Instant,
     split: bool,
+    source_is_apo: bool,
 }
 
 impl PeakMeter {
@@ -152,18 +287,23 @@ impl PeakMeter {
         let shared = Arc::new(Shared {
             state: Mutex::new(CaptureState::default()),
             stop: AtomicBool::new(false),
+            apo_active: AtomicBool::new(false),
+            reset_requested: AtomicBool::new(false),
         });
-        let thread_shared = Arc::clone(&shared);
-        let join = thread::spawn(move || capture_thread(thread_shared));
+        let loopback_shared = Arc::clone(&shared);
+        let loopback_join = thread::spawn(move || capture_thread(loopback_shared));
+        let apo_shared = Arc::clone(&shared);
+        let apo_join = thread::spawn(move || apo_meter_thread(apo_shared));
         Self {
             shared,
-            join: Some(join),
+            joins: vec![loopback_join, apo_join],
             display_peak: [0.0, 0.0],
             peak_hold: [0.0, 0.0],
             clip_hold: [false, false],
             error: None,
             last_update: Instant::now(),
             split: false,
+            source_is_apo: false,
         }
     }
 
@@ -185,7 +325,7 @@ impl PeakMeter {
 
     pub fn shutdown(&mut self) {
         self.shared.stop.store(true, Ordering::Release);
-        if let Some(join) = self.join.take() {
+        for join in self.joins.drain(..) {
             let _ = join.join();
         }
     }
@@ -193,6 +333,7 @@ impl PeakMeter {
     fn reset_hold(&mut self) {
         self.peak_hold = [0.0, 0.0];
         self.clip_hold = [false, false];
+        self.shared.request_reset();
     }
 
     fn update(&mut self) {
@@ -227,6 +368,7 @@ impl PeakMeter {
             }
         }
         self.error = error;
+        self.source_is_apo = self.shared.apo_active.load(Ordering::Acquire);
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui) {
@@ -345,9 +487,14 @@ impl PeakMeter {
         } else {
             ""
         };
+        let source_text = if self.source_is_apo {
+            "Post-processing output tap (after Equalizer APO preamp, filters and room simulation)."
+        } else {
+            "Default-output peak via WASAPI loopback (post-Equalizer APO fallback)."
+        };
         let mut tooltip = format!(
-            "Default-output peak via WASAPI loopback. Current: {}. Max since reset: {}{}. Click to reset peak hold and clip.",
-            current_text, hold_text, clip_text
+            "{} Current: {}. Max since reset: {}{}. Click to reset peak hold and clip.",
+            source_text, current_text, hold_text, clip_text
         );
         if let Some(error) = &self.error {
             tooltip.push_str(&format!(" Meter error: {error}"));
@@ -445,6 +592,186 @@ fn format_peak(linear: f32) -> String {
 fn create_enumerator() -> Result<IMMDeviceEnumerator, String> {
     unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
         .map_err(|error| format!("audio endpoint enumerator: {error}"))
+}
+
+fn normalize_guid(value: &str) -> String {
+    value
+        .trim()
+        .trim_matches(|c| c == '{' || c == '}')
+        .to_ascii_uppercase()
+}
+
+fn default_output_endpoint_guid() -> Option<String> {
+    let enumerator = create_enumerator().ok()?;
+    let device = unsafe { enumerator.GetDefaultAudioEndpoint(EDataFlow(0), ERole(0)) }.ok()?;
+    let raw = unsafe { device.GetId() }.ok()?;
+    if raw.0.is_null() {
+        return None;
+    }
+    let mut len = 0usize;
+    unsafe {
+        while len < 512 && *raw.0.add(len) != 0 {
+            len += 1;
+        }
+    }
+    let text = if len == 0 {
+        String::new()
+    } else {
+        String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(raw.0, len) })
+    };
+    unsafe {
+        CoTaskMemFree(Some(raw.0 as *const c_void));
+    }
+    let start = text.rfind('{')?;
+    let end = text[start..].find('}')? + start;
+    let guid = normalize_guid(&text[start..=end]);
+    if guid.is_empty() {
+        None
+    } else {
+        Some(guid)
+    }
+}
+
+unsafe fn slot_ptr(shared: *const ApoPeakShared, index: usize) -> *const ApoPeakSlot {
+    ptr::addr_of!((*shared).slots[index])
+}
+
+unsafe fn slot_ptr_mut(shared: *mut ApoPeakShared, index: usize) -> *mut ApoPeakSlot {
+    ptr::addr_of_mut!((*shared).slots[index])
+}
+
+fn read_slot_guid(slot: *const ApoPeakSlot) -> Option<String> {
+    let mut chars = Vec::with_capacity(APO_METER_GUID_CHARS);
+    for index in 0..APO_METER_GUID_CHARS {
+        let value = unsafe {
+            ptr::read_volatile(ptr::addr_of!((*slot).endpoint_guid[index]))
+        };
+        if value == 0 {
+            break;
+        }
+        chars.push(value);
+    }
+    if chars.is_empty() {
+        None
+    } else {
+        Some(normalize_guid(&String::from_utf16_lossy(&chars)))
+    }
+}
+
+fn apo_meter_thread(shared: Arc<Shared>) {
+    let _com = match ComGuard::enter() {
+        Ok(guard) => guard,
+        Err(_) => return,
+    };
+    let mut mapping: Option<ApoMapping> = None;
+    let mut endpoint_guid: Option<String> = None;
+    let mut last_refresh = Instant::now() - Duration::from_secs(10);
+    let mut last_hold = [0.0f32; 2];
+    let mut last_clip = [false; 2];
+    while !shared.stop.load(Ordering::Acquire) {
+        if mapping.is_none() {
+            mapping = ApoMapping::open();
+            if mapping.is_none() {
+                shared.apo_active.store(false, Ordering::Release);
+                thread::sleep(Duration::from_millis(100));
+                continue;
+            }
+            endpoint_guid = default_output_endpoint_guid();
+            last_refresh = Instant::now();
+            last_hold = [0.0; 2];
+            last_clip = [false; 2];
+        }
+        if last_refresh.elapsed() >= Duration::from_secs(1) {
+            endpoint_guid = default_output_endpoint_guid();
+            last_refresh = Instant::now();
+        }
+        let Some(guid) = endpoint_guid.as_deref() else {
+            shared.apo_active.store(false, Ordering::Release);
+            thread::sleep(Duration::from_millis(50));
+            continue;
+        };
+        let mapping_ref = mapping.as_ref().unwrap();
+        let shared_ptr = mapping_ref.shared_ptr();
+        let mut matched = [0usize; APO_METER_SLOT_COUNT];
+        let mut matched_count = 0usize;
+        for index in 0..APO_METER_SLOT_COUNT {
+            let slot = unsafe { slot_ptr(shared_ptr, index) };
+            let claimed = unsafe { ptr::read_volatile(ptr::addr_of!((*slot).claimed)) };
+            if claimed != 1 {
+                continue;
+            }
+            if read_slot_guid(slot).as_deref() == Some(guid) {
+                matched[matched_count] = index;
+                matched_count += 1;
+            }
+        }
+        if matched_count == 0 {
+            shared.apo_active.store(false, Ordering::Release);
+            last_hold = [0.0; 2];
+            last_clip = [false; 2];
+            thread::sleep(Duration::from_millis(25));
+            continue;
+        }
+        shared.apo_active.store(true, Ordering::Release);
+        if shared.reset_requested.swap(false, Ordering::AcqRel) {
+            for index in &matched[..matched_count] {
+                let slot = unsafe { slot_ptr_mut(shared_ptr as *mut ApoPeakShared, *index) };
+                unsafe {
+                    ptr::write_volatile(ptr::addr_of_mut!((*slot).hold_left_bits), 0);
+                    ptr::write_volatile(ptr::addr_of_mut!((*slot).hold_right_bits), 0);
+                    ptr::write_volatile(ptr::addr_of_mut!((*slot).clip_left), 0);
+                    ptr::write_volatile(ptr::addr_of_mut!((*slot).clip_right), 0);
+                }
+            }
+            last_hold = [0.0; 2];
+            last_clip = [false; 2];
+        }
+        let mut hold = [0.0f32; 2];
+        let mut clip = [false; 2];
+        for index in &matched[..matched_count] {
+            let slot = unsafe { slot_ptr(shared_ptr, *index) };
+            let left_bits = unsafe {
+                ptr::read_volatile(ptr::addr_of!((*slot).hold_left_bits))
+            };
+            let right_bits = unsafe {
+                ptr::read_volatile(ptr::addr_of!((*slot).hold_right_bits))
+            };
+            let left = f32::from_bits(left_bits as u32);
+            let right = f32::from_bits(right_bits as u32);
+            if left.is_finite() && left > hold[0] {
+                hold[0] = left;
+            }
+            if right.is_finite() && right > hold[1] {
+                hold[1] = right;
+            }
+            if unsafe { ptr::read_volatile(ptr::addr_of!((*slot).clip_left)) } != 0 {
+                clip[0] = true;
+            }
+            if unsafe { ptr::read_volatile(ptr::addr_of!((*slot).clip_right)) } != 0 {
+                clip[1] = true;
+            }
+        }
+        let mut report_peak = [0.0f32; 2];
+        let mut report_clip = [false; 2];
+        for channel in 0..2 {
+            if hold[channel] < last_hold[channel] {
+                last_hold[channel] = hold[channel];
+            }
+            if hold[channel] > last_hold[channel] {
+                report_peak[channel] = hold[channel];
+                last_hold[channel] = hold[channel];
+            }
+            if clip[channel] && !last_clip[channel] {
+                report_clip[channel] = true;
+                last_clip[channel] = true;
+            } else if !clip[channel] {
+                last_clip[channel] = false;
+            }
+        }
+        shared.report_peak(report_peak[0], report_peak[1]);
+        shared.report_clip(report_clip[0], report_clip[1]);
+        thread::sleep(Duration::from_millis(APO_METER_POLL_MS));
+    }
 }
 
 fn capture_thread(shared: Arc<Shared>) {
@@ -587,6 +914,8 @@ mod tests {
         let shared = Shared {
             state: Mutex::new(CaptureState::default()),
             stop: AtomicBool::new(false),
+            apo_active: AtomicBool::new(false),
+            reset_requested: AtomicBool::new(false),
         };
         shared.report(0.5, CLIP_THRESHOLD);
         let state = shared.state.lock().unwrap();
@@ -597,8 +926,15 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires a Windows output endpoint and PowerShell SoundPlayer"]
-    fn live_loopback_meter_captures_output_peak() {
+    fn apo_peak_shared_layout_matches_native_writer() {
+        assert_eq!(std::mem::size_of::<ApoPeakSlot>(), 148);
+        assert_eq!(std::mem::size_of::<ApoPeakShared>(), 2384);
+        assert_eq!(normalize_guid("{ABC-123}"), "ABC-123");
+    }
+
+    #[test]
+    #[ignore = "requires Equalizer APO installed and a Windows output endpoint"]
+    fn live_meter_captures_post_apo_output_peak() {
         let sample_rate = 48000u32;
         let samples = vec![0.8f32; sample_rate as usize];
         let wav = encode_pcm16_wav(&samples, &samples, sample_rate);
@@ -618,6 +954,7 @@ mod tests {
         .unwrap();
         let mut meter = PeakMeter::start();
         let mut observed = 0.0f32;
+        let mut used_apo = false;
         for _ in 0..30 {
             thread::sleep(Duration::from_millis(100));
             meter.update();
@@ -626,7 +963,8 @@ mod tests {
                 .max(meter.display_peak[1])
                 .max(meter.peak_hold[0])
                 .max(meter.peak_hold[1]);
-            if observed > 0.05 {
+            used_apo |= meter.source_is_apo;
+            if observed > 0.05 && used_apo {
                 break;
             }
         }
@@ -634,6 +972,7 @@ mod tests {
         let _ = child.kill();
         let _ = child.wait();
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(observed > 0.05, "loopback meter observed peak {observed}");
+        assert!(used_apo, "meter did not attach to the Equalizer APO output tap");
+        assert!(observed > 0.05, "post-APO meter observed peak {observed}");
     }
 }

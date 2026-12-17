@@ -29,7 +29,63 @@
 #include "DeviceAPOInfo.h"
 #include "EqualizerAPO.h"
 
+#pragma comment(lib, "advapi32.lib")
+
 using namespace std;
+
+namespace
+{
+	const wchar_t* const PEAK_METER_MAPPING_NAME = L"Global\\LyraEQPeakMeter_v1";
+	const LONG PEAK_METER_VERSION = 1;
+	const LONG PEAK_METER_SLOT_COUNT = 16;
+	const LONG PEAK_METER_GUID_CHARS = 64;
+	const float PEAK_METER_CLIP_THRESHOLD = 0.999f;
+
+	struct PEAK_METER_SLOT
+	{
+		volatile LONG Claimed;
+		volatile LONG HoldLeftBits;
+		volatile LONG HoldRightBits;
+		volatile LONG ClipLeft;
+		volatile LONG ClipRight;
+		WCHAR EndpointGuid[PEAK_METER_GUID_CHARS];
+	};
+
+	struct PEAK_METER_SHARED
+	{
+		volatile LONG Version;
+		volatile LONG Reserved[3];
+		PEAK_METER_SLOT Slots[PEAK_METER_SLOT_COUNT];
+	};
+
+	static_assert(sizeof(PEAK_METER_SLOT) == 148, "peak meter slot layout mismatch");
+	static_assert(sizeof(PEAK_METER_SHARED) == 2384, "peak meter shared layout mismatch");
+
+	static void updatePeakHold(volatile LONG* target, float value)
+	{
+		if (value <= 0.0f)
+			return;
+
+		LONG bits;
+		memcpy(&bits, &value, sizeof(bits));
+
+		LONG oldValue = InterlockedCompareExchange(target, 0, 0);
+		while ((ULONG)bits > (ULONG)oldValue)
+		{
+			LONG previous = InterlockedCompareExchange(target, bits, oldValue);
+			if (previous == oldValue)
+				break;
+			oldValue = previous;
+		}
+	}
+
+	static float sanitizePeak(float value)
+	{
+		if (!(value > 0.0f) || !(value <= 1.0e20f))
+			return 0.0f;
+		return value;
+	}
+}
 
 long EqualizerAPO::instCount = 0;
 const CRegAPOProperties<1> EqualizerAPO::regPostMixProperties(
@@ -53,6 +109,9 @@ EqualizerAPO::EqualizerAPO(IUnknown* pUnkOuter)
 	childAPO = NULL;
 	childRT = NULL;
 	childCfg = NULL;
+	peakMeterMapping = NULL;
+	peakMeterView = NULL;
+	peakMeterSlot = NULL;
 
 	InterlockedIncrement(&instCount);
 }
@@ -61,6 +120,7 @@ EqualizerAPO::~EqualizerAPO()
 {
 	InterlockedDecrement(&instCount);
 
+	releasePeakMeter();
 	resetChild();
 }
 
@@ -107,6 +167,7 @@ HRESULT EqualizerAPO::Initialize(UINT32 cbDataSize, BYTE* pbyData)
 	if (cbDataSize != sizeof(APOInitSystemEffects))
 		return E_INVALIDARG;
 
+	releasePeakMeter();
 	resetChild();
 
 	APOInitSystemEffects* initStruct = (APOInitSystemEffects*)pbyData;
@@ -167,6 +228,9 @@ HRESULT EqualizerAPO::Initialize(UINT32 cbDataSize, BYTE* pbyData)
 	{
 		LogF(L"Could not read endpoint device info because of: %s", e.getMessage().c_str());
 	}
+
+	if (!engine.isPreMix() && !engine.isCapture())
+		initPeakMeter(deviceGuid);
 
 	TraceF(L"Child APO GUID: %s", childApoGuid.c_str());
 
@@ -418,6 +482,147 @@ void EqualizerAPO::resetChild()
 	}
 }
 
+void EqualizerAPO::initPeakMeter(const std::wstring& deviceGuid)
+{
+	if (peakMeterView != NULL)
+		return;
+
+	SECURITY_DESCRIPTOR securityDescriptor;
+	if (!InitializeSecurityDescriptor(&securityDescriptor, SECURITY_DESCRIPTOR_REVISION))
+		return;
+	if (!SetSecurityDescriptorDacl(&securityDescriptor, TRUE, NULL, FALSE))
+		return;
+
+	SECURITY_ATTRIBUTES securityAttributes;
+	securityAttributes.nLength = sizeof(securityAttributes);
+	securityAttributes.lpSecurityDescriptor = &securityDescriptor;
+	securityAttributes.bInheritHandle = FALSE;
+
+	HANDLE mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, &securityAttributes, PAGE_READWRITE, 0, sizeof(PEAK_METER_SHARED), PEAK_METER_MAPPING_NAME);
+	if (mapping == NULL)
+		mapping = OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, PEAK_METER_MAPPING_NAME);
+	if (mapping == NULL)
+		return;
+
+	void* view = MapViewOfFile(mapping, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, sizeof(PEAK_METER_SHARED));
+	if (view == NULL)
+	{
+		CloseHandle(mapping);
+		return;
+	}
+
+	PEAK_METER_SHARED* shared = (PEAK_METER_SHARED*)view;
+	InterlockedCompareExchange(&shared->Version, PEAK_METER_VERSION, 0);
+	if (shared->Version != PEAK_METER_VERSION)
+	{
+		UnmapViewOfFile(view);
+		CloseHandle(mapping);
+		return;
+	}
+
+	for (LONG i = 0; i < PEAK_METER_SLOT_COUNT; i++)
+	{
+		PEAK_METER_SLOT* slot = &shared->Slots[i];
+		if (InterlockedCompareExchange(&slot->Claimed, -1, 0) != 0)
+			continue;
+
+		memset((void*)slot->EndpointGuid, 0, sizeof(slot->EndpointGuid));
+		for (size_t c = 0; c < deviceGuid.size() && c < (size_t)PEAK_METER_GUID_CHARS - 1; c++)
+			slot->EndpointGuid[c] = deviceGuid[c];
+		slot->HoldLeftBits = 0;
+		slot->HoldRightBits = 0;
+		slot->ClipLeft = 0;
+		slot->ClipRight = 0;
+		MemoryBarrier();
+		InterlockedExchange(&slot->Claimed, 1);
+
+		peakMeterMapping = mapping;
+		peakMeterView = view;
+		peakMeterSlot = slot;
+		return;
+	}
+
+	UnmapViewOfFile(view);
+	CloseHandle(mapping);
+}
+
+void EqualizerAPO::releasePeakMeter()
+{
+	if (peakMeterSlot != NULL)
+	{
+		PEAK_METER_SLOT* slot = (PEAK_METER_SLOT*)peakMeterSlot;
+		InterlockedExchange(&slot->Claimed, 0);
+		peakMeterSlot = NULL;
+	}
+
+	if (peakMeterView != NULL)
+	{
+		UnmapViewOfFile(peakMeterView);
+		peakMeterView = NULL;
+	}
+
+	if (peakMeterMapping != NULL)
+	{
+		CloseHandle(peakMeterMapping);
+		peakMeterMapping = NULL;
+	}
+}
+
+void EqualizerAPO::publishPeakMeter(const float* frames, unsigned frameCount)
+{
+	PEAK_METER_SLOT* slot = (PEAK_METER_SLOT*)peakMeterSlot;
+	if (slot == NULL || frames == NULL || frameCount == 0)
+		return;
+
+	unsigned channels = engine.getOutputChannelCount();
+	if (channels == 0)
+		return;
+
+	float left = 0.0f;
+	float right = 0.0f;
+	if (channels == 1)
+	{
+		for (unsigned i = 0; i < frameCount; i++)
+		{
+			float value = frames[i];
+			if (value < 0.0f)
+				value = -value;
+			if (value > left)
+				left = value;
+		}
+		right = left;
+	}
+	else
+	{
+		const float* frame = frames;
+		for (unsigned i = 0; i < frameCount; i++)
+		{
+			float l = frame[0];
+			if (l < 0.0f)
+				l = -l;
+			if (l > left)
+				left = l;
+
+			float r = frame[1];
+			if (r < 0.0f)
+				r = -r;
+			if (r > right)
+				right = r;
+
+			frame += channels;
+		}
+	}
+
+	left = sanitizePeak(left);
+	right = sanitizePeak(right);
+	updatePeakHold(&slot->HoldLeftBits, left);
+	updatePeakHold(&slot->HoldRightBits, right);
+	if (left >= PEAK_METER_CLIP_THRESHOLD)
+		InterlockedCompareExchange(&slot->ClipLeft, 1, 0);
+	if (right >= PEAK_METER_CLIP_THRESHOLD)
+		InterlockedCompareExchange(&slot->ClipRight, 1, 0);
+}
+
 void EqualizerAPO::sendMessage(std::wstring& deviceTestPipeName, const std::wstring& deviceGuid, GUID apoGuid, const std::string& phase)
 {
 	string message = "{\"deviceGuid\":\"" + StringHelper::toString(deviceGuid, CP_UTF8) + "\", \"stage\":\"" + (apoGuid == EQUALIZERAPO_PRE_MIX_GUID ? "PreMix" : "PostMix") + "\", \"phase\":\"" + phase + "\"}";
@@ -489,6 +694,8 @@ void EqualizerAPO::APOProcess(UINT32 u32NumInputConnections,
 		{
 			ppOutputConnections[0]->u32BufferFlags = BUFFER_VALID;
 		}
+
+		publishPeakMeter(outputFrames, ppInputConnections[0]->u32ValidFrameCount);
 
 		break;
 	}

@@ -74,8 +74,14 @@ private:
 	IUnknown* pUnkOuter;
 	FilterEngine engine;
 	bool allowSilentBufferModification;
+	HANDLE peakMeterMapping;
+	void* peakMeterView;
+	void* peakMeterSlot;
 
 	void resetChild();
+	void initPeakMeter(const std::wstring& deviceGuid);
+	void releasePeakMeter();
+	void publishPeakMeter(const float* frames, unsigned frameCount);
 	void sendMessage(std::wstring& deviceTestPipeName, const std::wstring& deviceGuid, GUID apoGuid, const std::string& phase);
 
 	IAudioProcessingObject* childAPO;
