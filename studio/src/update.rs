@@ -45,7 +45,9 @@ fn installed_layout() -> bool {
 pub fn spawn_check(current_version: &'static str) -> Receiver<UpdateEvent> {
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
-        if let Ok(Some((version, installer))) = check_and_download(current_version) {
+        let current = std::env::var("LYRA_UPDATE_CURRENT_VERSION")
+            .unwrap_or_else(|_| current_version.to_string());
+        if let Ok(Some((version, installer))) = check_and_download(&current) {
             let _ = sender.send(UpdateEvent::Ready { version, installer });
         }
     });

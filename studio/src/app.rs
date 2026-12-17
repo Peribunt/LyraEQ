@@ -166,6 +166,7 @@ pub struct StudioApp {
     curve_paste_open: bool,
     curve_paste_text: String,
     update_receiver: Option<std::sync::mpsc::Receiver<crate::update::UpdateEvent>>,
+    pending_update: Option<(String, std::path::PathBuf)>,
 }
 
 #[derive(Clone, Copy)]
@@ -226,6 +227,7 @@ impl StudioApp {
             curve_paste_open: false,
             curve_paste_text: String::new(),
             update_receiver,
+            pending_update: None,
         };
         app.ensure_curve();
         app
@@ -251,24 +253,82 @@ impl StudioApp {
         }
         if let Some((version, installer)) = ready {
             self.update_receiver = None;
-            if self.studio.pending() {
-                let _ = self.studio.flush_now();
-            }
-            match crate::update::launch_installer(&installer) {
-                Ok(()) => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-                Err(error) => {
-                    self.notify(
-                        format!("Update {} downloaded, but the installer could not start: {}", version, error),
-                        true,
-                    );
-                }
-            }
+            self.pending_update = Some((version, installer));
         } else if disconnected {
             self.update_receiver = None;
         } else if self.update_receiver.is_some() {
             ctx.request_repaint_after(Duration::from_millis(500));
+        }
+    }
+
+    fn ui_update_dialog(&mut self, ctx: &egui::Context) {
+        let Some((version, installer)) = self.pending_update.clone() else {
+            return;
+        };
+        let mut decision: Option<bool> = None;
+        egui::Window::new("LyraEQ Update")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .frame(
+                egui::Frame::new()
+                    .fill(surface_raised())
+                    .stroke(Stroke::new(1.0, border_strong()))
+                    .corner_radius(12)
+                    .inner_margin(Margin::same(18)),
+            )
+            .show(ctx, |ui| {
+                ui.set_min_width(430.0);
+                ui.label(heading_text("Update available", 15.0, text_header()));
+                ui.add_space(8.0);
+                ui.label(body_text(
+                    "A new version of LyraEQ was detected. Would you like to update to the latest version?",
+                    12.5,
+                    text_soft(),
+                ));
+                if !version.trim().is_empty() {
+                    ui.add_space(6.0);
+                    ui.label(body_text(
+                        format!("Latest version: {}", version),
+                        11.0,
+                        text_faint(),
+                    ));
+                }
+                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    if styled_button(ui, "Update now", ButtonKind::Primary, false).clicked() {
+                        decision = Some(true);
+                    }
+                    if styled_button(ui, "Not now", ButtonKind::Normal, false).clicked() {
+                        decision = Some(false);
+                    }
+                });
+            });
+        match decision {
+            Some(true) => {
+                self.pending_update = None;
+                if self.studio.pending() {
+                    let _ = self.studio.flush_now();
+                }
+                match crate::update::launch_installer(&installer) {
+                    Ok(()) => {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    Err(error) => {
+                        self.notify(
+                            format!(
+                                "Update {} downloaded, but the installer could not start: {}",
+                                version, error
+                            ),
+                            true,
+                        );
+                    }
+                }
+            }
+            Some(false) => {
+                self.pending_update = None;
+            }
+            None => {}
         }
     }
 
@@ -692,6 +752,7 @@ impl eframe::App for StudioApp {
         self.ui_connection_strip(ctx);
         self.ui_notice(ctx);
         self.ui_confirm_dialog(ctx);
+        self.ui_update_dialog(ctx);
 
         match self.tab {
             Tab::Equalizer => {

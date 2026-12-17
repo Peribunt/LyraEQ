@@ -113,9 +113,13 @@ tag is a newer semantic version than the app's package version, Lyra EQ:
 1. downloads the release's `LyraEQ-Setup.exe` asset with the Windows system
    `curl.exe` to `%LOCALAPPDATA%\Lyra EQ\updates\LyraEQ-Setup-<version>.exe`
    (verifying the reported asset size and PE `MZ` header),
-2. flushes state/config, launches the installer elevated via
-   `ShellExecuteW("runas")` with `--silent-update --relaunch`, and exits so the
-   installer can replace `LyraEQ.exe` safely.
+2. shows a native confirmation dialog: "A new version of LyraEQ was detected.
+   Would you like to update to the latest version?" with **Update now** and
+   **Not now** buttons,
+3. when **Update now** is chosen, flushes state/config, launches the installer
+   elevated via `ShellExecuteW("runas")` with `--silent-update --relaunch`, and
+   exits so the installer can replace `LyraEQ.exe` safely. **Not now** dismisses
+   the prompt until the next app start.
 
 `LyraEQ-Setup.exe --silent-update [--relaunch]` runs the normal install pipeline
 without wizard UI, preserving the existing install directory, Start Menu/desktop
@@ -124,7 +128,8 @@ restarts Lyra EQ when `--relaunch` is supplied. Download/network failures are
 ignored silently; a cancelled UAC prompt leaves the current app running. A newer
 release must use a higher package version in `studio/Cargo.toml` and
 `installer/Cargo.toml` (`APP_VERSION` in `payload.rs`) so the updated build does
-not flag the same release again.
+not flag the same release again. For testing, `LYRA_FORCE_UPDATE_CHECK=1` and
+`LYRA_UPDATE_CURRENT_VERSION=<older>` can force the prompt without installing.
 
 ## Installed layout
 
