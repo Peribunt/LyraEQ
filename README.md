@@ -12,7 +12,7 @@ Self-contained workspace with a SIMD-optimized EqualizerAPO 1.4.2 source tree, m
 
 ![Lightning fast equalizer with frequency response graph and saveable configurations](assets/features/equalizer.png)
 
-### Room simulator with virtual speakers, custom dimensions, custom simulated floors, walls, ceiling (wood, concrete, etc)
+### Room simulator with virtual speakers, custom dimensions, simulated resonance for materials of floors, walls, ceiling (wood, concrete, etc)
 
 ![Room simulator with virtual speakers, custom dimensions and material controls, and room plan view](assets/features/room-simulator.png)
 
