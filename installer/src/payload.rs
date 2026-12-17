@@ -1,6 +1,6 @@
 //! Embedded shipping payload for the Lyra EQ installer.
 
-pub const APP_VERSION: &str = "0.0.1";
+pub const APP_VERSION: &str = "0.0.2";
 pub const PRODUCT_NAME: &str = "Lyra EQ";
 pub const PUBLISHER: &str = "Lyra EQ";
 
