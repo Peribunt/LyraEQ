@@ -97,16 +97,4 @@ mod tests {
     }
 }
 
-pub const KNOWN_INSTALL_FILES: &[&str] = &[
-    "LyraEQ.exe",
-    "EqualizerAPO.dll",
-    "fftw3f.dll",
-    "fftw3f_threads.dll",
-    "sndfile.dll",
-    "License.txt",
-    "config/example.txt",
-    "config/demo.txt",
-    "config/multichannel.txt",
-    "config/iir_lowpass.txt",
-    "config/selective_delay.txt",
-];
+

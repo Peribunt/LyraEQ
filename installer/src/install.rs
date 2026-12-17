@@ -1,7 +1,7 @@
 //! Installation and uninstallation steps for the Lyra EQ setup wizard.
 
 use crate::payload::{
-    APP_VERSION, DEFAULT_CONFIG, KNOWN_INSTALL_FILES, PAYLOAD, PUBLISHER,
+    APP_VERSION, DEFAULT_CONFIG, PAYLOAD, PUBLISHER,
 };
 use crate::win::{self, AudioDevice};
 use std::fs;
@@ -300,6 +300,12 @@ fn run_install(plan: &InstallPlan, sender: &std::sync::mpsc::Sender<InstallEvent
         );
         let (backup_path, files, bytes) = create_legacy_backup(install_dir)
             .map_err(|error| format!("back up legacy Equalizer APO installation: {}", error))?;
+        if let Err(error) = win::export_equalizerapo_registry(&backup_path) {
+            emit_log(
+                sender,
+                format!("Warning: could not export legacy Equalizer APO registry: {}", error),
+            );
+        }
         emit_log(
             sender,
             format!(
@@ -377,7 +383,18 @@ fn run_install(plan: &InstallPlan, sender: &std::sync::mpsc::Sender<InstallEvent
     } else {
         ""
     };
-    win::write_install_registry(install_dir, start_menu_folder)?;
+    let legacy_backup_to_store = match &previous_engine {
+        ExistingEngine::Legacy { .. } => legacy_backup.clone(),
+        ExistingEngine::Refined { .. } => {
+            legacy_backup.clone().or_else(win::existing_legacy_backup_path)
+        }
+        ExistingEngine::None => None,
+    };
+    win::write_install_registry(
+        install_dir,
+        start_menu_folder,
+        legacy_backup_to_store.as_deref(),
+    )?;
     win::set_disable_protected_audio_dg()?;
     emit_log(sender, "Equalizer APO registry configuration written");
 
@@ -409,7 +426,7 @@ fn run_install(plan: &InstallPlan, sender: &std::sync::mpsc::Sender<InstallEvent
     emit_progress(sender, 92, "Creating shortcuts and uninstaller");
     let program_exe = install_dir.join("LyraEQ.exe");
     let setup_exe = std::env::current_exe().map_err(|error| format!("current exe: {}", error))?;
-    let uninstaller = install_dir.join("Uninstall.exe");
+    let uninstaller = install_dir.join(win::LYRA_UNINSTALLER_FILE);
     if setup_exe != uninstaller {
         let installer_bytes = fs::read(&setup_exe).map_err(|error| format!("read setup exe: {}", error))?;
         if let Some(old) = write_file_replacing(&uninstaller, &installer_bytes)? {
@@ -489,6 +506,53 @@ pub fn uninstall_now() -> Result<(), String> {
     run_uninstall(None)
 }
 
+fn copy_restore_tree(source: &Path, destination: &Path, root: bool) -> Result<(), String> {
+    fs::create_dir_all(destination)
+        .map_err(|error| format!("create {}: {}", destination.display(), error))?;
+    let entries = fs::read_dir(source)
+        .map_err(|error| format!("read backup {}: {}", source.display(), error))?;
+    for entry in entries {
+        let entry = entry
+            .map_err(|error| format!("read backup {}: {}", source.display(), error))?;
+        let name = entry.file_name();
+        let name_text = name.to_string_lossy().to_ascii_lowercase();
+        if root && (name_text == "config" || name_text == "equalizerapo.reg") {
+            continue;
+        }
+        let file_type = entry.file_type().map_err(|error| {
+            format!("inspect backup {}: {}", entry.path().display(), error)
+        })?;
+        let target = destination.join(&name);
+        if file_type.is_dir() {
+            copy_restore_tree(&entry.path(), &target, false)?;
+        } else if file_type.is_file() {
+            fs::copy(entry.path(), &target).map_err(|error| {
+                format!(
+                    "restore {} to {}: {}",
+                    entry.path().display(),
+                    target.display(),
+                    error
+                )
+            })?;
+        }
+    }
+    Ok(())
+}
+
+fn restore_legacy_backup(backup_dir: &Path, install_dir: &Path) -> Result<(), String> {
+    let backup_dll = backup_dir.join("EqualizerAPO.dll");
+    if !backup_dll.is_file() {
+        return Err(format!(
+            "legacy backup {} does not contain EqualizerAPO.dll",
+            backup_dir.display()
+        ));
+    }
+    copy_restore_tree(backup_dir, install_dir, true)?;
+    win::import_equalizerapo_registry(backup_dir)?;
+    win::register_apo_dll(&install_dir.join("EqualizerAPO.dll"))?;
+    Ok(())
+}
+
 fn run_uninstall(sender: Option<&std::sync::mpsc::Sender<InstallEvent>>) -> Result<(), String> {
     let progress = |percent: u8, text: &str| {
         if let Some(sender) = sender {
@@ -512,40 +576,44 @@ fn run_uninstall(sender: Option<&std::sync::mpsc::Sender<InstallEvent>>) -> Resu
     };
     let start_menu_folder = win::existing_start_menu_folder();
     let mut failures: Vec<String> = Vec::new();
-
-    progress(5, "Stopping Windows Audio service");
+    let legacy_backup = win::existing_legacy_backup_path();
+    let restore_backup = legacy_backup
+        .as_ref()
+        .map(|dir| dir.join("EqualizerAPO.dll").is_file())
+        .unwrap_or(false);
     let mut audio_guard = AudioServiceGuard { stopped: false };
-    if let Err(error) = win::stop_audio_service() {
-        log(&format!("Warning: could not stop Windows Audio service: {}", error));
-    } else {
-        audio_guard.stopped = true;
-    }
 
-    progress(15, "Removing audio device integration");
-    for device in win::enumerate_devices() {
-        if win::device_is_installed(&device) {
-            if let Err(error) = win::uninstall_device(&device) {
-                let message = format!("{}: {}", device.name, error);
-                log(&format!("Warning: could not remove {}", message));
-                failures.push(message);
-            } else {
-                log(&format!("{}: Equalizer APO support removed", device.name));
+    if restore_backup {
+        progress(5, "Stopping Windows Audio service");
+        if let Err(error) = win::stop_audio_service() {
+            log(&format!("Warning: could not stop Windows Audio service: {}", error));
+        } else {
+            audio_guard.stopped = true;
+        }
+        progress(20, "Restoring previous Equalizer APO installation");
+        if let Some(backup_dir) = &legacy_backup {
+            match restore_legacy_backup(backup_dir, &install_dir) {
+                Ok(()) => log(
+                    "Previous Equalizer APO installation restored; device integration kept for other applications",
+                ),
+                Err(error) => {
+                    let message = format!("restore previous Equalizer APO installation: {}", error);
+                    log(&format!("Warning: {}", message));
+                    failures.push(message);
+                }
             }
         }
-    }
-
-    progress(45, "Unregistering Equalizer APO audio engine");
-    let dll = install_dir.join("EqualizerAPO.dll");
-    if dll.exists() {
-        if let Err(error) = win::unregister_apo_dll(&dll) {
-            let message = format!("unregister EqualizerAPO.dll: {}", error);
-            log(&format!("Warning: {}", message));
-            failures.push(message);
+    } else {
+        if let Some(backup_dir) = &legacy_backup {
+            log(&format!(
+                "Warning: legacy backup {} is incomplete; keeping refined Equalizer APO engine",
+                backup_dir.display()
+            ));
         }
+        log("Keeping refined Equalizer APO engine installed for other applications");
     }
-    win::clear_disable_protected_audio_dg();
 
-    progress(60, "Removing shortcuts and registry entries");
+    progress(65, "Removing Lyra EQ shortcuts and registry entries");
     if !start_menu_folder.trim().is_empty() {
         let folder = win::start_menu_programs_dir().join(start_menu_folder.trim());
         win::remove_shortcut(&folder.join("Lyra EQ.lnk"));
@@ -555,19 +623,18 @@ fn run_uninstall(sender: Option<&std::sync::mpsc::Sender<InstallEvent>>) -> Resu
     win::remove_shortcut(&win::public_desktop_dir().join("Lyra EQ.lnk"));
     win::remove_install_registry();
 
-    progress(75, "Removing installed files");
-    for relative in KNOWN_INSTALL_FILES {
-        let path = install_dir.join(relative);
-        let _ = fs::remove_file(path);
-    }
-    let _ = fs::remove_file(install_dir.join("Uninstall.exe"));
+    progress(80, "Removing Lyra EQ application files");
+    let _ = fs::remove_file(install_dir.join("LyraEQ.exe"));
+    let _ = fs::remove_file(install_dir.join(win::LYRA_UNINSTALLER_FILE));
 
-    progress(90, "Starting Windows Audio service");
-    audio_guard.stopped = false;
-    if let Err(error) = win::start_audio_service() {
-        let message = format!("restart Windows Audio service: {}", error);
-        log(&format!("Warning: {}", message));
-        failures.push(message);
+    if audio_guard.stopped {
+        progress(92, "Starting Windows Audio service");
+        audio_guard.stopped = false;
+        if let Err(error) = win::start_audio_service() {
+            let message = format!("restart Windows Audio service: {}", error);
+            log(&format!("Warning: {}", message));
+            failures.push(message);
+        }
     }
 
     progress(100, "Uninstall complete");
@@ -577,7 +644,10 @@ fn run_uninstall(sender: Option<&std::sync::mpsc::Sender<InstallEvent>>) -> Resu
         .unwrap_or(false)
         && current_exe
             .file_name()
-            .map(|name| name.to_string_lossy().eq_ignore_ascii_case("uninstall.exe"))
+            .map(|name| {
+                let lower = name.to_string_lossy().to_ascii_lowercase();
+                lower == "uninstall.exe" || lower == "lyraeq-uninstall.exe"
+            })
             .unwrap_or(false);
     if is_installed_uninstaller {
         schedule_self_delete(&current_exe, &install_dir);
@@ -661,6 +731,39 @@ mod tests {
                 path: install_dir.clone()
             }
         );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn restoring_legacy_backup_preserves_config_and_skips_registry_export() {
+        let base = std::env::temp_dir().join(format!(
+            "lyra-installer-restore-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let backup = base.join("backup");
+        let install = base.join("install");
+        fs::create_dir_all(backup.join("config")).unwrap();
+        fs::create_dir_all(backup.join("qt")).unwrap();
+        fs::create_dir_all(install.join("config")).unwrap();
+        fs::write(backup.join("EqualizerAPO.dll"), b"legacy-engine").unwrap();
+        fs::write(backup.join("Uninstall.exe"), b"legacy-uninstaller").unwrap();
+        fs::write(backup.join("EqualizerAPO.reg"), b"registry export").unwrap();
+        fs::write(backup.join("config").join("config.txt"), b"old config").unwrap();
+        fs::write(backup.join("qt").join("Qt6Core.dll"), b"qt").unwrap();
+        fs::write(install.join("EqualizerAPO.dll"), b"refined-engine").unwrap();
+        fs::write(install.join("config").join("config.txt"), b"current config").unwrap();
+
+        copy_restore_tree(&backup, &install, true).unwrap();
+
+        assert_eq!(fs::read(install.join("EqualizerAPO.dll")).unwrap(), b"legacy-engine");
+        assert_eq!(fs::read(install.join("Uninstall.exe")).unwrap(), b"legacy-uninstaller");
+        assert_eq!(
+            fs::read(install.join("config").join("config.txt")).unwrap(),
+            b"current config"
+        );
+        assert_eq!(fs::read(install.join("qt").join("Qt6Core.dll")).unwrap(), b"qt");
+        assert!(!install.join("EqualizerAPO.reg").exists());
         let _ = fs::remove_dir_all(&base);
     }
 }

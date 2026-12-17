@@ -55,6 +55,8 @@ const MB_ICONINFORMATION: u32 = 0x0000_0040;
 const IDYES: i32 = 6;
 
 const EQUALIZERAPO_KEY: &str = "SOFTWARE\\EqualizerAPO";
+const LYRA_KEY: &str = "SOFTWARE\\LyraEQ";
+pub const LYRA_UNINSTALLER_FILE: &str = "LyraEQ-Uninstall.exe";
 const CHILD_APO_KEY: &str = "SOFTWARE\\EqualizerAPO\\Child APOs";
 const MM_DEVICES_KEY: &str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\MMDevices\\Audio";
 const AUDIO_KEY: &str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Audio";
@@ -886,8 +888,11 @@ fn delete_reg_tree(path: &str) -> bool {
 }
 
 pub fn existing_install_path() -> Option<PathBuf> {
-    let key = RegKey::open(EQUALIZERAPO_KEY)?;
-    let path = key.get_string("InstallPath")?;
+    let path = RegKey::open(LYRA_KEY)
+        .and_then(|key| key.get_string("InstallPath"))
+        .or_else(|| {
+            RegKey::open(EQUALIZERAPO_KEY).and_then(|key| key.get_string("InstallPath"))
+        })?;
     let trimmed = path.trim();
     if trimmed.is_empty() {
         None
@@ -897,14 +902,55 @@ pub fn existing_install_path() -> Option<PathBuf> {
 }
 
 pub fn existing_start_menu_folder() -> String {
-    RegKey::open(EQUALIZERAPO_KEY)
-        .and_then(|key| key.get_string("Start Menu Folder"))
+    RegKey::open(LYRA_KEY)
+        .and_then(|key| key.get_string("StartMenuFolder"))
+        .or_else(|| {
+            RegKey::open(EQUALIZERAPO_KEY).and_then(|key| key.get_string("Start Menu Folder"))
+        })
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| "Lyra EQ".to_string())
 }
 
 pub fn existing_start_menu_folder_raw() -> Option<String> {
+    if let Some(folder) = RegKey::open(LYRA_KEY).and_then(|key| key.get_string("StartMenuFolder")) {
+        return Some(folder);
+    }
     RegKey::open(EQUALIZERAPO_KEY).and_then(|key| key.get_string("Start Menu Folder"))
+}
+
+pub fn existing_legacy_backup_path() -> Option<PathBuf> {
+    RegKey::open(LYRA_KEY)
+        .and_then(|key| key.get_string("LegacyBackupPath"))
+        .filter(|value| !value.trim().is_empty())
+        .map(PathBuf::from)
+}
+
+pub fn export_equalizerapo_registry(backup_dir: &Path) -> Result<(), String> {
+    if RegKey::open(EQUALIZERAPO_KEY).is_none() {
+        return Ok(());
+    }
+    let target = backup_dir.join("EqualizerAPO.reg");
+    let target_text = target.to_string_lossy().to_string();
+    run_command(
+        &system32("reg.exe"),
+        &[
+            "export",
+            "HKLM\\SOFTWARE\\EqualizerAPO",
+            &target_text,
+            "/y",
+            "/reg:64",
+        ],
+    )
+    .map(|_| ())
+}
+
+pub fn import_equalizerapo_registry(backup_dir: &Path) -> Result<(), String> {
+    let source = backup_dir.join("EqualizerAPO.reg");
+    if !source.is_file() {
+        return Ok(());
+    }
+    let source_text = source.to_string_lossy().to_string();
+    run_command(&system32("reg.exe"), &["import", &source_text, "/reg:64"]).map(|_| ())
 }
 
 pub fn config_path_from_registry() -> Option<PathBuf> {
@@ -997,12 +1043,6 @@ pub fn apo_registered() -> bool {
 pub fn set_disable_protected_audio_dg() -> Result<(), String> {
     let key = RegKey::create(AUDIO_KEY)?;
     key.set_dword("DisableProtectedAudioDG", 1)
-}
-
-pub fn clear_disable_protected_audio_dg() {
-    if let Some(key) = RegKey::open_write(AUDIO_KEY) {
-        key.delete_value("DisableProtectedAudioDG");
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -1360,7 +1400,11 @@ pub fn install_device(device: &AudioDevice) -> Result<(), String> {
     Ok(())
 }
 
-pub fn write_install_registry(install_dir: &Path, start_menu_folder: &str) -> Result<(), String> {
+pub fn write_install_registry(
+    install_dir: &Path,
+    start_menu_folder: &str,
+    legacy_backup_path: Option<&Path>,
+) -> Result<(), String> {
     let key = RegKey::create(EQUALIZERAPO_KEY)?;
     let install_text = install_dir.to_string_lossy().to_string();
     let old_install = key.get_string("InstallPath").unwrap_or_default();
@@ -1369,14 +1413,29 @@ pub fn write_install_registry(install_dir: &Path, start_menu_folder: &str) -> Re
     key.set_string("InstallPath", &install_text)?;
     if old_install.is_empty()
         || !old_install.eq_ignore_ascii_case(&install_text)
-        || key.get_string("ConfigPath").map(|value| value.trim().is_empty()).unwrap_or(true)
+        || key
+            .get_string("ConfigPath")
+            .map(|value| value.trim().is_empty())
+            .unwrap_or(true)
     {
         key.set_string("ConfigPath", &config_text)?;
     }
     if !key.has_value("EnableTrace") {
         key.set_string("EnableTrace", "false")?;
     }
-    key.set_string("Start Menu Folder", start_menu_folder)?;
+
+    //
+    // Keep Lyra-owned preferences in SOFTWARE\LyraEQ so legacy Equalizer APO
+    // values (notably Start Menu Folder and Child APOs) remain intact for other
+    // Equalizer APO applications.
+    //
+    let lyra = RegKey::create(LYRA_KEY)?;
+    lyra.set_string("InstallPath", &install_text)?;
+    lyra.set_string("StartMenuFolder", start_menu_folder)?;
+    match legacy_backup_path {
+        Some(path) => lyra.set_string("LegacyBackupPath", &path.to_string_lossy())?,
+        None => lyra.delete_value("LegacyBackupPath"),
+    }
     Ok(())
 }
 
@@ -1388,7 +1447,10 @@ pub fn write_uninstall_registry(
     let key = RegKey::create(UNINSTALL_KEY)?;
     let install_text = install_dir.to_string_lossy().to_string();
     let exe = install_dir.join("LyraEQ.exe").to_string_lossy().to_string();
-    let uninstaller = install_dir.join("Uninstall.exe").to_string_lossy().to_string();
+    let uninstaller = install_dir
+        .join(LYRA_UNINSTALLER_FILE)
+        .to_string_lossy()
+        .to_string();
     key.set_string("DisplayName", "Lyra EQ")?;
     key.set_string("DisplayVersion", version)?;
     key.set_string("Publisher", publisher)?;
@@ -1401,7 +1463,7 @@ pub fn write_uninstall_registry(
 }
 
 pub fn remove_install_registry() {
-    delete_reg_tree(EQUALIZERAPO_KEY);
+    delete_reg_tree(LYRA_KEY);
     delete_reg_tree(UNINSTALL_KEY);
 }
 

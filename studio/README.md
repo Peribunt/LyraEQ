@@ -23,7 +23,7 @@ LyraEQ.exe [--config <config.txt>] [--data-dir <dir>] [--no-sync] [--no-update]
 - `--config` / `--data-dir` select a sandbox target and state directory.
 - `--no-update` skips the installed-build automatic update check. Installed builds check the latest `Peribunt/LyraEQ` GitHub release at startup, download `LyraEQ-Setup.exe` when a newer version exists, and launch it with `--silent-update --relaunch` via UAC before exiting.
 
-Shipped installs use `LyraEQ-Setup.exe` (source in `installer/`, details in `docs/shipping.md`). The wizard elevates via UAC, lets the user select playback/capture audio devices for Equalizer APO support, offers optional desktop and Start Menu shortcuts, installs the optimizer runtime and Lyra EQ, and creates an uninstaller.
+Shipped installs use `LyraEQ-Setup.exe` (source in `installer/`, details in `docs/shipping.md`). The wizard elevates via UAC, lets the user select playback/capture audio devices for Equalizer APO support, offers optional desktop and Start Menu shortcuts, installs the optimizer runtime and Lyra EQ, and creates `LyraEQ-Uninstall.exe` while preserving legacy Equalizer APO files and keeping the shared engine usable by other Equalizer APO-compatible applications.
 
 ## Build and test
 

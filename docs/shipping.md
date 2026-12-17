@@ -66,7 +66,9 @@ The wizard follows the Equalizer APO setup flow with Lyra EQ branding:
    - requests UAC elevation through its `requireAdministrator` manifest on
      launch (with a `ShellExecuteW runas` fallback for debug builds),
    - detects an existing Equalizer APO engine and creates a full sibling backup
-     when upgrading a legacy installation (skipped for refined installs),
+     (files plus `EqualizerAPO.reg` registry export) when upgrading a legacy
+     installation (skipped for refined installs), and preserves the legacy
+     `Uninstall.exe` by installing its own `LyraEQ-Uninstall.exe`,
    - stops `Audiosrv` so runtime DLLs can be replaced safely,
    - writes `LyraEQ.exe`, `EqualizerAPO.dll`, `fftw3f.dll`,
      `fftw3f_threads.dll`, `sndfile.dll`, `License.txt`, uninstaller copy and
@@ -100,7 +102,8 @@ The wizard follows the Equalizer APO setup flow with Lyra EQ branding:
 
 ## Automatic updates
 
-Installed Lyra EQ builds (`Uninstall.exe` present beside `LyraEQ.exe`) check
+Installed Lyra EQ builds (`LyraEQ-Uninstall.exe` or legacy `Uninstall.exe`
+present beside `LyraEQ.exe`) check
 `https://api.github.com/repos/Peribunt/LyraEQ/releases/latest` in a background
 thread when the app starts. The check is skipped for repository development
 launches and can be disabled with `--no-update`;
@@ -128,7 +131,8 @@ not flag the same release again.
 ```
 <install dir>\
   LyraEQ.exe
-  Uninstall.exe              (copy of the setup executable; runs uninstall mode)
+  LyraEQ-Uninstall.exe       (Lyra EQ uninstaller copy; runs uninstall mode)
+  Uninstall.exe              (legacy Equalizer APO uninstaller, preserved if present)
   EqualizerAPO.dll
   fftw3f.dll
   fftw3f_threads.dll
@@ -138,6 +142,13 @@ not flag the same release again.
     config.txt               (preserved on upgrade; default created if missing)
     example.txt, demo.txt, multichannel.txt, iir_lowpass.txt, selective_delay.txt
 ```
+
+Lyra-owned preferences (`InstallPath`, `StartMenuFolder`, `LegacyBackupPath`)
+live under `HKLM\SOFTWARE\LyraEQ`. Shared Equalizer APO keys and values under
+`HKLM\SOFTWARE\EqualizerAPO` (including `Child APOs` and the existing
+`Start Menu Folder`) are left intact so other Equalizer APO applications keep
+working. Legacy upgrades export the original `HKLM\SOFTWARE\EqualizerAPO` key
+to `<backup>\EqualizerAPO.reg` alongside the directory backup.
 
 When Lyra EQ is installed outside the repository, its writable state directory
 falls back to `%LOCALAPPDATA%\Lyra EQ` (`state.json`, `room-state.json`,
@@ -149,12 +160,23 @@ present.
 
 ## Uninstall
 
-Run **Uninstall Lyra EQ** from the Start Menu or `<install dir>\Uninstall.exe`.
-The uninstaller restores/removes Equalizer APO device integration for all audio
-endpoints where it is installed, unregisters `EqualizerAPO.dll`, removes
-shortcuts, registry keys and known runtime files, restarts Windows Audio, and
-preserves user EQ configuration files in `<install dir>\config`. Sibling legacy
-backup folders created during an upgrade are also preserved.
+Run **Uninstall Lyra EQ** from the Start Menu or
+`<install dir>\LyraEQ-Uninstall.exe`. The uninstaller removes Lyra EQ's app
+files, shortcuts, own `HKLM\SOFTWARE\LyraEQ` preferences and `LyraEQ` Apps &
+Features entry while keeping shared Equalizer APO support available to other
+applications:
+
+- If Lyra EQ upgraded an existing legacy Equalizer APO installation (backup
+  path recorded in `HKLM\SOFTWARE\LyraEQ\LegacyBackupPath`), the original
+  Equalizer APO files are copied back (current `config\` is preserved), its
+  registry export (`EqualizerAPO.reg`) is imported, and its DLL is re-registered
+  while device APO integration is left intact.
+- On a fresh Lyra EQ install, the refined Equalizer APO engine, registry, COM
+  registration, audio-service setting, and device APO integration remain
+  installed for other Equalizer APO-compatible applications.
+
+Lyra EQ's own `config\` files, legacy `Uninstall.exe`, and sibling legacy backup
+folders are preserved.
 
 ## Build
 

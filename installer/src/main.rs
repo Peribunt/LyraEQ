@@ -596,8 +596,9 @@ impl SetupApp {
         info_card(ui, |ui| {
             bullet(ui, "Choose the playback and capture audio devices Lyra EQ should process.");
             bullet(ui, "Installs LyraEQ.exe, EqualizerAPO.dll and the optimized audio runtime.");
-            bullet(ui, "Preserves existing EQ configuration files when upgrading an existing Equalizer APO install.");
-            bullet(ui, "Creates Start Menu shortcuts, an uninstaller, and registers the audio processing engine.");
+            bullet(ui, "Preserves existing EQ configuration files and the legacy Equalizer APO Uninstall.exe when upgrading.");
+            bullet(ui, "Keeps the refined Equalizer APO engine available to other Equalizer APO-compatible applications.");
+            bullet(ui, "Creates optional desktop/Start Menu shortcuts and a dedicated LyraEQ-Uninstall.exe.");
             bullet(ui, "Configures only the audio devices you select for Lyra EQ / Equalizer APO support.");
         });
         ui.add_space(14.0);

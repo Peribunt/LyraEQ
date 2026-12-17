@@ -33,7 +33,12 @@ pub fn should_check_on_start() -> bool {
 fn installed_layout() -> bool {
     std::env::current_exe()
         .ok()
-        .and_then(|exe| exe.parent().map(|parent| parent.join("Uninstall.exe").is_file()))
+        .and_then(|exe| {
+            exe.parent().map(|parent| {
+                parent.join("LyraEQ-Uninstall.exe").is_file()
+                    || parent.join("Uninstall.exe").is_file()
+            })
+        })
         .unwrap_or(false)
 }
 
