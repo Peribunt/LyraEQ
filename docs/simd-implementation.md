@@ -89,16 +89,16 @@ The helper builds `Common.vcxproj`, `Benchmark.vcxproj` and `EqualizerAPO.vcxpro
 
 Full report: `docs/measurements.md` / `docs/measurements.json`.
 
-Command:
+Rebuild command:
 
 ```bat
-node tools\bench_compare.mjs --repeats 3 --out docs\measurements.json
+cmd.exe /c tools\build_x64.cmd
 ```
 
 - All 17 baseline-vs-optimized float null tests passed. PK and IIR cases were bit-exact; convolution/Graphic EQ/mix cases differed by at most `4.47e-8` absolute (worst residual `-129.6 dB`).
 - All 12 forced-ISA dispatch checks passed: SSE2/AVX2/AVX-512 against the optimized scalar path. Biquad, IIR and loudness were bit-exact; 3-second convolution differed by `1.49e-8`.
 - Trailing partial convolution batches (480 and 960, 123 trailing frames) for both the 0.25 s single-stage and 3 s dual-stage configurations exited cleanly, produced finite output, and matched zero-padded full-batch output bit-exactly over all valid frames.
-- The Studio UI was exercised live in Chromium against `test/ui-sandbox/config.txt`: band add/numeric edit/shelf type, graph double-click/drag/wheel-Q, preamp, bypass, and preset all updated the config through the HTTP writer with no console errors; `node --test ui\tests\backend.test.mjs` is 7/7 passing.
+- Native Lyra EQ tests: `cd studio && cargo test` (32 passing).
 - UI-generated 2-band and 1000-band configurations were bit-exact through baseline vs optimized Benchmark; 1000-band processing dropped from 10.99% to 5.92% one-core equivalent (1.86×), config load 30.9 ms → 20.8 ms; UI preview computes 600 points for 1000 bands in ~21 ms.
 
 Median single-core equivalent CPU results (3 repeats, 48 kHz):

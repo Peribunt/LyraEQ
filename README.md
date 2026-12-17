@@ -13,12 +13,12 @@ Self-contained workspace with a SIMD-optimized EqualizerAPO 1.4.2 source tree, m
 | `LyraEQ.exe` | Prebuilt native Rust Lyra EQ executable |
 | `LyraEQ-Setup.exe` | Prebuilt shipping installation wizard (Lyra EQ + optimized Equalizer APO engine + audio-device selection) |
 | `installer/` | Native Rust/egui Lyra EQ setup wizard source |
-| `ui/` | Legacy Equalizer APO Studio web UI (Node server + Edge app mode), kept for reference |
-| `tools/` | Build helper, benchmark harness, WAV generator/comparator, install scripts |
+| `ui/` | Lyra EQ runtime state data (`ui\data\*.json`) and native launcher |
+| `tools/` | Build/install scripts and elevation verification helper |
 | `docs/shipping.md` | Installer flow, payload, installed layout, uninstall behavior and build instructions |
 | `docs/measurements.md` | Full baseline-vs-optimized benchmark and null/dispatch verification report |
 | `docs/simd-implementation.md` | Implementation details, commits, verification notes and limits |
-| `docs/room-simulation.md` | Room Simulator physics model, UI workflow, persistence API, and limits |
+| `docs/room-simulation.md` | Room Simulator physics model, native implementation, workflow, persistence, and limits |
 | `deps/` | Self-contained build dependencies (FFTW, libsndfile, muParserX 3.0.1, TCLAP) |
 
 ## Lyra EQ (native Rust)
@@ -29,9 +29,7 @@ launch-studio-native.cmd
 
 or `LyraEQ.exe [--config <config.txt>] [--data-dir <dir>] [--no-sync]`. The native app uses Rust + eframe/egui and writes the Equalizer APO config, state JSON and BRIR WAV files directly — **no HTTP server, Node.js, Edge, HTML, CSS or JavaScript** is involved. Build/test with `cd studio && cargo test && cargo build --release`; see `studio/README.md`.
 
-For shipping, run `LyraEQ-Setup.exe` (built by `tools\build_installer.cmd`). It is a self-contained Lyra EQ installation wizard with UAC elevation, license, install-folder/Start-Menu pages, **audio-device selection** for playback and capture endpoints, registry/APO registration, shortcuts, audio-service restart and an uninstaller. Existing legacy Equalizer APO installations are detected, upgraded to the refined engine bundled with Lyra EQ, and fully backed up to a sibling `*-legacy-backup-<timestamp>` folder before replacement; already-refined installs skip the backup. See `docs/shipping.md`. Preview without elevation: `LyraEQ-Setup.exe --no-elevate`.
-
-The legacy browser UI is still available with `ui\launch-studio-web.cmd` (Node loopback server + Edge app mode).
+For shipping, run `LyraEQ-Setup.exe` (built by `tools\build_installer.cmd`). It is a self-contained Lyra EQ installation wizard with UAC elevation, license, install-folder/Start-Menu pages, **audio-device selection** for playback and capture endpoints, registry/APO registration, shortcuts, audio-service restart and an uninstaller. Existing legacy Equalizer APO installations are detected, upgraded to the refined engine bundled with Lyra EQ, and fully backed up to a sibling `*-legacy-backup-<timestamp>` folder before replacement; already-refined installs skip the backup. See `docs/shipping.md`. The repository contains no JavaScript, CSS, or HTML UI.
 
 Capabilities:
 
@@ -43,7 +41,7 @@ Capabilities:
 - Default target resolves Equalizer APO's installed `ConfigPath\config.txt`; pass `--config <file>` to target a sandbox. On first overwrite of a non-Studio file, the original is copied to `<target>.eapo-studio-backup`.
 - **Room simulator:** model a rectangular room (dimensions, temperature, wall/floor/ceiling materials, reflection order/time), drag room edges/corners directly or use the 3D perspective viewport (orbit/zoom camera, rigid yaw/pitch/roll room orientation, W/D/H resize handles, and view-frustum inset) plus top-down speaker/listener dragging, inspect Sabine/Eyring RT60, absorption, reflection counts and a simplified ear-resonance curve, synthesize a stereo BRIR for native preview/WAV export (light base ear resonance plus directional front/back pinna cue, head shadow, ITD, and frequency-dependent RT60 echo tail), copy the BRIR convolution circuit snippet, or tick **Apply room circuit to all Equalizer APO audio devices** to write 4-channel per-speaker BRIR convolution (44.1/48/96/192 kHz sample-rate branches) into the active Studio config (EQ edits preserve it, room edits regenerate it, Studio bypass mutes it). State persists in `ui/data/room-state.json` and `ui/data/room-applied.json`; the applied BRIR WAVs live beside the active config (`C:\Program Files\EqualizerAPO\config\room-brir-<rate>.wav`) and are referenced relatively so audiodg/LocalService can read them. Details and limits: `docs/room-simulation.md`.
 
-The UI's preview math mirrors `BiQuad.cpp` / `BiQuadFilterFactory.cpp`; shelf filters are emitted as `LSC`/`HSC` so the preview and the APO use identical Q semantics. Native Rust tests: `cd studio && cargo test`; legacy web tests: `node --test ui\tests\backend.test.mjs` and `node --test ui\tests\room.test.mjs`.
+The UI's preview math mirrors `BiQuad.cpp` / `BiQuadFilterFactory.cpp`; shelf filters are emitted as `LSC`/`HSC` so the preview and the APO use identical Q semantics. Native Rust tests: `cd studio && cargo test`.
 
 ## SIMD implementation summary
 
@@ -71,16 +69,13 @@ Dispatch can be capped for testing with `EAPO_SIMD_LEVEL=scalar|sse2|avx2|avx512
 
 All 17 baseline-vs-optimized float null tests passed (worst max absolute difference `4.47e-8`; PK/IIR bit-exact) and all 12 forced-ISA dispatch checks passed. Full table and details: `docs/measurements.md`.
 
-## Build and reproduce measurements
+## Build
 
 ```bat
 cmd.exe /c tools\build_x64.cmd
-node tools\bench_compare.mjs --repeats 3 --out docs\measurements.json
 ```
 
-`tools\build_x64.cmd` rebuilds Release x64 `Common.lib`, `Benchmark.exe` and `EqualizerAPO.dll` against workspace `deps\`. Dependencies are documented in `deps\README.md`.
-
-To rebuild test assets: `node tools/gen_assets.mjs`. To compare two float WAVs: `node tools/compare_wav.mjs a.wav b.wav`.
+`tools\build_x64.cmd` rebuilds Release x64 `Common.lib`, `Benchmark.exe` and `EqualizerAPO.dll` against workspace `deps\`. Dependencies are documented in `deps\README.md`; recorded benchmark results are in `docs/measurements.md` and `docs/measurements.json`.
 
 ## Optimized APO DLL installation status
 

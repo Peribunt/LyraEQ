@@ -1,5 +1,5 @@
 //! Room data model, materials, anthropometry and room acoustic metrics.
-//! Ported from ui/room-data.mjs; deterministic and finite for any input.
+//! Deterministic and finite for any input.
 
 use crate::dsp::{clean_zero, value_f64};
 use serde::{Deserialize, Serialize};

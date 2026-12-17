@@ -1,5 +1,5 @@
 //! Exact 3D rectangular shoebox image-source enumeration, ear geometry and
-//! reflection summaries. Ported from ui/room-acoustics.mjs.
+//! reflection summaries for the native Room Simulator.
 
 use crate::room_data::{clamp, speed_of_sound, RoomState, EAR_HEIGHT_M, EAR_TO_EAR_M};
 use std::collections::{HashMap, HashSet};

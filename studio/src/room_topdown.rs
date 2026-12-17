@@ -1,5 +1,5 @@
 //! Top-down room plan layout, canvas<->room transforms and drag hit testing.
-//! Pure math ported from ui/room-topdown.mjs (drawing lives in room_ui.rs).
+//! Pure top-down room math (drawing lives in room_ui.rs).
 
 use crate::room_data::{EAR_TO_EAR_M, RoomState};
 

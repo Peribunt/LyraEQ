@@ -2,9 +2,6 @@
 /studio/target/
 /installer/target/
 
-# Legacy browser runtime profile/cache (machine-specific)
-/ui/data/edge-profile/
-
 # Visual Studio build intermediates in the EqualizerAPO source tree
 /src/EqualizerAPO/**/x64/
 

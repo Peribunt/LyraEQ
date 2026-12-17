@@ -1,5 +1,5 @@
 //! Equalizer APO room circuit configuration generation (BRIR convolution).
-//! Ported from ui/room-config.mjs.
+//! Generates Equalizer APO room-convolution snippets for the native Room Simulator.
 
 use crate::dsp::format_fixed;
 use crate::room_data::RoomState;

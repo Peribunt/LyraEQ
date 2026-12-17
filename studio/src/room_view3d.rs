@@ -1,5 +1,5 @@
 //! 3D perspective room projection, view-frustum math, dimension handles and
-//! hit testing. Pure math (no UI dependency); ported from ui/room-view3d.mjs.
+//! hit testing. Pure math (no UI dependency).
 
 use crate::room_data::{clamp, RoomState, EAR_HEIGHT_M};
 use crate::ui_theme::{accent, accent_strong, selected, success};

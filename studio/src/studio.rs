@@ -1,5 +1,5 @@
-//! Native Lyra EQ persistence and live config writer. Replaces ui/server.js:
-//! no HTTP server is involved; the app reads/writes the target config, state
+//! Native Lyra EQ persistence and live config writer.
+//! No HTTP server is involved; the app reads/writes the target config, state
 //! JSON, room state, room-applied flag and BRIR WAV files directly.
 
 use crate::dsp::{generate_config, EqState};

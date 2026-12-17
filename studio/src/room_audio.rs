@@ -1,7 +1,7 @@
 //! Lyra EQ room impulse response synthesis.
 //! Deterministic simulation of discrete speaker/path/ear channels, fractional
 //! delay, material absorption, head shadow, directional pinna cues, ear
-//! resonance and a diffuse RT60-shaped late tail. Ported from ui/room-audio.mjs.
+//! resonance and a diffuse RT60-shaped late tail for the native Room Simulator.
 
 use crate::room_acoustics::{ear_positions, enumerate_image_sources, EnumerateOptions};
 use crate::room_data::{
