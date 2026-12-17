@@ -19,25 +19,6 @@ With highly detailed directional audio, and speaker simulation.
 
 ![Room simulator 3D view with virtual speakers, resize handles and room orientation](assets/features/room-simulator-3d.png)
 
-## Deliverables
-
-| Path | Contents |
-| --- | --- |
-| `src/EqualizerAPO/` | EqualizerAPO tag 1.4.2 source with SIMD DSP kernels and hybrid convolution commits |
-| `build/baseline/` | Frozen unmodified 1.4.2 x64 `Benchmark.exe`, `EqualizerAPO.dll`, dependencies |
-| `build/optimized/` | Optimized x64 `Benchmark.exe`, `EqualizerAPO.dll`, runtime DLLs |
-| `studio/` | Native Rust/egui Lyra EQ (no HTTP server or browser UI) |
-| `LyraEQ.exe` | Prebuilt native Rust Lyra EQ executable |
-| `LyraEQ-Setup.exe` | Prebuilt shipping installation wizard (Lyra EQ + optimized Equalizer APO engine + audio-device selection) |
-| `installer/` | Native Rust/egui Lyra EQ setup wizard source |
-| `ui/` | Lyra EQ runtime state data (`ui\data\*.json`) and native launcher |
-| `tools/` | Build/install scripts and elevation verification helper |
-| `docs/shipping.md` | Installer flow, payload, installed layout, uninstall behavior and build instructions |
-| `docs/measurements.md` | Full baseline-vs-optimized benchmark and null/dispatch verification report |
-| `docs/simd-implementation.md` | Implementation details, commits, verification notes and limits |
-| `docs/room-simulation.md` | Room Simulator physics model, native implementation, workflow, persistence, and limits |
-| `deps/` | Self-contained build dependencies (FFTW, libsndfile, muParserX 3.0.1, TCLAP) |
-
 ## SIMD implementation summary
 
 All sample-processing math paths now have runtime-dispatched SIMD fast paths with scalar fallbacks:
@@ -52,30 +33,6 @@ Dispatch can be capped for testing with `EAPO_SIMD_LEVEL=scalar|sse2|avx2|avx512
 ### Equalizer APO SIMD performance gains
 
 ![Equalizer APO SIMD performance gains](docs/equalizer-apo-simd-performance-gains.svg)
-
-## Lyra EQ (native Rust)
-
-```bat
-launch-studio-native.cmd
-```
-
-or `LyraEQ.exe [--config <config.txt>] [--data-dir <dir>] [--no-sync] [--no-update]`. The native app uses Rust + eframe/egui and writes the Equalizer APO config, state JSON and BRIR WAV files directly — **no HTTP server, Node.js, Edge, HTML, CSS or JavaScript** is involved. Installed builds automatically check the latest GitHub release on startup and, when a newer version exists, prompt with "A new version of LyraEQ was detected. Would you like to update to the latest version?" before running the downloaded installer in silent-update mode (`--no-update` skips the check). Build/test with `cd studio && cargo test && cargo build --release`; see `studio/README.md`.
-
-For shipping, run `LyraEQ-Setup.exe` (built by `tools\build_installer.cmd`). It is a self-contained Lyra EQ installation wizard with UAC elevation, license, install-folder and Start Menu pages, **audio-device selection** for playback and capture endpoints, optional **desktop and Start Menu shortcuts**, registry/APO registration, audio-service restart and an uninstaller. Existing legacy Equalizer APO installations are detected, upgraded to the refined engine bundled with Lyra EQ, and fully backed up (files plus registry export) to a sibling `*-legacy-backup-<timestamp>` folder before replacement; already-refined installs skip the backup. The installer preserves legacy `Uninstall.exe`/registry values and leaves the shared Equalizer APO engine available to other Equalizer APO-compatible applications, restoring legacy files on uninstall when an upgrade backup exists. See `docs/shipping.md`. The repository contains no JavaScript, CSS, or HTML UI.
-
-Capabilities:
-
-- Drag band handles on the 20 Hz–20 kHz graph; vertical drag changes gain, horizontal drag changes logarithmic frequency, scroll over a handle adjusts Q in PEQ mode. Multi-select filter types per band (`PK`, `LSC`, `HSC`, `LPQ`, `HPQ`, `BP`, `NO`, `AP`) with per-band Q; GEQ clamped-curve mode joins points and clamps each segment to the next point.
-- Equalizer APO / Peace Equalizer curve import/export in APO notation (file or pasted text), including `Preamp`, numbered `Filter N:` lines, `Channel:` directives, `GraphicEQ`, `Include:` resolution and Peace `.peace` presets; Lossless JSON state persistence and undo/redo.
-- Write history, one-click **Flatten**, saved EQ configurations dropdown, configurable graph range (±12/±24/±48 dB), presets, generated-config copy, one-time backup/restore of an existing target config.
-- Ctrl+Z undoes the last EQ setting change (drag/wheel gestures and continuous edits are grouped).
-- Config writer coalesces changes (~120 ms), writes atomically with retry, and Equalizer APO reloads automatically with its ~10 ms crossfade.
-- Default target resolves Equalizer APO's installed `ConfigPath\config.txt`; pass `--config <file>` to target a sandbox. On first overwrite of a non-Studio file, the original is copied to `<target>.eapo-studio-backup`.
-- **Room simulator:** model a rectangular room (dimensions, temperature, wall/floor/ceiling materials, reflection order/time), drag room edges/corners directly or use the 3D perspective viewport (orbit/zoom camera, rigid yaw/pitch/roll room orientation, W/D/H resize handles, and view-frustum inset) plus top-down speaker/listener dragging, inspect Sabine/Eyring RT60, absorption, reflection counts and a simplified ear-resonance curve, synthesize a stereo BRIR for native preview/WAV export (light base ear resonance plus directional front/back pinna cue, head shadow, ITD, and frequency-dependent RT60 echo tail), copy the BRIR convolution circuit snippet, or tick **Apply room circuit to all Equalizer APO audio devices** to write 4-channel per-speaker BRIR convolution (44.1/48/96/192 kHz sample-rate branches) into the active Studio config (EQ edits preserve it, room edits regenerate it, Studio bypass mutes it). State persists in `ui/data/room-state.json` and `ui/data/room-applied.json`; the applied BRIR WAVs live beside the active config (`C:\Program Files\EqualizerAPO\config\room-brir-<rate>.wav`) and are referenced relatively so audiodg/LocalService can read them. Details and limits: `docs/room-simulation.md`.
-
-The UI's preview math mirrors `BiQuad.cpp` / `BiQuadFilterFactory.cpp`; shelf filters are emitted as `LSC`/`HSC` so the preview and the APO use identical Q semantics. Native Rust tests: `cd studio && cargo test`.
-
-All 17 baseline-vs-optimized float null tests passed (worst max absolute difference `4.47e-8`; PK/IIR bit-exact) and all 12 forced-ISA dispatch checks passed. Full table and details: `docs/measurements.md`.
 
 ## Build
 
