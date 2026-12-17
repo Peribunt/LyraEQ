@@ -113,9 +113,8 @@ tag is a newer semantic version than the app's package version, Lyra EQ:
 1. downloads the release's `LyraEQ-Setup.exe` asset with the Windows system
    `curl.exe` to `%LOCALAPPDATA%\Lyra EQ\updates\LyraEQ-Setup-<version>.exe`
    (verifying the reported asset size and PE `MZ` header),
-2. shows a native confirmation dialog: "A new version of LyraEQ was detected.
-   Would you like to update to the latest version?" with **Update now** and
-   **Not now** buttons,
+2. shows a confirmation popup: "A new version was detected. Would you like
+   to update now?" with **Update now** and **Not now** buttons,
 3. when **Update now** is chosen, flushes state/config, launches the installer
    elevated via `ShellExecuteW("runas")` with `--silent-update --relaunch`, and
    exits so the installer can replace `LyraEQ.exe` safely. **Not now** dismisses

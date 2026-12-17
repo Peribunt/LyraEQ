@@ -286,7 +286,7 @@ impl StudioApp {
                 ui.label(heading_text("Update available", 15.0, text_header()));
                 ui.add_space(8.0);
                 ui.label(body_text(
-                    "A new version of LyraEQ was detected. Would you like to update to the latest version?",
+                    "A new version was detected. Would you like to update now?",
                     12.5,
                     text_soft(),
                 ));
