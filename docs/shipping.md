@@ -138,19 +138,25 @@ The script runs `cargo test` and `cargo build --release` for `studio/`, refreshe
 `LyraEQ.exe`, builds `installer/`, and copies the result to
 `LyraEQ-Setup.exe` at the repository root. Both crates' `build.rs` compile
 `assets/lyra-eq.ico` with the Windows SDK `rc.exe` and link it as the executable
-icon; the same artwork is applied to the egui window icon at runtime.
+icon; the same artwork is applied to the egui window icon at runtime. Release
+builds of the installer also embed a `requireAdministrator` application manifest,
+so Windows shows the standard UAC prompt immediately when `LyraEQ-Setup.exe`
+(or the copied `Uninstall.exe`) starts. Debug builds stay `asInvoker` so the
+runtime elevation relaunch and preview flags remain testable.
 
-Preview the wizard without UAC or installing anything:
+Preview a debug build without UAC or installing anything:
 
 ```bat
-LyraEQ-Setup.exe --no-elevate
+cd installer
+cargo build
+target\debug\lyra-eq-setup.exe --no-elevate
 ```
 
 Preview against a specific folder (for example to check legacy-upgrade or
 refined-engine detection on a test directory):
 
 ```bat
-LyraEQ-Setup.exe --no-elevate --install-dir "C:\path\to\EqualizerAPO"
+target\debug\lyra-eq-setup.exe --no-elevate --install-dir "C:\path\to\EqualizerAPO"
 ```
 
 Normal launch requests administrator privileges so files, registry entries,
