@@ -103,6 +103,14 @@ struct SetupApp {
     engine_dir: String,
 }
 
+fn window_icon() -> egui::IconData {
+    egui::IconData {
+        rgba: include_bytes!("../../assets/lyra-eq-64.rgba").to_vec(),
+        width: 64,
+        height: 64,
+    }
+}
+
 fn program_files_dir() -> PathBuf {
     std::env::var_os("ProgramFiles")
         .map(PathBuf::from)
@@ -1410,7 +1418,8 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([900.0, 660.0])
             .with_min_inner_size([820.0, 600.0])
-            .with_title("Lyra EQ Setup"),
+            .with_title("Lyra EQ Setup")
+            .with_icon(window_icon()),
         ..Default::default()
     };
     eframe::run_native(

@@ -1,8 +1,8 @@
 {
   "version": 1,
   "width": 20.0,
-  "depth": 20.0,
-  "height": 6.0,
+  "depth": 14.384749807995131,
+  "height": 5.762357029548052,
   "temperatureC": 20.0,
   "wallMaterial": "glass",
   "floorMaterial": "glass",
@@ -10,22 +10,22 @@
   "reflectionOrder": 6,
   "maxReflectionTimeMs": 250.0,
   "listener": {
-    "x": 10.2,
-    "y": 10.5,
+    "x": 10.0,
+    "y": 7.192374903997566,
     "facingDeg": 0.0
   },
   "speakers": [
     {
-      "x": 2.43,
-      "y": 5.73,
-      "z": 3.0790462078268064,
+      "x": 5.0,
+      "y": 3.596187451998783,
+      "z": 1.2,
       "gainDb": 0.0,
       "polarity": 1
     },
     {
-      "x": 16.18,
-      "y": 6.2,
-      "z": 3.60656145984608,
+      "x": 15.0,
+      "y": 3.596187451998783,
+      "z": 1.2,
       "gainDb": 0.0,
       "polarity": 1
     }

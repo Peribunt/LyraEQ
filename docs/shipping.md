@@ -8,6 +8,7 @@
 | `LyraEQ.exe` | Lyra EQ desktop application (also embedded inside the installer) |
 | `installer/` | Native Rust/egui installer source |
 | `studio/` | Lyra EQ native application source |
+| `assets/lyra-eq.ico` | Multi-size Windows application icon embedded into `LyraEQ.exe`, `LyraEQ-Setup.exe`/`Uninstall.exe` and shortcuts |
 
 The installer embeds every payload file using `include_bytes!`, so shipping only
 `LyraEQ-Setup.exe` is sufficient. No network access, Node.js, or external runtime
@@ -128,7 +129,9 @@ tools\build_installer.cmd
 
 The script runs `cargo test` and `cargo build --release` for `studio/`, refreshes
 `LyraEQ.exe`, builds `installer/`, and copies the result to
-`LyraEQ-Setup.exe` at the repository root.
+`LyraEQ-Setup.exe` at the repository root. Both crates' `build.rs` compile
+`assets/lyra-eq.ico` with the Windows SDK `rc.exe` and link it as the executable
+icon; the same artwork is applied to the egui window icon at runtime.
 
 Preview the wizard without UAC or installing anything:
 

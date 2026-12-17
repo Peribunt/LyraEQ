@@ -15,6 +15,14 @@ mod ui_theme;
 use app::StudioApp;
 use studio::Studio;
 
+fn window_icon() -> eframe::egui::IconData {
+    eframe::egui::IconData {
+        rgba: include_bytes!("../../assets/lyra-eq-64.rgba").to_vec(),
+        width: 64,
+        height: 64,
+    }
+}
+
 fn main() -> eframe::Result<()> {
     let cli = studio::parse_cli();
     if cli.help {
@@ -32,7 +40,8 @@ fn main() -> eframe::Result<()> {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1480.0, 980.0])
             .with_min_inner_size([1080.0, 700.0])
-            .with_title("Lyra EQ"),
+            .with_title("Lyra EQ")
+            .with_icon(window_icon()),
         ..Default::default()
     };
     eframe::run_native(
