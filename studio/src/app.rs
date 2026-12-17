@@ -179,15 +179,15 @@ struct GraphMetrics {
 
 fn filter_type_label(kind: &str) -> &'static str {
     match kind {
-        "PK" => "Peaking (PK)",
-        "LSC" => "Low shelf (LSC)",
-        "HSC" => "High shelf (HSC)",
-        "LPQ" => "Low pass Q (LPQ)",
-        "HPQ" => "High pass Q (HPQ)",
-        "BP" => "Band pass (BP)",
-        "NO" => "Notch (NO)",
-        "AP" => "All pass (AP)",
-        _ => "Peaking (PK)",
+        "PK" => "PK - Peaking filter",
+        "LSC" => "LSC - Low-shelf filter",
+        "HSC" => "HSC - High-shelf filter",
+        "LPQ" => "LPQ - Low-pass filter (Q)",
+        "HPQ" => "HPQ - High-pass filter (Q)",
+        "BP" => "BP - Band-pass filter",
+        "NO" => "NO - Notch filter",
+        "AP" => "AP - All-pass filter",
+        _ => "PK - Peaking filter",
     }
 }
 
@@ -1437,7 +1437,7 @@ impl StudioApp {
             let table_width = ui.available_width();
             let column_spacing = ui.spacing().item_spacing.x;
             let usable = (table_width - 20.0 - column_spacing * 5.0 - 12.0).clamp(430.0, 780.0);
-            let base_widths: [f32; 6] = [38.0, 44.0, 92.0, 130.0, 110.0, 92.0];
+            let base_widths: [f32; 6] = [38.0, 44.0, 190.0, 130.0, 110.0, 92.0];
             let base_sum: f32 = base_widths.iter().sum();
             let widths: [f32; 6] = if usable <= base_sum {
                 let scale = (usable / base_sum).max(0.8);
@@ -1517,11 +1517,11 @@ impl StudioApp {
                                     table_cell(ui, widths[2], |ui| {
                                         if peq_mode {
                                             egui::ComboBox::from_id_salt(("band_type", index))
-                                                .selected_text(edited.kind.as_str())
+                                                .selected_text(filter_type_label(&edited.kind))
                                                 .width(widths[2] - 12.0)
                                                 .show_ui(ui, |ui| {
                                                     for kind in FILTER_TYPES {
-                                                        ui.selectable_value(&mut edited.kind, kind.to_string(), kind);
+                                                        ui.selectable_value(&mut edited.kind, kind.to_string(), filter_type_label(kind));
                                                     }
                                                 });
                                         } else {
