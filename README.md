@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/lyra-eq.png" alt="Lyra EQ logo" width="128" height="128">
+</p>
+
 # EqualizerAPO Enhanced + Lyra EQ
 
 Self-contained workspace with a SIMD-optimized EqualizerAPO 1.4.2 source tree, measured Release x64 builds, and a real-time unlimited-band EQ UI.
