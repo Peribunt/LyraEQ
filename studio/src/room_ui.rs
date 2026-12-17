@@ -1,0 +1,1842 @@
+//! Native Room Simulator tab: top-down direct resize, 3D viewport with view
+//! frustum, physics readouts/charts, BRIR synthesis preview and APO circuit.
+
+use crate::room_acoustics::{compute_reflection_summary, EnumerateOptions, ReflectionSummary};
+use crate::room_audio::{
+    encode_stereo_float32_wav, encode_pcm16_wav, convolve_fft, mix_dry_into_stereo,
+    render_test_stimulus, synthesize_room_response, RoomResponse, SynthOptions,
+};
+use crate::room_data::{
+    compute_room_metrics, ear_resonance_curve, EarCurve, RoomMetrics, RoomState,
+    EAR_TO_EAR_M, MAX_REFLECTION_ORDER, MAX_REFLECTION_TIME_MS,
+    MAX_ROOM_DIMENSION_M, MAX_ROOM_HEIGHT_M, MAX_TEMPERATURE_C, MATERIALS, MIN_REFLECTION_ORDER,
+    MIN_REFLECTION_TIME_MS, MIN_ROOM_DIMENSION_M, MIN_ROOM_HEIGHT_M, MIN_TEMPERATURE_C,
+};
+use crate::room_topdown::{
+    canvas_to_room, create_top_down_layout, hit_test_top_down, room_to_canvas, EdgeSide, HitTopDown,
+    RectD, Stage,
+};
+use crate::room_view3d::{
+    build_scene_3d, get_dimension_drag_vector, get_speaker_height_drag_vector,
+    hit_test_room_3d, project_room_corner_xy, rotate_room_vector, Axis3D, Hit3D, Scene3D,
+    ScreenPoint, View3DState,
+};
+use crate::studio::{play_preview_wav, stop_preview, Studio};
+use crate::ui_theme::*;
+use eframe::egui;
+use egui::{
+    Align, Align2, Color32, CornerRadius, FontId, Layout, Margin, Mesh, Pos2, Rect, Sense, Shape,
+    Stroke, StrokeKind, Vec2,
+};
+
+const GRID_STEPS: [f64; 8] = [0.1, 0.2, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0];
+
+
+const INSET_EDGES: [(usize, usize); 12] = [
+    (0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3),
+    (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7),
+];
+
+#[derive(Clone)]
+enum TopDrag {
+    None,
+    Listener,
+    Speaker(usize),
+    RoomResize {
+        edges: Vec<EdgeSide>,
+        base_room: RoomState,
+        start_scale: f64,
+        start_rect: RectD,
+        current_stage: Stage,
+    },
+}
+
+enum ViewDrag {
+    None,
+    Axis {
+        axis: Axis3D,
+        base_room: RoomState,
+        base_value: f64,
+        last_value: f64,
+        start_pos: Pos2,
+        drag_dx: f64,
+        drag_dy: f64,
+    },
+    SpeakerHeight {
+        index: usize,
+        base_room: RoomState,
+        base_value: f64,
+        last_value: f64,
+        start_pos: Pos2,
+        drag_dx: f64,
+        drag_dy: f64,
+    },
+    Orbit {
+        base_view: View3DState,
+        start_pos: Pos2,
+    },
+    Orient {
+        base_view: View3DState,
+        start_pos: Pos2,
+    },
+    Roll {
+        base_view: View3DState,
+        start_pos: Pos2,
+    },
+}
+
+pub struct RoomUi {
+    pub view3d: View3DState,
+    top_drag: TopDrag,
+    view_drag: ViewDrag,
+    derived_key: String,
+    metrics: Option<RoomMetrics>,
+    ear_curve: Option<EarCurve>,
+    summary: Option<ReflectionSummary>,
+    synth_cache: Option<(String, RoomResponse)>,
+    stimulus_kind: usize,
+    save_room_name: String,
+    saved_room_selected: Option<String>,
+    room_notice: Option<(String, bool)>,
+    audio_status: String,
+    playing: bool,
+    preview_config_copy: Option<&'static str>,
+}
+
+impl RoomUi {
+    pub fn new() -> Self {
+        RoomUi {
+            view3d: View3DState::default(),
+            top_drag: TopDrag::None,
+            view_drag: ViewDrag::None,
+            derived_key: String::new(),
+            metrics: None,
+            ear_curve: None,
+            summary: None,
+            synth_cache: None,
+            stimulus_kind: 0,
+            save_room_name: String::new(),
+            saved_room_selected: None,
+            room_notice: None,
+            audio_status: "Idle".to_string(),
+            playing: false,
+            preview_config_copy: None,
+        }
+    }
+
+    pub fn is_dragging(&self) -> bool {
+        !matches!(self.top_drag, TopDrag::None) || !matches!(self.view_drag, ViewDrag::None)
+    }
+
+    fn notify(&mut self, text: impl Into<String>, error: bool) {
+        self.room_notice = Some((text.into(), error));
+    }
+
+    fn ensure_derived(&mut self, room: &RoomState) {
+        let key = serde_json::to_string(&room.normalized()).unwrap_or_default();
+        if self.derived_key != key || self.metrics.is_none() || self.ear_curve.is_none() || self.summary.is_none() {
+            let normalized = room.normalized();
+            self.metrics = Some(compute_room_metrics(&normalized));
+            self.ear_curve = Some(ear_resonance_curve(96, normalized.temperature_c));
+            self.summary = Some(compute_reflection_summary(&normalized, &EnumerateOptions::default()));
+            self.derived_key = key;
+        }
+    }
+
+    fn ensure_synth(&mut self, room: &RoomState) -> bool {
+        let key = serde_json::to_string(&room.normalized()).unwrap_or_default();
+        if self.synth_cache.as_ref().map(|(k, _)| k == &key).unwrap_or(false) {
+            self.audio_status = "Response ready (cached)".to_string();
+            return true;
+        }
+        self.audio_status = "Computing response...".to_string();
+        match std::panic::catch_unwind(|| synthesize_room_response(&room.normalized(), &SynthOptions::default())) {
+            Ok(response) => {
+                self.audio_status = format!(
+                    "Ready: {:.2} s, {} virtual channels",
+                    response.duration_sec, response.virtual_channels
+                );
+                self.synth_cache = Some((key, response));
+                true
+            }
+            Err(_) => {
+                self.audio_status = "Simulation failed".to_string();
+                false
+            }
+        }
+    }
+
+    fn stop_audio(&mut self) {
+        if self.playing {
+            stop_preview();
+            self.playing = false;
+            self.audio_status = "Stopped".to_string();
+        }
+    }
+
+    fn play_audio(&mut self, room: &RoomState, original_mix_enabled: bool, original_mix_db: f64) {
+        if self.playing {
+            stop_preview();
+            self.playing = false;
+        }
+        if !self.ensure_synth(room) {
+            return;
+        }
+        let Some((_, response)) = self.synth_cache.as_ref() else {
+            return;
+        };
+        let kinds = ["click", "noise", "sweep"];
+        let kind = kinds[self.stimulus_kind.min(kinds.len() - 1)];
+        let stimulus = render_test_stimulus(kind, response.sample_rate);
+        let mut left = convolve_fft(&stimulus, &response.left);
+        let mut right = convolve_fft(&stimulus, &response.right);
+        let dry_mix = original_mix_enabled;
+        let mix_db = original_mix_db.clamp(-60.0, 6.0);
+        let dry_gain = if dry_mix {
+            10.0f32.powf((mix_db / 20.0) as f32)
+        } else {
+            0.0
+        };
+        if dry_mix {
+            mix_dry_into_stereo(&mut left, &mut right, &stimulus, dry_gain);
+        }
+        let gain = 0.35f32;
+        let left: Vec<f32> = left.iter().map(|v| (v * gain).clamp(-1.0, 1.0)).collect();
+        let right: Vec<f32> = right.iter().map(|v| (v * gain).clamp(-1.0, 1.0)).collect();
+        let bytes = encode_pcm16_wav(&left, &right, response.sample_rate);
+        let path = std::env::temp_dir().join("eqapo-studio-preview.wav");
+        if let Err(error) = std::fs::write(&path, &bytes) {
+            self.audio_status = format!("Preview write failed: {}", error);
+            return;
+        }
+        match play_preview_wav(&path) {
+            Ok(()) => {
+                self.playing = true;
+                self.audio_status = if dry_mix {
+                    format!("Playing {} through BRIR + original channels ({:.1} dB)", kind, mix_db)
+                } else {
+                    format!("Playing {} through BRIR", kind)
+                };
+            }
+            Err(error) => {
+                self.playing = false;
+                self.audio_status = format!("Playback failed: {}", error);
+            }
+        }
+    }
+
+    fn download_brir(&mut self, room: &RoomState) {
+        if !self.ensure_synth(room) {
+            return;
+        }
+        let Some((_, response)) = self.synth_cache.as_ref() else {
+            return;
+        };
+        let default_name = format!(
+            "room-brir-{:.1}x{:.1}x{:.1}.wav",
+            room.width, room.depth, room.height
+        );
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("WAV audio", &["wav"])
+            .set_file_name(default_name)
+            .save_file()
+        else {
+            return;
+        };
+        let bytes = encode_stereo_float32_wav(&response.left, &response.right, response.sample_rate);
+        match std::fs::write(&path, &bytes) {
+            Ok(()) => {
+                self.audio_status = "BRIR WAV downloaded".to_string();
+            }
+            Err(error) => {
+                self.audio_status = format!("Download failed: {}", error);
+            }
+        }
+    }
+
+    fn ui_saved_rooms(&mut self, ui: &mut egui::Ui, studio: &mut Studio) {
+        card(ui, |ui| {
+            ui.label(heading_text("Saved rooms", 15.0, text_header()));
+            ui.label(body_text(
+                "Save the current room layout and settings, or load a saved room into the simulator.",
+                10.5,
+                text_faint(),
+            ));
+            ui.add_space(8.0);
+            let mut name = self.save_room_name.clone();
+            let input_width = (ui.available_width() - 128.0).max(160.0);
+            let mut save_clicked = false;
+            ui.horizontal(|ui| {
+                let response = ui.add_sized(
+                    [input_width, 30.0],
+                    egui::TextEdit::singleline(&mut name)
+                        .hint_text(placeholder_text("Room name (blank = dimensions)"))
+                        .vertical_align(Align::Center)
+                        .margin(Margin::symmetric(12, 0)),
+                );
+                if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    save_clicked = true;
+                }
+                if styled_button(ui, "Save room", ButtonKind::Primary, false).clicked() {
+                    save_clicked = true;
+                }
+            });
+            self.save_room_name = name;
+            if save_clicked {
+                let mut target = self.save_room_name.trim().to_string();
+                if target.is_empty() {
+                    target = format!("{:.1}x{:.1}x{:.1} m", studio.room.width, studio.room.depth, studio.room.height);
+                }
+                match studio.save_room_named(&target) {
+                    Ok(saved_name) => {
+                        self.save_room_name.clear();
+                        self.saved_room_selected = Some(saved_name);
+                    }
+                    Err(error) => self.notify(format!("Could not save room: {}", error), true),
+                }
+            }
+            ui.add_space(8.0);
+            if studio.saved_rooms.is_empty() {
+                ui.label(body_text("No saved rooms yet.", 11.0, text_faint()));
+                return;
+            }
+            let selection_valid = self
+                .saved_room_selected
+                .as_deref()
+                .map(|name| studio.saved_rooms.iter().any(|saved| saved.name.eq_ignore_ascii_case(name)))
+                .unwrap_or(false);
+            if !selection_valid {
+                self.saved_room_selected = studio.saved_rooms.first().map(|saved| saved.name.clone());
+            }
+            let mut selected_name = self.saved_room_selected.clone().unwrap_or_default();
+            let selected_label = studio
+                .saved_rooms
+                .iter()
+                .find(|saved| saved.name.eq_ignore_ascii_case(&selected_name))
+                .map(|saved| {
+                    format!(
+                        "{} ({:.1} x {:.1} x {:.1} m)",
+                        saved.name, saved.room.width, saved.room.depth, saved.room.height
+                    )
+                })
+                .unwrap_or_else(|| "Select a saved room".to_string());
+            let combo_width = (ui.available_width() - 152.0).max(150.0);
+            let mut load_clicked = false;
+            let mut delete_clicked = false;
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_id_salt("saved_room_combo")
+                    .selected_text(selected_label)
+                    .width(combo_width)
+                    .show_ui(ui, |ui| {
+                        for saved in &studio.saved_rooms {
+                            let label = format!(
+                                "{} ({:.1} x {:.1} x {:.1} m)",
+                                saved.name, saved.room.width, saved.room.depth, saved.room.height
+                            );
+                            ui.selectable_value(&mut selected_name, saved.name.clone(), label);
+                        }
+                    });
+                if styled_button(ui, "Load", ButtonKind::Normal, false).clicked() {
+                    load_clicked = true;
+                }
+                if styled_button(ui, "Delete", ButtonKind::Danger, false).clicked() {
+                    delete_clicked = true;
+                }
+            });
+            self.saved_room_selected = if selected_name.is_empty() {
+                None
+            } else {
+                Some(selected_name.clone())
+            };
+            if load_clicked && !selected_name.is_empty() {
+                if let Err(error) = studio.load_saved_room(&selected_name) {
+                    self.notify(format!("Could not load room: {}", error), true);
+                }
+            }
+            if delete_clicked && !selected_name.is_empty() {
+                match studio.delete_saved_room(&selected_name) {
+                    Ok(()) => {
+                        self.saved_room_selected = studio.saved_rooms.first().map(|saved| saved.name.clone());
+                    }
+                    Err(error) => self.notify(format!("Could not delete room: {}", error), true),
+                }
+            }
+        });
+    }
+
+    pub fn ui_setup(&mut self, ui: &mut egui::Ui, studio: &mut Studio) {
+        egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt("room_setup_scroll").show(ui, |ui| {
+            self.ui_saved_rooms(ui, studio);
+            ui.add_space(12.0);
+            card(ui, |ui| {
+                ui.label(heading_text("Room geometry and sources", 15.0, text_header()));
+                ui.label(body_text(
+                    "Drag room edges/corners to resize (resets listener to centre and speakers to symmetric defaults); drag A/B or the listener on the plan.",
+                    10.5,
+                    text_faint(),
+                ));
+                if let Some((text, error)) = self.room_notice.clone() {
+                    ui.add_space(8.0);
+                    let mut dismiss = false;
+                    if error {
+                        error_notice(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.label(body_text(text.clone(), 11.5, error_text()));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if ui.add(egui::Button::new("Dismiss").min_size(Vec2::new(0.0, 24.0))).clicked() {
+                                        dismiss = true;
+                                    }
+                                });
+                            });
+                        });
+                    } else {
+                        info_notice(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.label(body_text(text.clone(), 11.5, info_text()));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if ui.add(egui::Button::new("Dismiss").min_size(Vec2::new(0.0, 24.0))).clicked() {
+                                        dismiss = true;
+                                    }
+                                });
+                            });
+                        });
+                    }
+                    if dismiss {
+                        self.room_notice = None;
+                    }
+                }
+                ui.add_space(10.0);
+
+                let mut width = studio.room.width;
+                let mut depth = studio.room.depth;
+                let mut height = studio.room.height;
+                let mut temperature = studio.room.temperature_c;
+                let mut facing = studio.room.listener.facing_deg;
+                let mut reflection_order = studio.room.reflection_order;
+                let mut max_time = studio.room.max_reflection_time_ms;
+                let mut wall_material = studio.room.wall_material.clone();
+                let mut floor_material = studio.room.floor_material.clone();
+                let mut ceiling_material = studio.room.ceiling_material.clone();
+                let original_room = studio.room.clone();
+                let cell_width = ((ui.available_width() - 20.0) / 3.0).max(112.0);
+
+                ui.horizontal(|ui| {
+                    field_cell(ui, cell_width, "Width (m)", |ui| {
+                        styled_drag_value(ui, &mut width, MIN_ROOM_DIMENSION_M..=MAX_ROOM_DIMENSION_M, 0.1, 2, cell_width - 4.0);
+                    });
+                    field_cell(ui, cell_width, "Depth (m)", |ui| {
+                        styled_drag_value(ui, &mut depth, MIN_ROOM_DIMENSION_M..=MAX_ROOM_DIMENSION_M, 0.1, 2, cell_width - 4.0);
+                    });
+                    field_cell(ui, cell_width, "Height (m)", |ui| {
+                        styled_drag_value(ui, &mut height, MIN_ROOM_HEIGHT_M..=MAX_ROOM_HEIGHT_M, 0.1, 2, cell_width - 4.0);
+                    });
+                });
+                ui.horizontal(|ui| {
+                    field_cell(ui, cell_width, "Temperature (C)", |ui| {
+                        styled_drag_value(ui, &mut temperature, MIN_TEMPERATURE_C..=MAX_TEMPERATURE_C, 0.5, 1, cell_width - 4.0);
+                    });
+                    field_cell(ui, cell_width, "Listener facing (deg)", |ui| {
+                        styled_drag_value(ui, &mut facing, 0.0..=359.0, 1.0, 1, cell_width - 4.0);
+                    });
+                    field_cell(ui, cell_width, "Reflection order", |ui| {
+                        egui::ComboBox::from_id_salt("room_reflection_order")
+                            .selected_text(if reflection_order == 0 {
+                                "0 (direct only)".to_string()
+                            } else {
+                                reflection_order.to_string()
+                            })
+                            .width(cell_width - 8.0)
+                            .show_ui(ui, |ui| {
+                                for order in MIN_REFLECTION_ORDER..=MAX_REFLECTION_ORDER {
+                                    ui.selectable_value(
+                                        &mut reflection_order,
+                                        order,
+                                        if order == 0 { "0 (direct only)".to_string() } else { order.to_string() },
+                                    );
+                                }
+                            });
+                    });
+                });
+                ui.horizontal(|ui| {
+                    field_cell(ui, cell_width, "Max reflection time (ms)", |ui| {
+                        styled_drag_value(ui, &mut max_time, MIN_REFLECTION_TIME_MS..=MAX_REFLECTION_TIME_MS, 5.0, 0, cell_width - 4.0);
+                    });
+                    field_cell(ui, cell_width, "Wall material", |ui| {
+                        material_combo(ui, "room_wall_material", &mut wall_material, cell_width - 8.0);
+                    });
+                    field_cell(ui, cell_width, "Floor material", |ui| {
+                        material_combo(ui, "room_floor_material", &mut floor_material, cell_width - 8.0);
+                    });
+                });
+                ui.horizontal(|ui| {
+                    field_cell(ui, cell_width, "Ceiling material", |ui| {
+                        material_combo(ui, "room_ceiling_material", &mut ceiling_material, cell_width - 8.0);
+                    });
+                });
+
+                if width != original_room.width
+                    || depth != original_room.depth
+                    || height != original_room.height
+                    || temperature != original_room.temperature_c
+                    || facing != original_room.listener.facing_deg
+                    || reflection_order != original_room.reflection_order
+                    || max_time != original_room.max_reflection_time_ms
+                    || wall_material != original_room.wall_material
+                    || floor_material != original_room.floor_material
+                    || ceiling_material != original_room.ceiling_material
+                {
+                    let dims_changed = width != original_room.width || depth != original_room.depth || height != original_room.height;
+                    let mut next = studio.room.clone();
+                    next.width = width;
+                    next.depth = depth;
+                    next.height = height;
+                    next.temperature_c = temperature;
+                    next.listener.facing_deg = facing;
+                    next.reflection_order = reflection_order;
+                    next.max_reflection_time_ms = max_time;
+                    next.wall_material = wall_material;
+                    next.floor_material = floor_material;
+                    next.ceiling_material = ceiling_material;
+                    next = next.normalized();
+                    if dims_changed {
+                        next = next.with_dimensions_reset_sources(next.width, next.depth, next.height);
+                    }
+                    if next != studio.room {
+                        studio.room = next;
+                        studio.mark_dirty();
+                    }
+                }
+
+                ui.add_space(10.0);
+                let canvas_w = ui.available_width().max(260.0);
+                let (response, painter) = ui.allocate_painter(Vec2::new(canvas_w, 350.0), Sense::click_and_drag());
+                self.top_down_canvas(ui, &response, &painter, studio);
+                ui.add_space(6.0);
+                soft_card(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(body_text(
+                        format!(
+                            "Listener · x {:.2} m · y {:.2} m · facing {:.1} deg",
+                            studio.room.listener.x, studio.room.listener.y, studio.room.listener.facing_deg
+                        ),
+                        11.5,
+                        text_soft(),
+                    ));
+                });
+                ui.add_space(8.0);
+                let speaker_width = ((ui.available_width() - 10.0) / 2.0).max(140.0);
+                ui.horizontal(|ui| {
+                    for index in 0..studio.room.speakers.len().min(2) {
+                        let mut speaker = studio.room.speakers[index].clone();
+                        let before = speaker.clone();
+                        let label = if index == 0 { "Speaker A" } else { "Speaker B" };
+                        let color = if index == 0 { accent_strong() } else { selected() };
+                        let content_width = (speaker_width - 20.0).max(120.0);
+                        egui::Frame::new()
+                            .fill(surface_soft())
+                            .stroke(Stroke::new(1.0, border()))
+                            .corner_radius(8)
+                            .inner_margin(Margin::same(10))
+                            .show(ui, |ui| {
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(content_width, 0.0),
+                                    Layout::top_down(Align::Min),
+                                    |ui| {
+                                        ui.set_width(content_width);
+                                        ui.label(heading_text(label, 12.0, color));
+                                        ui.add_space(6.0);
+                                        let half = ((content_width - 8.0) / 2.0).max(70.0);
+                                        ui.horizontal(|ui| {
+                                            ui.vertical(|ui| {
+                                                ui.set_width(half);
+                                                field_label(ui, "Gain (dB)");
+                                                styled_drag_value(ui, &mut speaker.gain_db, -24.0..=24.0, 0.5, 1, half);
+                                            });
+                                            ui.vertical(|ui| {
+                                                ui.set_width(half);
+                                                field_label(ui, "Polarity");
+                                                egui::ComboBox::from_id_salt(("room_speaker_polarity", index))
+                                                    .selected_text(if speaker.polarity == -1 { "Invert" } else { "Normal" })
+                                                    .width(half - 4.0)
+                                                    .show_ui(ui, |ui| {
+                                                        ui.selectable_value(&mut speaker.polarity, 1, "Normal");
+                                                        ui.selectable_value(&mut speaker.polarity, -1, "Invert");
+                                                    });
+                                            });
+                                        });
+                                        ui.add_space(6.0);
+                                        field_label(ui, "Height (m)");
+                                        styled_drag_value(
+                                            ui,
+                                            &mut speaker.z,
+                                            0.0..=studio.room.height.max(0.1),
+                                            0.05,
+                                            2,
+                                            content_width,
+                                        );
+                                        ui.add_space(6.0);
+                                        ui.label(body_text(
+                                            format!(
+                                                "x {:.2} m · y {:.2} m · z {:.2} m · gain {:.1} dB",
+                                                speaker.x, speaker.y, speaker.z, speaker.gain_db
+                                            ),
+                                            11.0,
+                                            text_soft(),
+                                        ));
+                                    },
+                                );
+                            });
+                        if speaker != before {
+                            studio.room.speakers[index] = speaker;
+                            studio.room = studio.room.normalized();
+                            studio.mark_dirty();
+                        }
+                    }
+                });
+            });
+            ui.add_space(16.0);
+
+            card(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(heading_text("3D view", 15.0, text_header()));
+                        ui.label(body_text(
+                            "Perspective world-space room with view frustum, resize handles and room orientation",
+                            10.5,
+                            text_faint(),
+                        ));
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if styled_button(ui, "Reset 3D view", ButtonKind::Normal, false).clicked() {
+                            self.view3d = View3DState::default();
+                        }
+                        ui.add_space(8.0);
+                        ui.label(body_text(
+                            format!(
+                                "View {:.0} deg / {:.0} deg · zoom {:.2}x",
+                                self.view3d.camera_yaw_deg, self.view3d.camera_pitch_deg, self.view3d.zoom
+                            ),
+                            10.5,
+                            text_faint(),
+                        ));
+                    });
+                });
+                ui.add_space(4.0);
+                ui.label(body_text(
+                    "Drag background: orbit · Wheel: zoom · Shift+drag: rotate room · Ctrl+drag: roll · Drag W/D/H handles to resize · Drag speaker icons vertically to set height",
+                    10.5,
+                    text_faint(),
+                ));
+                ui.add_space(8.0);
+                let (view_response, view_painter) = ui.allocate_painter(
+                    Vec2::new(ui.available_width().max(260.0), 360.0),
+                    Sense::click_and_drag(),
+                );
+                self.view3d_canvas(ui, &view_response, &view_painter, studio);
+                ui.add_space(8.0);
+                let mut yaw = self.view3d.room_yaw_deg;
+                let mut pitch = self.view3d.room_pitch_deg;
+                let mut roll = self.view3d.room_roll_deg;
+                let orient_width = ((ui.available_width() - 20.0) / 3.0).max(100.0);
+                ui.horizontal(|ui| {
+                    field_cell(ui, orient_width, "Room yaw (deg, view-only)", |ui| {
+                        styled_drag_value(ui, &mut yaw, 0.0..=359.0, 1.0, 1, orient_width - 4.0);
+                    });
+                    field_cell(ui, orient_width, "Room pitch (deg)", |ui| {
+                        styled_drag_value(ui, &mut pitch, 0.0..=359.0, 1.0, 1, orient_width - 4.0);
+                    });
+                    field_cell(ui, orient_width, "Room roll (deg)", |ui| {
+                        styled_drag_value(ui, &mut roll, 0.0..=359.0, 1.0, 1, orient_width - 4.0);
+                    });
+                });
+                if yaw != self.view3d.room_yaw_deg || pitch != self.view3d.room_pitch_deg || roll != self.view3d.room_roll_deg {
+                    self.view3d.room_yaw_deg = yaw;
+                    self.view3d.room_pitch_deg = pitch;
+                    self.view3d.room_roll_deg = roll;
+                    self.view3d = self.view3d.normalized();
+                }
+            });
+            ui.add_space(20.0);
+        });
+    }
+
+    fn top_down_canvas(&mut self, ui: &mut egui::Ui, response: &egui::Response, painter: &egui::Painter, studio: &mut Studio) {
+        let rect = response.rect;
+        let origin = rect.min;
+        let width = rect.width() as f64;
+        let height = rect.height() as f64;
+        let pointer_local = |ui: &egui::Ui, response: &egui::Response| -> Option<(f64, f64)> {
+            response
+                .interact_pointer_pos()
+                .or_else(|| ui.input(|i| i.pointer.interact_pos()))
+                .or_else(|| ui.input(|i| i.pointer.hover_pos()))
+                .map(|pos| ((pos.x - origin.x) as f64, (pos.y - origin.y) as f64))
+        };
+        let pressed = response.hovered() && ui.input(|i| i.pointer.primary_pressed());
+        if (pressed || response.drag_started_by(egui::PointerButton::Primary)) && matches!(self.top_drag, TopDrag::None) {
+            if let Some((lx, ly)) = pointer_local(ui, response) {
+                match hit_test_top_down(lx, ly, width, height, &studio.room, None) {
+                    HitTopDown::Listener => self.top_drag = TopDrag::Listener,
+                    HitTopDown::Speaker(index) => self.top_drag = TopDrag::Speaker(index),
+                    HitTopDown::RoomResize(edges) => {
+                        let layout = create_top_down_layout(width, height, &studio.room, None);
+                        if layout.scale_px_per_m > 0.0 && layout.room_rect.w > 0.0 && layout.room_rect.h > 0.0 {
+                            self.top_drag = TopDrag::RoomResize {
+                                edges,
+                                base_room: studio.room.clone(),
+                                start_scale: layout.scale_px_per_m,
+                                start_rect: layout.room_rect,
+                                current_stage: Stage {
+                                    scale_px_per_m: layout.scale_px_per_m,
+                                    origin_x: layout.room_rect.x,
+                                    origin_y: layout.room_rect.y,
+                                },
+                            };
+                        }
+                    }
+                    HitTopDown::None => {}
+                }
+            }
+        }
+        if response.dragged() {
+            if let Some((lx, ly)) = pointer_local(ui, response) {
+                let drag = std::mem::replace(&mut self.top_drag, TopDrag::None);
+                match drag {
+                    TopDrag::Listener => {
+                        let layout = create_top_down_layout(width, height, &studio.room, None);
+                        let (rx, ry) = canvas_to_room(&layout, lx, ly);
+                        let x = (rx * 100.0).round() / 100.0;
+                        let y = (ry * 100.0).round() / 100.0;
+                        if studio.room.listener.x != x || studio.room.listener.y != y {
+                            studio.room.listener.x = x;
+                            studio.room.listener.y = y;
+                            studio.room = studio.room.normalized();
+                            studio.mark_dirty();
+                        }
+                        self.top_drag = TopDrag::Listener;
+                    }
+                    TopDrag::Speaker(index) => {
+                        if index < studio.room.speakers.len() {
+                            let layout = create_top_down_layout(width, height, &studio.room, None);
+                            let (rx, ry) = canvas_to_room(&layout, lx, ly);
+                            let x = (rx * 100.0).round() / 100.0;
+                            let y = (ry * 100.0).round() / 100.0;
+                            if studio.room.speakers[index].x != x || studio.room.speakers[index].y != y {
+                                studio.room.speakers[index].x = x;
+                                studio.room.speakers[index].y = y;
+                                studio.room = studio.room.normalized();
+                                studio.mark_dirty();
+                            }
+                        }
+                        self.top_drag = TopDrag::Speaker(index);
+                    }
+                    TopDrag::RoomResize { edges, base_room, start_scale, start_rect, current_stage } => {
+                        if start_scale > 0.0 && start_rect.w > 0.0 && start_rect.h > 0.0 {
+                            let anchor_left = start_rect.x;
+                            let anchor_right = start_rect.x + start_rect.w;
+                            let anchor_top = start_rect.y;
+                            let anchor_bottom = start_rect.y + start_rect.h;
+                            let mut new_width = base_room.width;
+                            let mut new_depth = base_room.depth;
+                            if edges.contains(&EdgeSide::Right) {
+                                new_width = (lx - anchor_left) / start_scale;
+                            } else if edges.contains(&EdgeSide::Left) {
+                                new_width = (anchor_right - lx) / start_scale;
+                            }
+                            if edges.contains(&EdgeSide::Bottom) {
+                                new_depth = (ly - anchor_top) / start_scale;
+                            } else if edges.contains(&EdgeSide::Top) {
+                                new_depth = (anchor_bottom - ly) / start_scale;
+                            }
+                            new_width = new_width.clamp(MIN_ROOM_DIMENSION_M, MAX_ROOM_DIMENSION_M);
+                            new_depth = new_depth.clamp(MIN_ROOM_DIMENSION_M, MAX_ROOM_DIMENSION_M);
+                            let origin_x = if edges.contains(&EdgeSide::Left) {
+                                anchor_right - new_width * start_scale
+                            } else {
+                                anchor_left
+                            };
+                            let origin_y = if edges.contains(&EdgeSide::Top) {
+                                anchor_bottom - new_depth * start_scale
+                            } else {
+                                anchor_top
+                            };
+                            let next_stage = Stage {
+                                scale_px_per_m: start_scale,
+                                origin_x,
+                                origin_y,
+                            };
+                            let next_room = base_room.with_dimensions_reset_sources(new_width, new_depth, base_room.height);
+                            if next_room != studio.room {
+                                studio.room = next_room;
+                                studio.mark_dirty();
+                            }
+                            self.top_drag = TopDrag::RoomResize {
+                                edges,
+                                base_room,
+                                start_scale,
+                                start_rect,
+                                current_stage: next_stage,
+                            };
+                        } else {
+                            let _ = current_stage;
+                            self.top_drag = TopDrag::RoomResize { edges, base_room, start_scale, start_rect, current_stage };
+                        }
+                    }
+                    TopDrag::None => {}
+                }
+            }
+        }
+        if response.drag_stopped() || ui.input(|i| i.pointer.primary_released()) {
+            self.top_drag = TopDrag::None;
+        }
+
+        let fixed_stage = match &self.top_drag {
+            TopDrag::RoomResize { current_stage, .. } => Some(*current_stage),
+            _ => None,
+        };
+        let layout = create_top_down_layout(width, height, &studio.room, fixed_stage);
+        let rect_room = layout.room_rect;
+        painter.rect_filled(rect, CornerRadius::same(8), graph_bg());
+        let to_screen = |x: f64, y: f64| -> Pos2 {
+            Pos2::new(origin.x + x as f32, origin.y + y as f32)
+        };
+        if rect_room.w > 0.0 && rect_room.h > 0.0 {
+            let room_rect = Rect::from_min_size(
+                to_screen(rect_room.x, rect_room.y),
+                Vec2::new(rect_room.w as f32, rect_room.h as f32),
+            );
+            painter.rect_filled(room_rect, CornerRadius::same(0), room_floor());
+            // Grid.
+            let scale = layout.scale_px_per_m;
+            if scale > 0.0 && rect_room.w > 6.0 && rect_room.h > 6.0 {
+                let target = 34.0 / scale;
+                let step = GRID_STEPS.iter().copied().find(|s| *s >= target).unwrap_or(10.0);
+                let x_count = ((layout.room.width - 1e-9) / step).floor().min(64.0) as i32;
+                let y_count = ((layout.room.depth - 1e-9) / step).floor().min(64.0) as i32;
+                for index in 1..=x_count {
+                    let x = index as f64 * step;
+                    if x >= layout.room.width - 1e-9 { break; }
+                    let px = rect_room.x + x * scale;
+                    painter.line_segment(
+                        [to_screen(px, rect_room.y + 1.0), to_screen(px, rect_room.y + rect_room.h - 1.0)],
+                        Stroke::new(1.0, room_grid()),
+                    );
+                }
+                for index in 1..=y_count {
+                    let y = index as f64 * step;
+                    if y >= layout.room.depth - 1e-9 { break; }
+                    let py = rect_room.y + y * scale;
+                    painter.line_segment(
+                        [to_screen(rect_room.x + 1.0, py), to_screen(rect_room.x + rect_room.w - 1.0, py)],
+                        Stroke::new(1.0, room_grid()),
+                    );
+                }
+            }
+            // Room border and front wall highlight.
+            painter.rect_stroke(room_rect, CornerRadius::same(0), Stroke::new(2.0, room_edge()), StrokeKind::Inside);
+            painter.line_segment(
+                [to_screen(rect_room.x, rect_room.y), to_screen(rect_room.x + rect_room.w, rect_room.y)],
+                Stroke::new(1.5, accent_alpha(140)),
+            );
+
+            let listener_pos = room_to_canvas(&layout, layout.room.listener.x, layout.room.listener.y);
+            let listener_screen = to_screen(listener_pos.0, listener_pos.1);
+            let speaker_a = accent_strong();
+            let speaker_b = selected();
+            let speaker_icons = [speaker_a, speaker_b];
+            let speaker_rgb = [[speaker_a.r(), speaker_a.g(), speaker_a.b()], [speaker_b.r(), speaker_b.g(), speaker_b.b()]];
+            // Speaker cones.
+            for (index, speaker) in layout.room.speakers.iter().enumerate() {
+                let sp = room_to_canvas(&layout, speaker.x, speaker.y);
+                let position = to_screen(sp.0, sp.1);
+                let dx = listener_screen.x - position.x;
+                let dy = listener_screen.y - position.y;
+                let distance = (dx * dx + dy * dy).sqrt();
+                let angle = if distance > 1e-3 { dy.atan2(dx) } else { -std::f32::consts::FRAC_PI_2 };
+                let radius = (distance.min(rect_room.w as f32 * 0.25) * 0.5).clamp(12.0, 64.0);
+                let half = std::f32::consts::FRAC_PI_6;
+                let rgb = speaker_rgb[index % 2];
+                let p1 = Pos2::new(position.x + (angle - half).cos() * radius, position.y + (angle - half).sin() * radius);
+                let p2 = Pos2::new(position.x + (angle + half).cos() * radius, position.y + (angle + half).sin() * radius);
+                painter.add(Shape::convex_polygon(
+                    vec![position, p1, p2],
+                    Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], 28),
+                    Stroke::new(1.0, Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], 96)),
+                ));
+            }
+            for (index, speaker) in layout.room.speakers.iter().enumerate() {
+                let sp = room_to_canvas(&layout, speaker.x, speaker.y);
+                let position = to_screen(sp.0, sp.1);
+                let color = speaker_icons[index % 2];
+                painter.circle_filled(position, 12.0, room_floor());
+                painter.circle_stroke(position, 12.0, Stroke::new(2.0, color));
+                painter.circle_stroke(position, 8.0, Stroke::new(1.0, Color32::from_rgba_unmultiplied(speaker_rgb[index % 2][0], speaker_rgb[index % 2][1], speaker_rgb[index % 2][2], 90)));
+                painter.text(position, Align2::CENTER_CENTER, if index == 0 { "A" } else { "B" }, FontId::proportional(11.0), color);
+            }
+            // Listener head, ears, facing arrow.
+            let head_r = ((EAR_TO_EAR_M * 0.5 * layout.scale_px_per_m * 1.5) as f32).clamp(7.0, 18.0);
+            let ear_r = (head_r * 0.42).max(2.5);
+            let rad = (layout.room.listener.facing_deg as f32) * std::f32::consts::PI / 180.0;
+            let fx = rad.sin();
+            let fy = -rad.cos();
+            let rx = rad.cos();
+            let ry = rad.sin();
+            for side in [-1.0f32, 1.0] {
+                painter.circle_filled(Pos2::new(listener_screen.x + rx * head_r * side, listener_screen.y + ry * head_r * side), ear_r, room_listener_ear());
+            }
+            painter.circle_filled(listener_screen, head_r, room_speaker_fill());
+            painter.circle_stroke(listener_screen, head_r, Stroke::new(1.8, text()));
+            let tip = Pos2::new(listener_screen.x + fx * head_r * 2.6, listener_screen.y + fy * head_r * 2.6);
+            painter.line_segment([Pos2::new(listener_screen.x + fx * (head_r + 1.5), listener_screen.y + fy * (head_r + 1.5)), tip], Stroke::new(2.0, text()));
+            let back = head_r * 0.85;
+            let wing = head_r * 0.5;
+            painter.add(Shape::convex_polygon(
+                vec![
+                    tip,
+                    Pos2::new(tip.x - fx * back - rx * wing, tip.y - fy * back - ry * wing),
+                    Pos2::new(tip.x - fx * back + rx * wing, tip.y - fy * back + ry * wing),
+                ],
+                text(),
+                Stroke::NONE,
+            ));
+            // Dimensions text.
+            painter.text(to_screen(rect_room.x + rect_room.w / 2.0, (rect_room.y - 5.0).max(12.0)), Align2::CENTER_BOTTOM, format!("{:.2} m", layout.room.width), FontId::proportional(11.0), text_faint());
+            painter.text(to_screen((rect_room.x - 6.0).max(4.0), rect_room.y + rect_room.h / 2.0), Align2::CENTER_CENTER, format!("{:.2} m", layout.room.depth), FontId::proportional(11.0), text_faint());
+            // Resize handles.
+            let accent = accent_alpha(185);
+            let right = rect_room.x + rect_room.w;
+            let bottom = rect_room.y + rect_room.h;
+            for (cx, cy, w, h) in [
+                (rect_room.x + rect_room.w / 2.0, rect_room.y, 18.0, 4.0),
+                (rect_room.x + rect_room.w / 2.0, bottom, 18.0, 4.0),
+                (rect_room.x, rect_room.y + rect_room.h / 2.0, 4.0, 18.0),
+                (right, rect_room.y + rect_room.h / 2.0, 4.0, 18.0),
+            ] {
+                let r = Rect::from_center_size(to_screen(cx, cy), Vec2::new(w as f32, h as f32));
+                painter.rect_filled(r, CornerRadius::same(1), accent);
+            }
+            for (cx, cy) in [(rect_room.x, rect_room.y), (right, rect_room.y), (rect_room.x, bottom), (right, bottom)] {
+                let r = Rect::from_center_size(to_screen(cx, cy), Vec2::new(7.0, 7.0));
+                painter.rect_filled(r, CornerRadius::same(0), room_floor());
+                painter.rect_stroke(r, CornerRadius::same(0), Stroke::new(1.5, accent), StrokeKind::Inside);
+            }
+        }
+        painter.rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0, border()), StrokeKind::Inside);
+
+        if response.hovered() && matches!(self.top_drag, TopDrag::None) {
+            if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
+                let lx = (pos.x - origin.x) as f64;
+                let ly = (pos.y - origin.y) as f64;
+                let cursor = match hit_test_top_down(lx, ly, width, height, &studio.room, None) {
+                    HitTopDown::RoomResize(edges) => match (edges.contains(&EdgeSide::Left) || edges.contains(&EdgeSide::Right), edges.contains(&EdgeSide::Top) || edges.contains(&EdgeSide::Bottom)) {
+                        (true, true) => egui::CursorIcon::ResizeNwSe,
+                        (true, false) => egui::CursorIcon::ResizeHorizontal,
+                        (false, true) => egui::CursorIcon::ResizeVertical,
+                        _ => egui::CursorIcon::Default,
+                    },
+                    HitTopDown::Speaker(_) | HitTopDown::Listener => egui::CursorIcon::Grab,
+                    HitTopDown::None => egui::CursorIcon::Default,
+                };
+                ui.ctx().set_cursor_icon(cursor);
+            }
+        }
+    }
+
+    fn view3d_canvas(&mut self, ui: &mut egui::Ui, response: &egui::Response, painter: &egui::Painter, studio: &mut Studio) {
+        let rect = response.rect;
+        let origin = rect.min;
+        let width = rect.width() as f64;
+        let height = rect.height() as f64;
+        let local_pointer = |ui: &egui::Ui, response: &egui::Response| -> Option<Pos2> {
+            response
+                .interact_pointer_pos()
+                .or_else(|| ui.input(|i| i.pointer.interact_pos()))
+                .or_else(|| ui.input(|i| i.pointer.hover_pos()))
+        };
+        let pressed = response.hovered() && ui.input(|i| i.pointer.primary_pressed());
+        if (pressed || response.drag_started_by(egui::PointerButton::Primary)) && matches!(self.view_drag, ViewDrag::None) {
+            if let Some(pos) = local_pointer(ui, response) {
+                let lx = (pos.x - origin.x) as f64;
+                let ly = (pos.y - origin.y) as f64;
+                match hit_test_room_3d(lx, ly, width, height, &studio.room, &self.view3d) {
+                    Hit3D::Handle(axis) => {
+                        let (dx, dy) = get_dimension_drag_vector(axis, &studio.room, &self.view3d, width, height);
+                        if (dx * dx + dy * dy).sqrt() > 0.5 {
+                            let base_value = axis.value(&studio.room);
+                            self.view_drag = ViewDrag::Axis {
+                                axis,
+                                base_room: studio.room.clone(),
+                                base_value,
+                                last_value: base_value,
+                                start_pos: pos,
+                                drag_dx: dx,
+                                drag_dy: dy,
+                            };
+                        }
+                    }
+                    Hit3D::Speaker(index) => {
+                        let (dx, dy) = get_speaker_height_drag_vector(index, &studio.room, &self.view3d, width, height);
+                        if (dx * dx + dy * dy).sqrt() > 0.5 {
+                            let base_value = studio.room.speakers.get(index).map(|s| s.z).unwrap_or(0.0);
+                            self.view_drag = ViewDrag::SpeakerHeight {
+                                index,
+                                base_room: studio.room.clone(),
+                                base_value,
+                                last_value: base_value,
+                                start_pos: pos,
+                                drag_dx: dx,
+                                drag_dy: dy,
+                            };
+                        } else {
+                            let base_view = self.view3d.clone();
+                            self.view_drag = ViewDrag::Orbit { base_view, start_pos: pos };
+                        }
+                    }
+                    Hit3D::Background => {
+                        let modifiers = ui.input(|i| i.modifiers);
+                        let base_view = self.view3d.clone();
+                        if modifiers.shift {
+                            self.view_drag = ViewDrag::Orient { base_view, start_pos: pos };
+                        } else if modifiers.ctrl || modifiers.command {
+                            self.view_drag = ViewDrag::Roll { base_view, start_pos: pos };
+                        } else {
+                            self.view_drag = ViewDrag::Orbit { base_view, start_pos: pos };
+                        }
+                    }
+                }
+            }
+        }
+        if response.dragged() {
+            if let Some(pos) = local_pointer(ui, response) {
+                let drag = std::mem::replace(&mut self.view_drag, ViewDrag::None);
+                match drag {
+                    ViewDrag::Axis { axis, base_room, base_value, last_value, start_pos, drag_dx, drag_dy } => {
+                        let len_sq = drag_dx * drag_dx + drag_dy * drag_dy;
+                        if len_sq > 1e-6 {
+                            let delta_meters = ((pos.x - start_pos.x) as f64 * drag_dx + (pos.y - start_pos.y) as f64 * drag_dy) / len_sq;
+                            let min = if axis == Axis3D::Height { MIN_ROOM_HEIGHT_M } else { MIN_ROOM_DIMENSION_M };
+                            let max = if axis == Axis3D::Height { MAX_ROOM_HEIGHT_M } else { MAX_ROOM_DIMENSION_M };
+                            let value = (base_value + delta_meters).clamp(min, max);
+                            let mut new_last = last_value;
+                            if value != last_value {
+                                new_last = value;
+                                let (w, d, h) = match axis {
+                                    Axis3D::Width => (value, base_room.depth, base_room.height),
+                                    Axis3D::Depth => (base_room.width, value, base_room.height),
+                                    Axis3D::Height => (base_room.width, base_room.depth, value),
+                                };
+                                let next_room = base_room.with_dimensions_reset_sources(w, d, h);
+                                if next_room != studio.room {
+                                    studio.room = next_room;
+                                    studio.mark_dirty();
+                                }
+                            }
+                            self.view_drag = ViewDrag::Axis {
+                                axis, base_room, base_value, last_value: new_last, start_pos, drag_dx, drag_dy,
+                            };
+                        } else {
+                            self.view_drag = ViewDrag::Axis { axis, base_room, base_value, last_value, start_pos, drag_dx, drag_dy };
+                        }
+                    }
+                    ViewDrag::SpeakerHeight { index, base_room, base_value, last_value, start_pos, drag_dx, drag_dy } => {
+                        let len_sq = drag_dx * drag_dx + drag_dy * drag_dy;
+                        if len_sq > 1e-6 {
+                            let delta_meters = ((pos.x - start_pos.x) as f64 * drag_dx + (pos.y - start_pos.y) as f64 * drag_dy) / len_sq;
+                            let max_z = base_room.height.max(0.1);
+                            let value = (base_value + delta_meters).clamp(0.0, max_z);
+                            let mut new_last = last_value;
+                            if value != last_value {
+                                new_last = value;
+                                let mut next = base_room.clone();
+                                if let Some(speaker) = next.speakers.get_mut(index) {
+                                    speaker.z = value;
+                                    let next_room = next.normalized();
+                                    if next_room != studio.room {
+                                        studio.room = next_room;
+                                        studio.mark_dirty();
+                                    }
+                                }
+                            }
+                            self.view_drag = ViewDrag::SpeakerHeight {
+                                index, base_room, base_value, last_value: new_last, start_pos, drag_dx, drag_dy,
+                            };
+                        } else {
+                            self.view_drag = ViewDrag::SpeakerHeight {
+                                index, base_room, base_value, last_value, start_pos, drag_dx, drag_dy,
+                            };
+                        }
+                    }
+                    ViewDrag::Orbit { base_view, start_pos } => {
+                        let dx = (pos.x - start_pos.x) as f64;
+                        let dy = (pos.y - start_pos.y) as f64;
+                        self.view3d = View3DState {
+                            camera_yaw_deg: base_view.camera_yaw_deg - dx * 0.45,
+                            camera_pitch_deg: base_view.camera_pitch_deg - dy * 0.35,
+                            ..base_view.clone()
+                        }.normalized();
+                        self.view_drag = ViewDrag::Orbit { base_view: self.view3d.clone(), start_pos: pos };
+                    }
+                    ViewDrag::Orient { base_view, start_pos } => {
+                        let dx = (pos.x - start_pos.x) as f64;
+                        let dy = (pos.y - start_pos.y) as f64;
+                        self.view3d = View3DState {
+                            room_yaw_deg: base_view.room_yaw_deg + dx * 0.5,
+                            room_pitch_deg: base_view.room_pitch_deg + dy * 0.5,
+                            ..base_view.clone()
+                        }.normalized();
+                        self.view_drag = ViewDrag::Orient { base_view: self.view3d.clone(), start_pos: pos };
+                    }
+                    ViewDrag::Roll { base_view, start_pos } => {
+                        let dx = (pos.x - start_pos.x) as f64;
+                        self.view3d = View3DState {
+                            room_roll_deg: base_view.room_roll_deg + dx * 0.5,
+                            ..base_view.clone()
+                        }.normalized();
+                        self.view_drag = ViewDrag::Roll { base_view: self.view3d.clone(), start_pos: pos };
+                    }
+                    ViewDrag::None => {}
+                }
+            }
+        }
+        if response.drag_stopped() || ui.input(|i| i.pointer.primary_released()) {
+            self.view_drag = ViewDrag::None;
+        }
+        if response.hovered() {
+            // Take ownership of the scroll delta while the pointer is over the
+            // 3D viewport; otherwise the parent setup ScrollArea also scrolls.
+            let scroll = ui.input_mut(|input| {
+                let delta = input.smooth_scroll_delta.y;
+                input.smooth_scroll_delta = Vec2::ZERO;
+                input.raw_scroll_delta = Vec2::ZERO;
+                delta
+            });
+            if scroll != 0.0 {
+                // Positive wheel delta is scrolling up: zoom in; negative
+                // (scrolling down) zooms out.
+                self.view3d = View3DState {
+                    zoom: self.view3d.zoom * f64::from(scroll * 0.002).exp(),
+                    ..self.view3d.clone()
+                }.normalized();
+            }
+            if matches!(self.view_drag, ViewDrag::None) {
+                if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
+                    let lx = (pos.x - origin.x) as f64;
+                    let ly = (pos.y - origin.y) as f64;
+                    let cursor = match hit_test_room_3d(lx, ly, width, height, &studio.room, &self.view3d) {
+                        Hit3D::Handle(_) => egui::CursorIcon::PointingHand,
+                        Hit3D::Speaker(_) => egui::CursorIcon::ResizeVertical,
+                        Hit3D::Background => egui::CursorIcon::Grab,
+                    };
+                    ui.ctx().set_cursor_icon(cursor);
+                }
+            }
+        }
+
+        let scene = build_scene_3d(&studio.room, &self.view3d, width, height);
+        painter.rect_filled(rect, CornerRadius::same(8), graph_bg());
+        let to_screen = |p: ScreenPoint| -> Pos2 {
+            Pos2::new(origin.x + p.x as f32, origin.y + p.y as f32)
+        };
+        let face_colors = room_face_colors();
+        let mut faces = scene.faces.iter().collect::<Vec<_>>();
+        faces.sort_by(|a, b| b.avg_depth.partial_cmp(&a.avg_depth).unwrap_or(std::cmp::Ordering::Equal));
+        for face in faces {
+            let points: Vec<Pos2> = face.points.iter().map(|p| to_screen(*p)).collect();
+            let color = face_colors[face.kind.min(face_colors.len() - 1)];
+            painter.add(Shape::convex_polygon(points, color, Stroke::NONE));
+        }
+        for segment in &scene.grid {
+            painter.line_segment(
+                [to_screen(segment.a), to_screen(segment.b)],
+                Stroke::new(1.0, with_alpha(room_edge(), 88)),
+            );
+        }
+        for edge in &scene.edges {
+            painter.line_segment(
+                [to_screen(edge.a), to_screen(edge.b)],
+                Stroke::new(if edge.front { 1.4 } else { 1.1 }, if edge.front { accent_alpha(160) } else { room_edge() }),
+            );
+        }
+        for speaker in &scene.speakers {
+            let base = to_screen(speaker.base);
+            let top = to_screen(speaker.top);
+            let color = Color32::from_rgb(speaker.color[0], speaker.color[1], speaker.color[2]);
+            painter.line_segment([base, top], Stroke::new(2.0, Color32::from_rgba_unmultiplied(speaker.color[0], speaker.color[1], speaker.color[2], 180)));
+            painter.circle_filled(base, (speaker.radius as f32 * 0.34).max(2.0), Color32::from_rgba_unmultiplied(speaker.color[0], speaker.color[1], speaker.color[2], 90));
+            painter.circle_filled(top, speaker.radius as f32, room_speaker_fill());
+            painter.circle_stroke(top, speaker.radius as f32, Stroke::new(2.0, color));
+            painter.text(top, Align2::CENTER_CENTER, speaker.label, FontId::proportional(11.0), color);
+        }
+        if let Some(listener) = &scene.listener {
+            let head = to_screen(listener.head);
+            let radius = listener.radius as f32;
+            painter.circle_filled(head, radius, room_speaker_fill());
+            painter.circle_stroke(head, radius, Stroke::new(1.6, text()));
+            painter.circle_filled(head, (radius * 0.18).max(1.5), text());
+            if let Some(tip_point) = listener.tip {
+                let tip = to_screen(tip_point);
+                painter.line_segment([head, tip], Stroke::new(2.0, text()));
+                let angle = (tip.y - head.y).atan2(tip.x - head.x);
+                let wing = (radius * 0.55).max(4.0);
+                painter.add(Shape::convex_polygon(
+                    vec![
+                        tip,
+                        Pos2::new(tip.x - (angle - 0.5).cos() * wing, tip.y - (angle - 0.5).sin() * wing),
+                        Pos2::new(tip.x - (angle + 0.5).cos() * wing, tip.y - (angle + 0.5).sin() * wing),
+                    ],
+                    text(),
+                    Stroke::NONE,
+                ));
+            }
+        }
+        for handle in &scene.handles {
+            let color = Color32::from_rgb(handle.color[0], handle.color[1], handle.color[2]);
+            if let (Some(a), Some(b)) = (handle.line_a, handle.line_b) {
+                painter.line_segment([to_screen(a), to_screen(b)], Stroke::new(2.0, Color32::from_rgba_unmultiplied(handle.color[0], handle.color[1], handle.color[2], 160)));
+            }
+            let center = Pos2::new(origin.x + handle.x as f32, origin.y + handle.y as f32);
+            painter.circle_filled(center, 10.0, room_floor());
+            painter.circle_stroke(center, 10.0, Stroke::new(2.2, color));
+            painter.text(center, Align2::CENTER_CENTER, handle.label, FontId::proportional(11.0), color);
+            let text_pos = Pos2::new((center.x).clamp(origin.x + 48.0, origin.x + rect.width() - 48.0), (center.y - 21.0).clamp(origin.y + 14.0, origin.y + rect.height() - 14.0));
+            let text = format!("{} {:.2} m", handle.label, handle.value);
+            let bg = Rect::from_center_size(text_pos, Vec2::new(72.0, 16.0));
+            painter.rect_filled(bg, CornerRadius::same(3), room_overlay_bg());
+            painter.text(text_pos, Align2::CENTER_CENTER, text, FontId::proportional(11.0), color);
+        }
+
+        // Overlay: view/room status, axis triad, frustum inset, help.
+        let view = &self.view3d;
+        let mut status = format!("view {:.0} deg / {:.0} deg | zoom {:.2}x | FOV {:.0} deg", view.camera_yaw_deg, view.camera_pitch_deg, view.zoom, scene.camera.fov_deg);
+        if view.room_yaw_deg != 0.0 || view.room_pitch_deg != 0.0 || view.room_roll_deg != 0.0 {
+            status.push_str(&format!(" | room {:.0}/{:.0}/{:.0}", view.room_yaw_deg, view.room_pitch_deg, view.room_roll_deg));
+        }
+        painter.text(Pos2::new(origin.x + 10.0, origin.y + 8.0), Align2::LEFT_TOP, status, FontId::proportional(11.0), text_soft());
+
+        let base = Pos2::new(origin.x + rect.width() - 40.0, origin.y + 34.0);
+        let axes = [
+            ([1.0, 0.0, 0.0], accent(), "X"),
+            ([0.0, 1.0, 0.0], selected(), "Y"),
+            ([0.0, 0.0, 1.0], success(), "Z"),
+        ];
+        for (vec, color, label) in axes {
+            let dx = (vec[0] * scene.camera.right[0] + vec[1] * scene.camera.right[1] + vec[2] * scene.camera.right[2]) * 22.0;
+            let dy = -(vec[0] * scene.camera.up[0] + vec[1] * scene.camera.up[1] + vec[2] * scene.camera.up[2]) * 22.0;
+            let end = Pos2::new(base.x + dx as f32, base.y + dy as f32);
+            painter.line_segment([base, end], Stroke::new(1.6, color));
+            painter.text(Pos2::new(base.x + dx as f32 * 1.18, base.y + dy as f32 * 1.18), Align2::CENTER_CENTER, label, FontId::proportional(9.0), color);
+        }
+        draw_frustum_inset(painter, origin, rect, &scene);
+        painter.text(Pos2::new(origin.x + rect.width() - 10.0, origin.y + rect.height() - 9.0), Align2::RIGHT_BOTTOM, "drag empty space: orbit | shift+drag: rotate room | ctrl+drag: roll | wheel: zoom", FontId::proportional(10.5), text_faint());
+        painter.rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0, border()), StrokeKind::Inside);
+    }
+
+    pub fn ui_analysis(&mut self, ui: &mut egui::Ui, studio: &mut Studio) {
+        egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt("room_analysis_scroll").show(ui, |ui| {
+            self.ensure_derived(&studio.room);
+            let metrics = self.metrics.clone().unwrap();
+            let ear_curve = self.ear_curve.clone().unwrap();
+            let summary = self.summary.clone().unwrap();
+            let room = studio.room.clone();
+
+            card(ui, |ui| {
+                ui.label(heading_text("Physics and early reflections", 15.0, text_header()));
+                ui.label(body_text(
+                    "Approximate ear model, not a measured HRTF; light base resonance plus directional front/back pinna cue per path",
+                    10.5,
+                    text_faint(),
+                ));
+                ui.add_space(10.0);
+                let readouts: [(&str, String); 8] = [
+                    ("Speed of sound", format!("{:.1} m/s", metrics.sound_speed)),
+                    ("Head width", format!("{:.3} m", metrics.head_width_m)),
+                    ("Ear-to-ear span", format!("{:.3} m", metrics.ear_to_ear_m)),
+                    ("Ear canal quarter-wave", format!("{:.0} Hz", ear_curve.quarter_wave_hz)),
+                    ("Ear resonance peak", ear_peak_summary(&ear_curve)),
+                    ("Room volume", format!("{:.2} m^3", metrics.volume_m3)),
+                    ("Surface area", format!("{:.2} m^2", metrics.surface_area_m2)),
+                    ("Mean free path", format!("{:.3} m", metrics.mean_free_path_m)),
+                ];
+                let readout_cols = if ui.available_width() >= 604.0 { 4 } else { 2 };
+                egui::Grid::new("room_readouts").num_columns(readout_cols).spacing([8.0, 8.0]).show(ui, |ui| {
+                    for (index, (label, value)) in readouts.iter().enumerate() {
+                        readout_card(ui, label, value);
+                        if (index + 1) % readout_cols == 0 {
+                            ui.end_row();
+                        }
+                    }
+                    if readouts.len() % readout_cols != 0 {
+                        ui.end_row();
+                    }
+                });
+            });
+            ui.add_space(12.0);
+
+            card(ui, |ui| {
+                let avail_w = ui.available_width().max(320.0);
+                let (ear_response, ear_painter) = ui.allocate_painter(Vec2::new(avail_w, 176.0), Sense::hover());
+                draw_ear_chart(&ear_painter, ear_response.rect, &ear_curve);
+                ui.add_space(10.0);
+                let (decay_response, decay_painter) = ui.allocate_painter(Vec2::new(avail_w, 176.0), Sense::hover());
+                draw_decay_chart(&decay_painter, decay_response.rect, &metrics);
+                ui.add_space(10.0);
+                let (order_response, order_painter) = ui.allocate_painter(Vec2::new(avail_w, 164.0), Sense::hover());
+                draw_order_chart(&order_painter, order_response.rect, &summary);
+            });
+            ui.add_space(12.0);
+
+            card(ui, |ui| {
+                section_header(ui, "Reflection summary", "Aggregated image-source paths to the listener centre and each ear");
+                ui.add_space(8.0);
+                ui.label(body_text(
+                    format!(
+                        "Paths {}  ·  reflections {}  ·  reflection rate {:.0}/s",
+                        summary.total_paths, summary.total_reflections, metrics.reflection_rate_per_sec
+                    ),
+                    11.5,
+                    text_soft(),
+                ));
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    for entry in &summary.by_order {
+                        egui::Frame::new()
+                            .fill(surface_soft())
+                            .stroke(Stroke::new(1.0, border()))
+                            .corner_radius(10)
+                            .inner_margin(Margin::symmetric(8, 3))
+                            .show(ui, |ui| {
+                                ui.label(body_text(format!("Order {}: {}", entry.order, entry.count), 10.5, text_soft()));
+                            });
+                    }
+                });
+                ui.add_space(8.0);
+                for speaker in &summary.speakers {
+                    let label = if speaker.index == 0 { "Speaker A" } else { "Speaker B" };
+                    let nearest = speaker
+                        .nearest_reflection_ms
+                        .map(|v| format!("{:.1} ms", v))
+                        .unwrap_or_else(|| "none".to_string());
+                    ui.label(body_text(
+                        format!(
+                            "{} · direct {:.2} m / {:.1} ms · nearest reflection {} · {} paths ({} refl.)",
+                            label,
+                            speaker.direct_distance_m,
+                            speaker.direct_delay_ms,
+                            nearest,
+                            speaker.path_count,
+                            speaker.reflection_count
+                        ),
+                        11.5,
+                        text_soft(),
+                    ));
+                }
+                ui.label(body_text(
+                    format!(
+                        "Left ear · {} paths ({} refl.)    Right ear · {} paths ({} refl.)",
+                        summary.ears_left.path_count,
+                        summary.ears_left.reflection_count,
+                        summary.ears_right.path_count,
+                        summary.ears_right.reflection_count
+                    ),
+                    11.5,
+                    text_soft(),
+                ));
+            });
+            ui.add_space(12.0);
+
+            card(ui, |ui| {
+                section_header(ui, "Bands", "Per-band absorption, reflection, RT60 and decay");
+                ui.add_space(8.0);
+                egui::ScrollArea::horizontal().id_salt("room_band_table_scroll").show(ui, |ui| {
+                    egui::Frame::new()
+                        .fill(bg())
+                        .stroke(Stroke::new(1.0, border()))
+                        .corner_radius(8)
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            egui::Grid::new("room_band_table").striped(true).spacing([18.0, 5.0]).show(ui, |ui| {
+                                for header in ["Hz", "Absorption", "Reflection", "RT60 (s)", "Decay (dB/s)", "Refl. to -60 dB"] {
+                                    ui.label(body_text(header.to_uppercase(), 9.5, text_faint()));
+                                }
+                                ui.end_row();
+                                for band in &metrics.bands {
+                                    ui.label(body_text(format!("{}", band.frequency_hz), 11.5, text()));
+                                    ui.label(body_text(format!("{:.3}", band.absorption), 11.5, text_soft()));
+                                    ui.label(body_text(format!("{:.3}", band.reflection_coefficient), 11.5, text_soft()));
+                                    ui.label(body_text(format!("{:.2}", band.rt60_sabine), 11.5, text_soft()));
+                                    ui.label(body_text(format!("{:.1}", band.decay_db_per_sec), 11.5, text_soft()));
+                                    ui.label(body_text(format!("{:.0}", band.reflections_before_60_db), 11.5, text_soft()));
+                                    ui.end_row();
+                                }
+                            });
+                        });
+                });
+            });
+            ui.add_space(12.0);
+
+            card(ui, |ui| {
+                ui.label(heading_text("BRIR simulation and Equalizer APO output", 15.0, text_header()));
+                ui.label(body_text(
+                    "Stereo impulse response preview, WAV export and applied convolution circuit",
+                    11.0,
+                    text_soft(),
+                ));
+                ui.add_space(8.0);
+                let status_color = if self.audio_status.starts_with("Playing") { accent() } else { text_soft() };
+                ui.label(body_text(&self.audio_status.clone(), 11.5, status_color));
+                ui.add_space(6.0);
+                let mut do_compute = false;
+                let mut do_play = false;
+                let mut do_stop = false;
+                let mut do_download = false;
+                ui.horizontal_wrapped(|ui| {
+                    if styled_button(ui, "Compute response", ButtonKind::Primary, false).clicked() {
+                        do_compute = true;
+                    }
+                    ui.add_space(4.0);
+                    ui.label(body_text("Test stimulus", 10.5, text_faint()));
+                    let names = ["Click", "Noise burst", "Log sweep"];
+                    egui::ComboBox::from_id_salt("room_stimulus_combo")
+                        .selected_text(names[self.stimulus_kind.min(2)])
+                        .width(130.0)
+                        .show_ui(ui, |ui| {
+                            for (index, name) in names.iter().enumerate() {
+                                ui.selectable_value(&mut self.stimulus_kind, index, *name);
+                            }
+                        });
+                    if styled_button(ui, "Play", ButtonKind::Normal, false).clicked() {
+                        do_play = true;
+                    }
+                    if styled_button(ui, "Stop", ButtonKind::Normal, false).clicked() {
+                        do_stop = true;
+                    }
+                    if styled_button(ui, "Download BRIR WAV", ButtonKind::Normal, false).clicked() {
+                        do_download = true;
+                    }
+                });
+                if do_compute {
+                    self.ensure_synth(&room);
+                }
+                if do_play {
+                    self.play_audio(&room, studio.original_mix_enabled, studio.original_mix_db);
+                }
+                if do_stop {
+                    self.stop_audio();
+                }
+                if do_download {
+                    self.download_brir(&room);
+                }
+                let synth_key = serde_json::to_string(&room.normalized()).unwrap_or_default();
+                let synth_ready = self.synth_cache.as_ref().map(|(k, _)| k == &synth_key).unwrap_or(false);
+                ui.add_space(8.0);
+                if synth_ready {
+                    if let Some((_, synth)) = &self.synth_cache {
+                        let peak_db = if synth.peak_abs > 0.0 { 20.0 * synth.peak_abs.log10() } else { f64::NEG_INFINITY };
+                        let near_a = self.summary.as_ref().and_then(|s| s.speakers.get(0)).and_then(|s| s.nearest_reflection_ms);
+                        let near_b = self.summary.as_ref().and_then(|s| s.speakers.get(1)).and_then(|s| s.nearest_reflection_ms);
+                        let synth_readouts: [(&str, String); 4] = [
+                            ("Peak level", format!("{:.3} ({:.1} dBFS)", synth.peak_abs, peak_db)),
+                            ("Peak time L / R", format!("{:.1} / {:.1} ms", synth.peak_time_ms_left, synth.peak_time_ms_right)),
+                            ("Virtual channels", format!("{}", synth.virtual_channels)),
+                            ("Early paths per ear", format!("{}", synth.early_path_count)),
+                        ];
+                        let synth_cols = if ui.available_width() >= 604.0 { 4 } else { 2 };
+                        egui::Grid::new("room_sim_readouts").num_columns(synth_cols).spacing([8.0, 8.0]).show(ui, |ui| {
+                            for (index, (label, value)) in synth_readouts.iter().enumerate() {
+                                readout_card(ui, label, value);
+                                if (index + 1) % synth_cols == 0 {
+                                    ui.end_row();
+                                }
+                            }
+                            if synth_readouts.len() % synth_cols != 0 {
+                                ui.end_row();
+                            }
+                        });
+                        ui.add_space(6.0);
+                        ui.label(body_text(
+                            format!(
+                                "IR length {:.2} s ({} samples @ {} Hz) · nearest refl. A {} / B {} · {} reflections",
+                                synth.duration_sec,
+                                synth.length_samples,
+                                synth.sample_rate,
+                                near_a.map(|v| format!("{:.1} ms", v)).unwrap_or_else(|| "none".to_string()),
+                                near_b.map(|v| format!("{:.1} ms", v)).unwrap_or_else(|| "none".to_string()),
+                                summary.total_reflections
+                            ),
+                            11.0,
+                            text_soft(),
+                        ));
+                    }
+                } else {
+                    ui.label(body_text("Run Compute response to synthesise the stereo room BRIR.", 11.0, text_faint()));
+                }
+
+                ui.add_space(12.0);
+                ui.separator();
+                ui.add_space(10.0);
+                ui.label(heading_text("Equalizer APO room circuit (BRIR convolution)", 13.0, text_soft()));
+                ui.add_space(6.0);
+                let mut apply_action: Option<bool> = None;
+                let mut copy_snippet = false;
+                egui::Frame::new()
+                    .fill(accent_alpha(10))
+                    .stroke(Stroke::new(1.0, border()))
+                    .corner_radius(8)
+                    .inner_margin(Margin::symmetric(12, 10))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            let mut applied = studio.room_applied;
+                            if ui
+                                .checkbox(&mut applied, "Apply room circuit to all Equalizer APO audio devices")
+                                .changed()
+                            {
+                                apply_action = Some(applied);
+                            }
+                            if styled_button(ui, "Copy snippet", ButtonKind::Normal, false).clicked() {
+                                copy_snippet = true;
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.label(body_text(
+                            "4-channel per-speaker BRIR convolution (early reflections plus frequency-dependent RT60 echo tail), built for 44.1/48/96/192 kHz devices. BRIR WAVs are written beside the active Lyra EQ config for Equalizer APO's audio service; Lyra EQ bypass mutes it.",
+                            10.5,
+                            text_faint(),
+                        ));
+                    });
+                if let Some(applied) = apply_action {
+                    self.audio_status = if applied { "Generating BRIRs...".to_string() } else { "Not applied".to_string() };
+                    match studio.set_room_applied(applied) {
+                        Ok(()) => {
+                            self.audio_status = if applied {
+                                "Applied to all Equalizer APO devices".to_string()
+                            } else {
+                                "Not applied".to_string()
+                            };
+                        }
+                        Err(error) => {
+                            self.audio_status = format!("Apply failed: {}", error);
+                            self.notify(format!("Apply failed: {}", error), true);
+                        }
+                    }
+                }
+                ui.add_space(10.0);
+                let stored_mix_enabled = studio.original_mix_enabled;
+                let stored_mix_db = studio.original_mix_db;
+                let mut original_mix_enabled = stored_mix_enabled;
+                let mut original_mix_db = stored_mix_db;
+                egui::Frame::new()
+                    .fill(accent_alpha(10))
+                    .stroke(Stroke::new(1.0, border()))
+                    .corner_radius(8)
+                    .inner_margin(Margin::symmetric(12, 10))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.checkbox(&mut original_mix_enabled, "Play original unedited channels over the room simulation");
+                        });
+                        if original_mix_enabled {
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.label(body_text("Original channel volume", 10.5, text_faint()));
+                                ui.add_space(4.0);
+                                styled_drag_value(
+                                    ui,
+                                    &mut original_mix_db,
+                                    -60.0..=6.0,
+                                    0.5,
+                                    1,
+                                    96.0,
+                                );
+                                ui.add_space(4.0);
+                                ui.label(body_text("dB", 10.5, text_faint()));
+                            });
+                        }
+                        ui.add_space(4.0);
+                        ui.label(body_text(
+                            "Mixes the original unedited L/R channels directly with the room simulation at the selected volume. The applied Equalizer APO circuit now carries the dry L/R mix alongside the BRIR output; the Play preview uses the same setting on the next Play. -60 dB is effectively room-only.",
+                            10.5,
+                            text_faint(),
+                        ));
+                    });
+                if original_mix_enabled != stored_mix_enabled || (original_mix_db - stored_mix_db).abs() > 1e-9 {
+                    studio.set_original_mix(original_mix_enabled, original_mix_db);
+                }
+                let snippet = studio.room_snippet();
+                if copy_snippet {
+                    ui.ctx().copy_text(snippet.clone());
+                    self.notify("Room circuit snippet copied to clipboard.", false);
+                }
+                ui.add_space(8.0);
+                egui::Frame::new()
+                    .fill(graph_bg())
+                    .stroke(Stroke::new(1.0, border()))
+                    .corner_radius(8)
+                    .inner_margin(Margin::same(10))
+                    .show(ui, |ui| {
+                        egui::ScrollArea::vertical().id_salt("room_snippet_scroll").max_height(230.0).show(ui, |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&snippet)
+                                        .font(FontId::monospace(11.5))
+                                        .color(text_soft()),
+                                )
+                                .wrap(),
+                            );
+                        });
+                    });
+            });
+            ui.add_space(20.0);
+        });
+    }
+}
+
+fn field_cell(ui: &mut egui::Ui, width: f32, label: &str, add: impl FnOnce(&mut egui::Ui)) {
+    ui.vertical(|ui| {
+        ui.set_width(width);
+        field_label(ui, label);
+        add(ui);
+    });
+}
+
+fn material_combo(ui: &mut egui::Ui, id: &str, selected: &mut String, width: f32) {
+    let current_label = MATERIALS.iter().find(|m| m.id == selected.as_str()).map(|m| m.label).unwrap_or("Drywall");
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(current_label)
+        .width(width)
+        .show_ui(ui, |ui| {
+            for material in MATERIALS {
+                ui.selectable_value(selected, material.id.to_string(), material.label);
+            }
+        });
+}
+
+fn ear_peak_summary(curve: &EarCurve) -> String {
+    let mut peak_hz = 0.0;
+    let mut peak_gain = f64::NEG_INFINITY;
+    for (freq, gain) in curve.frequencies.iter().zip(curve.gain_db.iter()) {
+        if gain.is_finite() && *gain > peak_gain {
+            peak_gain = *gain;
+            peak_hz = *freq;
+        }
+    }
+    if peak_hz > 0.0 && peak_gain.is_finite() {
+        format!("{:.0} Hz ({:+.1} dB)", peak_hz, peak_gain)
+    } else {
+        "--".to_string()
+    }
+}
+
+fn draw_chart_base(painter: &egui::Painter, rect: Rect, title: &str) -> Rect {
+    painter.rect_filled(rect, CornerRadius::same(8), graph_bg());
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(8),
+        Stroke::new(1.0, graph_border()),
+        StrokeKind::Inside,
+    );
+    painter.text(
+        Pos2::new(rect.left() + 12.0, rect.top() + 8.0),
+        Align2::LEFT_TOP,
+        title,
+        heading_font(12.0),
+        text_header(),
+    );
+    Rect::from_min_max(
+        Pos2::new(rect.left() + 44.0, rect.top() + 30.0),
+        Pos2::new(rect.right() - 12.0, rect.bottom() - 24.0),
+    )
+}
+
+fn nice_step(span: f64) -> f64 {
+    let span = span.abs();
+    if span <= 0.0 {
+        return 1.0;
+    }
+    let raw = span / 4.0;
+    let magnitude = 10.0f64.powf(raw.log10().floor());
+    let normalized = raw / magnitude;
+    let multiple = if normalized <= 1.0 { 1.0 } else if normalized <= 2.0 { 2.0 } else if normalized <= 2.5 { 2.5 } else if normalized <= 5.0 { 5.0 } else { 10.0 };
+    multiple * magnitude
+}
+
+fn draw_ear_chart(painter: &egui::Painter, rect: Rect, curve: &EarCurve) {
+    let plot = draw_chart_base(painter, rect, "Ear resonance model (gain vs frequency)");
+    let mut min_gain = f64::INFINITY;
+    let mut max_gain = f64::NEG_INFINITY;
+    for gain in &curve.gain_db {
+        if gain.is_finite() {
+            min_gain = min_gain.min(*gain);
+            max_gain = max_gain.max(*gain);
+        }
+    }
+    if !min_gain.is_finite() || !max_gain.is_finite() || max_gain <= min_gain {
+        min_gain = -24.0;
+        max_gain = 18.0;
+    }
+    let step = nice_step(max_gain - min_gain);
+    let lo = (min_gain / step).floor() * step;
+    let hi = (max_gain / step).ceil() * step;
+    let freq_to_x = |f: f64| -> f32 {
+        let ratio = ((f.clamp(20.0, 20000.0) / 20.0).ln() / (20000.0f64 / 20.0).ln()).clamp(0.0, 1.0);
+        plot.left() + ratio as f32 * plot.width()
+    };
+    let gain_to_y = |g: f64| -> f32 {
+        let ratio = ((g - lo) / (hi - lo).max(1e-9)).clamp(0.0, 1.0);
+        plot.bottom() - ratio as f32 * plot.height()
+    };
+    for tick in [20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0, 20000.0] {
+        let x = freq_to_x(tick);
+        painter.line_segment([Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())], Stroke::new(1.0, if tick == 1000.0 { graph_grid_major() } else { graph_grid_minor() }));
+        let label = if tick >= 1000.0 { format!("{}k", tick / 1000.0) } else { format!("{:.0}", tick) };
+        painter.text(Pos2::new(x, plot.bottom() + 5.0), Align2::CENTER_TOP, label, FontId::proportional(9.5), text_faint());
+    }
+    let mut y = lo;
+    while y <= hi + 1e-9 {
+        let py = gain_to_y(y);
+        painter.line_segment([Pos2::new(plot.left(), py), Pos2::new(plot.right(), py)], Stroke::new(1.0, graph_grid_minor()));
+        painter.text(Pos2::new(plot.left() - 6.0, py), Align2::RIGHT_CENTER, format!("{:.0}", y), FontId::proportional(9.5), text_faint());
+        y += step;
+    }
+    let points: Vec<Pos2> = curve
+        .frequencies
+        .iter()
+        .zip(curve.gain_db.iter())
+        .map(|(f, g)| Pos2::new(freq_to_x(*f), gain_to_y(*g)))
+        .collect();
+    let color_for_y = |y: f32| -> Color32 {
+        let t = ((y - plot.top()) / plot.height().max(1.0)).clamp(0.0, 1.0);
+        let alpha = (40.0 - t * 28.0).round() as u8;
+        accent_strong_alpha(alpha)
+    };
+    let mut mesh = Mesh::default();
+    for pair in points.windows(2) {
+        let a = pair[0];
+        let b = pair[1];
+        let a0 = Pos2::new(a.x, plot.bottom());
+        let b0 = Pos2::new(b.x, plot.bottom());
+        let base = mesh.vertices.len() as u32;
+        mesh.colored_vertex(a, color_for_y(a.y));
+        mesh.colored_vertex(b, color_for_y(b.y));
+        mesh.colored_vertex(a0, color_for_y(a0.y));
+        mesh.colored_vertex(b0, color_for_y(b0.y));
+        mesh.add_triangle(base, base + 1, base + 2);
+        mesh.add_triangle(base + 1, base + 3, base + 2);
+    }
+    painter.add(Shape::mesh(mesh));
+    if points.len() >= 2 {
+        painter.add(Shape::line(
+            points.clone(),
+            Stroke::new(5.0, accent_strong_alpha(26)),
+        ));
+        painter.add(Shape::line(points, Stroke::new(1.8, accent())));
+    }
+    if let Some((f, g)) = curve.frequencies.iter().zip(curve.gain_db.iter()).max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal)) {
+        let peak = Pos2::new(freq_to_x(*f), gain_to_y(*g));
+        painter.circle_filled(peak, 5.0, with_alpha(selected(), 55));
+        painter.circle_filled(peak, 3.0, selected());
+    }
+}
+
+fn draw_decay_chart(painter: &egui::Painter, rect: Rect, metrics: &RoomMetrics) {
+    let plot = draw_chart_base(painter, rect, "RT60 and decay by band");
+    let max_rt = metrics.bands.iter().map(|b| b.rt60_sabine).fold(0.1f64, f64::max);
+    let step = nice_step(max_rt);
+    let hi = (max_rt / step).ceil() * step;
+    for tick in 0..=4 {
+        let value = hi * tick as f64 / 4.0;
+        let y = plot.bottom() - (value / hi) as f32 * plot.height();
+        painter.line_segment([Pos2::new(plot.left(), y), Pos2::new(plot.right(), y)], Stroke::new(1.0, graph_grid_minor()));
+        painter.text(Pos2::new(plot.left() - 6.0, y), Align2::RIGHT_CENTER, format!("{:.2}", value), FontId::proportional(9.5), text_faint());
+    }
+    let count = metrics.bands.len().max(1) as f32;
+    let slot = plot.width() / count;
+    for (index, band) in metrics.bands.iter().enumerate() {
+        let x0 = plot.left() + slot * index as f32 + slot * 0.18;
+        let x1 = plot.left() + slot * (index + 1) as f32 - slot * 0.18;
+        let h = ((band.rt60_sabine / hi).clamp(0.0, 1.0) as f32) * plot.height();
+        let bar = Rect::from_min_max(Pos2::new(x0, plot.bottom() - h), Pos2::new(x1, plot.bottom()));
+        painter.rect_filled(bar, CornerRadius::same(2), accent_strong_alpha(190));
+        let label = if band.frequency_hz >= 1000.0 { format!("{}k", band.frequency_hz / 1000.0) } else { format!("{:.0}", band.frequency_hz) };
+        painter.text(Pos2::new((x0 + x1) * 0.5, plot.bottom() + 5.0), Align2::CENTER_TOP, label, FontId::proportional(9.5), text_faint());
+    }
+}
+
+fn draw_order_chart(painter: &egui::Painter, rect: Rect, summary: &ReflectionSummary) {
+    let plot = draw_chart_base(painter, rect, "Reflection paths by order");
+    let max_count = summary.by_order.iter().map(|e| e.count).max().unwrap_or(1).max(1) as f32;
+    let count = summary.by_order.len().max(1) as f32;
+    let slot = plot.width() / count;
+    for (index, entry) in summary.by_order.iter().enumerate() {
+        let x0 = plot.left() + slot * index as f32 + slot * 0.18;
+        let x1 = plot.left() + slot * (index + 1) as f32 - slot * 0.18;
+        let h = (entry.count as f32 / max_count) * plot.height();
+        let bar = Rect::from_min_max(Pos2::new(x0, plot.bottom() - h), Pos2::new(x1, plot.bottom()));
+        painter.rect_filled(bar, CornerRadius::same(2), with_alpha(selected(), 190));
+        painter.text(Pos2::new((x0 + x1) * 0.5, plot.bottom() + 5.0), Align2::CENTER_TOP, format!("{}", entry.order), FontId::proportional(9.5), text_faint());
+        if entry.count > 0 {
+            painter.text(Pos2::new((x0 + x1) * 0.5, plot.bottom() - h - 4.0), Align2::CENTER_BOTTOM, format!("{}", entry.count), FontId::proportional(9.0), text_soft());
+        }
+    }
+}
+
+fn draw_frustum_inset(painter: &egui::Painter, origin: Pos2, rect: Rect, scene: &Scene3D) {
+    if rect.width() < 180.0 || rect.height() < 120.0 {
+        return;
+    }
+    let panel = Rect::from_min_size(Pos2::new(origin.x + 10.0, origin.y + rect.height() - 98.0), Vec2::new(108.0, 88.0));
+    painter.rect_filled(panel, CornerRadius::same(6), room_panel_bg());
+    painter.rect_stroke(panel, CornerRadius::same(6), Stroke::new(1.0, with_alpha(room_edge(), 190)), StrokeKind::Inside);
+    painter.text(Pos2::new(panel.left() + 6.0, panel.top() + 5.0), Align2::LEFT_TOP, "VIEW FRUSTUM", FontId::proportional(8.5), text_soft());
+    let content = Rect::from_min_max(Pos2::new(panel.left() + 2.0, panel.top() + 16.0), Pos2::new(panel.right() - 2.0, panel.bottom() - 2.0));
+    let clip = painter.with_clip_rect(content);
+    let camera = &scene.camera;
+    let room = &camera.room;
+    let view = &camera.view;
+    let mut points = [[0.0f64; 3]; 8];
+    let mut min_x = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for index in 0..8 {
+        let world = project_room_corner_xy(room, view, index);
+        points[index] = world;
+        min_x = min_x.min(world[0]);
+        max_x = max_x.max(world[0]);
+        min_y = min_y.min(world[1]);
+        max_y = max_y.max(world[1]);
+    }
+    let extent = (max_x - min_x).max(max_y - min_y).max(0.001);
+    let cw = content.width() as f64;
+    let ch = content.height() as f64;
+    let scale = (cw.min(ch) * 0.44) / extent;
+    let mid_x = (min_x + max_x) / 2.0;
+    let mid_y = (min_y + max_y) / 2.0;
+    let cx = content.center().x as f64;
+    let cy = content.center().y as f64;
+    let map = |wx: f64, wy: f64| -> Pos2 {
+        Pos2::new((cx + (wx - mid_x) * scale) as f32, (cy + (wy - mid_y) * scale) as f32)
+    };
+    for (a, b) in INSET_EDGES {
+        clip.line_segment([map(points[a][0], points[a][1]), map(points[b][0], points[b][1])], Stroke::new(1.0, with_alpha(room_edge(), 200)));
+    }
+    let eye_len = (camera.eye[0] * camera.eye[0] + camera.eye[1] * camera.eye[1]).sqrt().max(1e-9);
+    let cam_radius = cw.min(ch) * 0.43;
+    let cam = Pos2::new(
+        (cx + (camera.eye[0] / eye_len) * cam_radius) as f32,
+        (cy + (camera.eye[1] / eye_len) * cam_radius) as f32,
+    );
+    let dir_angle = (-camera.eye[1]).atan2(-camera.eye[0]);
+    let half_h = (camera.fov_rad / 2.0).tan().mul_add(camera.aspect, 0.0).atan();
+    let ray_len = cam_radius * 2.4;
+    for sign in [-1.0f64, 1.0] {
+        let angle = dir_angle + sign * half_h;
+        clip.line_segment(
+            [cam, Pos2::new((cam.x as f64 + angle.cos() * ray_len) as f32, (cam.y as f64 + angle.sin() * ray_len) as f32)],
+            Stroke::new(1.0, accent_alpha(160)),
+        );
+    }
+    clip.circle_filled(cam, 2.6, accent());
+}

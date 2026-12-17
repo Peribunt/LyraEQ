@@ -1,0 +1,2 @@
+Preamp: -12 dB
+Convolution: room_short_0.25s.wav

@@ -1,0 +1,1323 @@
+//! Lyra EQ room impulse response synthesis.
+//! Deterministic simulation of discrete speaker/path/ear channels, fractional
+//! delay, material absorption, head shadow, directional pinna cues, ear
+//! resonance and a diffuse RT60-shaped late tail. Ported from ui/room-audio.mjs.
+
+use crate::room_acoustics::{ear_positions, enumerate_image_sources, EnumerateOptions};
+use crate::room_data::{
+    absorption_at_frequency, compute_room_metrics, ear_resonance_curve, speed_of_sound, EarCurve,
+    RoomMetrics, RoomState, EAR_HEIGHT_M,
+};
+use std::collections::HashMap;
+use std::f64::consts::PI;
+
+const MIN_DURATION_SEC: f64 = 0.02;
+const MAX_DURATION_SEC: f64 = 3.0;
+const MIN_SAMPLE_RATE: u32 = 1000;
+const MAX_SAMPLE_RATE: u32 = 192000;
+const MAX_ORDER: i32 = 6;
+const MAX_TIME_SEC: f64 = 3.0;
+const PEAK_NORMALIZATION: f64 = 0.97;
+const SINC_HALF: i32 = 5;
+const ABSORPTION_HALF: i32 = 12;
+const HEAD_HALF: i32 = 4;
+const HEAD_LEVELS: i32 = 16;
+const EAR_HALF: i32 = 32;
+const EAR_BASE_MIX: f64 = 0.4;
+const PINNA_HALF: i32 = 16;
+const PINNA_LEVELS: i32 = 8;
+const PINNA_CUE_FRONT_HZ: f64 = 4800.0;
+const PINNA_CUE_REAR_HZ: f64 = 9500.0;
+const SPEAKER_REFLECTION_DIRECTIVITY: f64 = 0.5;
+const TAIL_ENERGY_RATIO: f64 = 0.25;
+const TAIL_SEED_LEFT: u32 = 0x1a2b3c4d;
+const TAIL_SEED_RIGHT: u32 = 0x5e6f7a8b;
+const NOISE_SEED: u32 = 0x6c8e9cf5;
+
+fn clamp(value: f64, min: f64, max: f64) -> f64 {
+    if !value.is_finite() { min } else { value.min(max).max(min) }
+}
+
+fn finite_or(value: f64, fallback: f64) -> f64 {
+    if value.is_finite() { value } else { fallback }
+}
+
+fn clamp_int(value: f64, min: i32, max: i32, fallback: i32) -> i32 {
+    if !value.is_finite() {
+        fallback
+    } else {
+        clamp(value.round(), min as f64, max as f64) as i32
+    }
+}
+
+fn to_mono(value: f64) -> f32 {
+    if value.is_finite() {
+        let clean = if value == 0.0 { 0.0 } else { value };
+        clean as f32
+    } else {
+        0.0
+    }
+}
+
+struct Mulberry32 {
+    state: u32,
+}
+
+impl Mulberry32 {
+    fn new(seed: u32) -> Self {
+        Mulberry32 { state: seed }
+    }
+
+    fn next_f64(&mut self) -> f64 {
+        self.state = self.state.wrapping_add(0x6d2b79f5);
+        let mut t = self.state;
+        t = (t ^ (t >> 15)).wrapping_mul(t | 1);
+        t ^= t.wrapping_add((t ^ (t >> 7)).wrapping_mul(61));
+        ((t ^ (t >> 14)) as f64) / 4294967296.0
+    }
+}
+
+fn sinc(x: f64) -> f64 {
+    if x.abs() < 1e-9 {
+        1.0
+    } else {
+        let px = PI * x;
+        px.sin() / px
+    }
+}
+
+fn fractional_sinc_kernel(frac: f64) -> Vec<f64> {
+    let size = (SINC_HALF * 2 + 1) as usize;
+    let mut kernel = vec![0.0; size];
+    let radius = (SINC_HALF + 1) as f64;
+    let mut sum = 0.0;
+    for index in 0..size {
+        let k = index as i32 - SINC_HALF;
+        let x = k as f64 - frac;
+        let window = if (x.abs() as f64) < radius {
+            0.5 * (1.0 + (PI * x / radius).cos())
+        } else {
+            0.0
+        };
+        let value = sinc(x) * window;
+        kernel[index] = value;
+        sum += value;
+    }
+    if sum.abs() > 1e-12 {
+        for value in &mut kernel {
+            *value /= sum;
+        }
+    }
+    kernel
+}
+
+#[derive(Clone, Debug)]
+struct Kernel {
+    half: usize,
+    data: Vec<f64>,
+}
+
+fn delta_kernel() -> Kernel {
+    Kernel { half: 0, data: vec![1.0] }
+}
+
+fn scale_kernel(kernel: &Kernel, scale: f64) -> Kernel {
+    if scale == 1.0 {
+        return kernel.clone();
+    }
+    Kernel { half: kernel.half, data: kernel.data.iter().map(|v| v * scale).collect() }
+}
+
+fn convolve_kernels(a: &Kernel, b: &Kernel) -> Kernel {
+    if a.half == 0 {
+        return scale_kernel(b, a.data[0]);
+    }
+    if b.half == 0 {
+        return scale_kernel(a, b.data[0]);
+    }
+    let half = a.half + b.half;
+    let mut data = vec![0.0; half * 2 + 1];
+    for (ia, av) in a.data.iter().enumerate() {
+        if *av == 0.0 {
+            continue;
+        }
+        for (ib, bv) in b.data.iter().enumerate() {
+            data[ia + ib] += av * bv;
+        }
+    }
+    Kernel { half, data }
+}
+
+fn design_symmetric_kernel<F: Fn(f64) -> f64>(
+    response_fn: F,
+    sample_rate: f64,
+    half: usize,
+    bins: usize,
+) -> Kernel {
+    let m = bins;
+    let half_bins = m / 2;
+    let mut magnitudes = vec![0.0; half_bins + 1];
+    for (bin, value) in magnitudes.iter_mut().enumerate() {
+        let frequency = (bin as f64 * sample_rate) / m as f64;
+        *value = finite_or(response_fn(frequency), 1.0);
+    }
+    let mut data = vec![0.0; half * 2 + 1];
+    let inv_m = 1.0 / m as f64;
+    for offset in 0..=half {
+        let mut acc = magnitudes[0];
+        for bin in 1..half_bins {
+            acc += 2.0 * magnitudes[bin] * (2.0 * PI * bin as f64 * offset as f64 / m as f64).cos();
+        }
+        acc += magnitudes[half_bins] * if offset % 2 == 0 { 1.0 } else { -1.0 };
+        let mut value = acc * inv_m;
+        if half > 0 {
+            value *= 0.5 * (1.0 + (PI * offset as f64 / half as f64).cos());
+        }
+        data[half + offset] = value;
+        if offset > 0 {
+            data[half - offset] = value;
+        }
+    }
+    let sum: f64 = data.iter().sum();
+    let target_dc = magnitudes[0];
+    if sum.abs() > 1e-12 && target_dc.abs() > 1e-12 {
+        let scale = target_dc / sum;
+        for value in &mut data {
+            *value *= scale;
+        }
+    }
+    Kernel { half, data }
+}
+
+fn interpolate_log(frequencies: &[f64], values: &[f64], frequency: f64) -> f64 {
+    if frequencies.is_empty() || values.is_empty() {
+        return 0.0;
+    }
+    let count = frequencies.len().min(values.len());
+    if count == 1 {
+        return finite_or(values[0], 0.0);
+    }
+    let f = finite_or(frequency, frequencies[0]).max(0.0);
+    if f <= frequencies[0] {
+        return finite_or(values[0], 0.0);
+    }
+    if f >= frequencies[count - 1] {
+        return finite_or(values[count - 1], 0.0);
+    }
+    let mut lo = 0usize;
+    let mut hi = count - 1;
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2;
+        if frequencies[mid] <= f { lo = mid; } else { hi = mid; }
+    }
+    let f_lo = frequencies[lo];
+    let f_hi = frequencies[hi];
+    let span = (f_hi / f_lo).ln();
+    let t = if span.abs() > 1e-12 { clamp((f / f_lo).ln() / span, 0.0, 1.0) } else { 0.0 };
+    let v_lo = finite_or(values[lo], 0.0);
+    let v_hi = finite_or(values[hi], 0.0);
+    v_lo + (v_hi - v_lo) * t
+}
+
+fn scaled_half(base_half: i32, sample_rate: f64) -> usize {
+    ((base_half as f64 * sample_rate) / 48000.0).round().max(base_half as f64) as usize
+}
+
+fn design_ear_kernel(curve: &EarCurve, sample_rate: f64) -> Kernel {
+    let frequencies = &curve.frequencies;
+    let gains = &curve.gain_db;
+    let response_fn = |frequency: f64| {
+        let gain_db = interpolate_log(frequencies, gains, frequency) * EAR_BASE_MIX;
+        10.0f64.powf(clamp(gain_db, -60.0, 40.0) / 20.0)
+    };
+    design_symmetric_kernel(response_fn, sample_rate, scaled_half(EAR_HALF, sample_rate), 512)
+}
+
+fn design_pinna_kernel(level: i32, sample_rate: f64, cache: &mut HashMap<i32, Kernel>) -> Kernel {
+    let key = clamp(level as f64, -PINNA_LEVELS as f64, PINNA_LEVELS as f64) as i32;
+    if key == 0 {
+        return delta_kernel();
+    }
+    if let Some(cached) = cache.get(&key) {
+        return cached.clone();
+    }
+    let frontness = key as f64 / PINNA_LEVELS as f64;
+    let response_fn = |frequency: f64| {
+        let f = frequency.max(1.0);
+        let front_cue = (-0.5 * ((f / PINNA_CUE_FRONT_HZ).ln() / 0.28).powi(2)).exp() * 2.2;
+        let pinna_cue = (-0.5 * ((f / PINNA_CUE_REAR_HZ).ln() / 0.24).powi(2)).exp() * 1.8;
+        let directional_db = frontness * (front_cue + pinna_cue);
+        10.0f64.powf(clamp(directional_db, -6.0, 6.0) / 20.0)
+    };
+    let kernel = design_symmetric_kernel(response_fn, sample_rate, scaled_half(PINNA_HALF, sample_rate), 256);
+    cache.insert(key, kernel.clone());
+    kernel
+}
+
+fn design_absorption_kernel(
+    room: &RoomState,
+    wall_bounces: i32,
+    floor_bounces: i32,
+    ceiling_bounces: i32,
+    sample_rate: f64,
+    cache: &mut HashMap<String, Kernel>,
+) -> Kernel {
+    let key = format!("{}|{}|{}", wall_bounces, floor_bounces, ceiling_bounces);
+    if let Some(cached) = cache.get(&key) {
+        return cached.clone();
+    }
+    if wall_bounces + floor_bounces + ceiling_bounces == 0 {
+        let kernel = delta_kernel();
+        cache.insert(key, kernel.clone());
+        return kernel;
+    }
+    let response_fn = |frequency: f64| {
+        let f = frequency.max(1.0);
+        let wall_r = (clamp(1.0 - absorption_at_frequency(&room.wall_material, f), 0.0001, 1.0)).sqrt();
+        let floor_r = (clamp(1.0 - absorption_at_frequency(&room.floor_material, f), 0.0001, 1.0)).sqrt();
+        let ceiling_r = (clamp(1.0 - absorption_at_frequency(&room.ceiling_material, f), 0.0001, 1.0)).sqrt();
+        wall_r.powi(wall_bounces) * floor_r.powi(floor_bounces) * ceiling_r.powi(ceiling_bounces)
+    };
+    let kernel = design_symmetric_kernel(response_fn, sample_rate, scaled_half(ABSORPTION_HALF, sample_rate), 128);
+    cache.insert(key, kernel.clone());
+    kernel
+}
+
+fn design_head_kernel(level: i32, sample_rate: f64, cache: &mut HashMap<i32, Kernel>) -> Kernel {
+    let key = clamp_int(level as f64, 0, HEAD_LEVELS, 0);
+    if key == 0 {
+        return delta_kernel();
+    }
+    if let Some(cached) = cache.get(&key) {
+        return cached.clone();
+    }
+    let strength = key as f64 / HEAD_LEVELS as f64;
+    let response_fn = |frequency: f64| {
+        let f = frequency.max(0.0);
+        let hf = (f * f) / (f * f + 2500.0 * 2500.0);
+        let attenuation_db = strength * (2.0 + 14.0 * hf);
+        10.0f64.powf(-attenuation_db / 20.0)
+    };
+    let kernel = design_symmetric_kernel(response_fn, sample_rate, scaled_half(HEAD_HALF, sample_rate), 64);
+    cache.insert(key, kernel.clone());
+    kernel
+}
+
+fn add_path_to_channel(
+    target: &mut [f64],
+    length_samples: usize,
+    n0: usize,
+    base_gain: f64,
+    kernel: &Kernel,
+    sinc_kernel: &[f64],
+) {
+    let kh = kernel.half as isize;
+    let k_data = &kernel.data;
+    let k_len = k_data.len() as isize;
+    for ki in -SINC_HALF..=SINC_HALF {
+        let sv = sinc_kernel[(ki + SINC_HALF) as usize];
+        if sv == 0.0 {
+            continue;
+        }
+        let weighted = base_gain * sv;
+        let base = n0 as isize + ki as isize - kh;
+        let mut j_start = 0isize;
+        let mut j_end = k_len;
+        if base < 0 {
+            j_start = -base;
+        }
+        if base + j_end > length_samples as isize {
+            j_end = length_samples as isize - base;
+        }
+        for j in j_start..j_end {
+            let index = base + j;
+            if index >= 0 && (index as usize) < target.len() {
+                target[index as usize] += weighted * k_data[j as usize];
+            }
+        }
+    }
+}
+
+struct TailState {
+    b0: f64,
+    b2: f64,
+    a1: f64,
+    a2: f64,
+    x1: f64,
+    x2: f64,
+    y1: f64,
+    y2: f64,
+    env: f64,
+    decay: f64,
+    weight: f64,
+}
+
+fn make_tail_ear(tail_len: usize, sample_rate: f64, metrics: &RoomMetrics, seed: u32) -> Vec<f64> {
+    let mut out = vec![0.0; tail_len];
+    if tail_len == 0 || metrics.bands.is_empty() {
+        return out;
+    }
+    let mut max_rt = 1e-9f64;
+    for band in &metrics.bands {
+        max_rt = max_rt.max(clamp(finite_or(band.rt60_sabine, 0.1), 0.02, 30.0));
+    }
+    let mut states: Vec<TailState> = Vec::with_capacity(metrics.bands.len());
+    for band in &metrics.bands {
+        let freq = clamp(band.frequency_hz, 20.0, sample_rate * 0.45);
+        let w0 = (2.0 * PI * freq) / sample_rate;
+        let q = 1.4;
+        let alpha = w0.sin() / (2.0 * q);
+        let a0 = 1.0 + alpha;
+        let rt = clamp(finite_or(band.rt60_sabine, 0.1), 0.02, 30.0);
+        let reflection = clamp(finite_or(band.reflection_coefficient, 0.5), 0.05, 1.0);
+        let weight = reflection * (rt / max_rt).sqrt() / (freq.max(100.0) / 1000.0).sqrt();
+        states.push(TailState {
+            b0: alpha / a0,
+            b2: -alpha / a0,
+            a1: (-2.0 * w0.cos()) / a0,
+            a2: (1.0 - alpha) / a0,
+            x1: 0.0,
+            x2: 0.0,
+            y1: 0.0,
+            y2: 0.0,
+            env: 1.0,
+            decay: (-6.9078 / (rt * sample_rate)).exp(),
+            weight,
+        });
+    }
+    let mut rng = Mulberry32::new(seed);
+    let fade_samples = ((sample_rate * 0.01).round() as usize).min((tail_len / 4).max(1)).max(1);
+    for n in 0..tail_len {
+        let white = rng.next_f64() * 2.0 - 1.0;
+        let mut sum = 0.0;
+        for state in &mut states {
+            let y = state.b0 * white + state.b2 * state.x2 - state.a1 * state.y1 - state.a2 * state.y2;
+            sum += y * state.env * state.weight;
+            state.env *= state.decay;
+            state.x2 = state.x1;
+            state.x1 = white;
+            state.y2 = state.y1;
+            state.y1 = y;
+        }
+        out[n] = sum;
+    }
+    if fade_samples > 0 {
+        let fade = fade_samples.min(tail_len);
+        for n in 0..fade {
+            out[n] *= n as f64 / fade as f64;
+        }
+        for n in 0..fade {
+            out[tail_len - 1 - n] *= n as f64 / fade as f64;
+        }
+    }
+    out
+}
+
+fn apply_zero_phase_kernel(input: &[f64], kernel: &Kernel) -> Vec<f64> {
+    let length = input.len();
+    let mut output = vec![0.0; length];
+    if kernel.half == 0 {
+        let scalar = kernel.data[0];
+        for n in 0..length {
+            output[n] = input[n] * scalar;
+        }
+        return output;
+    }
+    let half = kernel.half as isize;
+    let data = &kernel.data;
+    for n in 0..length {
+        let n_i = n as isize;
+        let o_lo = (-half).max(n_i - (length as isize - 1));
+        let o_hi = half.min(n_i);
+        let mut acc = 0.0;
+        for o in o_lo..=o_hi {
+            acc += data[(kernel.half as isize + o) as usize] * input[(n_i - o) as usize];
+        }
+        output[n] = acc;
+    }
+    output
+}
+
+fn pick_default_duration(max_time_sec: f64, metrics: &RoomMetrics, include_late_tail: bool) -> f64 {
+    let mut max_rt60 = 0.3f64;
+    for band in &metrics.bands {
+        max_rt60 = max_rt60.max(clamp(finite_or(band.rt60_sabine, 0.3), 0.05, 20.0));
+    }
+    if include_late_tail {
+        clamp((max_time_sec + 0.1).max(max_rt60 * 1.05), 0.25, MAX_DURATION_SEC)
+    } else {
+        clamp(max_time_sec + 0.05, 0.1, MAX_DURATION_SEC)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct SynthOptions {
+    pub sample_rate: u32,
+    pub max_order: Option<i32>,
+    pub max_time_sec: Option<f64>,
+    pub include_late_tail: bool,
+    pub only_speaker: Option<usize>,
+    pub tail_seed_salt: u32,
+    pub normalize: bool,
+    pub duration_sec: Option<f64>,
+}
+
+impl Default for SynthOptions {
+    fn default() -> Self {
+        SynthOptions {
+            sample_rate: 48000,
+            max_order: None,
+            max_time_sec: None,
+            include_late_tail: true,
+            only_speaker: None,
+            tail_seed_salt: 0,
+            normalize: true,
+            duration_sec: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct RoomResponse {
+    pub sample_rate: u32,
+    pub length_samples: usize,
+    pub duration_sec: f64,
+    pub left: Vec<f32>,
+    pub right: Vec<f32>,
+    pub peak_abs: f64,
+    pub peak_time_ms_left: f64,
+    pub peak_time_ms_right: f64,
+    pub virtual_channels: usize,
+    pub early_path_count: usize,
+    pub reflection_order: i32,
+    pub max_time_sec: f64,
+    pub metrics: RoomMetrics,
+    pub ear_curve: EarCurve,
+}
+
+pub fn synthesize_room_response(room_input: &RoomState, options: &SynthOptions) -> RoomResponse {
+    let room = room_input.normalized();
+    let metrics = compute_room_metrics(&room);
+    let sound_speed = speed_of_sound(room.temperature_c);
+    let sample_rate = options.sample_rate.clamp(MIN_SAMPLE_RATE, MAX_SAMPLE_RATE);
+    let sr = sample_rate as f64;
+    let reflection_order = match options.max_order {
+        Some(order) => order.clamp(0, MAX_ORDER),
+        None => room.reflection_order.clamp(0, MAX_ORDER),
+    };
+    let max_time_sec = clamp(
+        match options.max_time_sec {
+            Some(time) if time.is_finite() && time > 0.0 => time,
+            _ => room.max_reflection_time_ms / 1000.0,
+        },
+        0.001,
+        MAX_TIME_SEC,
+    );
+    let include_late_tail = options.include_late_tail;
+    let only_speaker = options.only_speaker.map(|index| index.min(room.speakers.len().saturating_sub(1)));
+    let tail_seed_salt = options.tail_seed_salt & 0x7fff_ffff;
+
+    let default_duration = pick_default_duration(max_time_sec, &metrics, include_late_tail);
+    let duration_sec = clamp(
+        match options.duration_sec {
+            Some(duration) if duration.is_finite() && duration > 0.0 => duration,
+            _ => default_duration,
+        },
+        MIN_DURATION_SEC,
+        MAX_DURATION_SEC,
+    );
+    let length_samples = ((duration_sec * sr).round() as usize).max(1);
+    let effective_duration_sec = length_samples as f64 / sr;
+
+    let mut early_left = vec![0.0; length_samples];
+    let mut early_right = vec![0.0; length_samples];
+    let curve = ear_resonance_curve(96, room.temperature_c);
+    let ears = ear_positions(&room);
+    let listener_center = [room.listener.x, room.listener.y, EAR_HEIGHT_M];
+    let facing_rad = ears.facing_rad;
+    let right_vec = ears.right_vec;
+    let front_vec = [facing_rad.sin(), -facing_rad.cos()];
+    let ear_positions_list = [ears.left, ears.right];
+
+    let mut absorption_cache: HashMap<String, Kernel> = HashMap::new();
+    let mut head_cache: HashMap<i32, Kernel> = HashMap::new();
+    let mut pinna_cache: HashMap<i32, Kernel> = HashMap::new();
+    let mut combined_cache: HashMap<String, Kernel> = HashMap::new();
+    let mut count_by_ear = [0usize; 2];
+    let enumerate_options = EnumerateOptions {
+        max_order: Some(reflection_order),
+        max_time_sec: Some(max_time_sec),
+        sound_speed: Some(sound_speed),
+    };
+    let speaker_gains: Vec<f64> = room
+        .speakers
+        .iter()
+        .map(|speaker| {
+            let gain_db = clamp(finite_or(speaker.gain_db, 0.0), -24.0, 24.0);
+            let polarity = if speaker.polarity == -1 { -1.0 } else { 1.0 };
+            10.0f64.powf(gain_db / 20.0) * polarity
+        })
+        .collect();
+
+    for (speaker_index, speaker) in room.speakers.iter().enumerate() {
+        if let Some(only) = only_speaker {
+            if speaker_index != only {
+                continue;
+            }
+        }
+        let speaker_gain = speaker_gains[speaker_index];
+        if !speaker_gain.is_finite() || speaker_gain == 0.0 {
+            continue;
+        }
+        let source = [speaker.x, speaker.y, speaker.z];
+        for (ear_index, ear_position) in ear_positions_list.iter().enumerate() {
+            let paths = enumerate_image_sources(&room, source, *ear_position, &enumerate_options);
+            for path in paths {
+                let image_x = finite_or(path.x, source[0]);
+                let image_y = finite_or(path.y, source[1]);
+                let mut distance_m = if path.distance_m.is_finite() && path.distance_m > 0.0 {
+                    path.distance_m
+                } else {
+                    ((ear_position[0] - image_x).powi(2)
+                        + (ear_position[1] - image_y).powi(2)
+                        + (ear_position[2] - finite_or(path.z, source[2])).powi(2))
+                    .sqrt()
+                };
+                if !distance_m.is_finite() || distance_m <= 0.0 {
+                    distance_m = 0.05;
+                }
+                let delay_ms = if path.delay_ms.is_finite() {
+                    path.delay_ms
+                } else {
+                    (distance_m / sound_speed) * 1000.0
+                };
+                if !delay_ms.is_finite() || delay_ms < 0.0 {
+                    continue;
+                }
+                if path.order > 0 && delay_ms / 1000.0 > max_time_sec + 1e-9 {
+                    continue;
+                }
+                let delay_samples = (delay_ms / 1000.0) * sr;
+                if !delay_samples.is_finite() || delay_samples >= length_samples as f64 {
+                    continue;
+                }
+                count_by_ear[ear_index] += 1;
+
+                let dx = image_x - listener_center[0];
+                let dy = image_y - listener_center[1];
+                let horizontal = (dx * dx + dy * dy).sqrt();
+                let lateral = if horizontal > 1e-9 {
+                    (dx * right_vec[0] + dy * right_vec[1]) / horizontal
+                } else {
+                    0.0
+                };
+                let same_side = if ear_index == 0 { -1.0 } else { 1.0 } * lateral;
+                let shadow_strength = clamp(-same_side, 0.0, 1.0);
+                let shadow_level = (shadow_strength * HEAD_LEVELS as f64).round() as i32;
+                let frontness = if horizontal > 1e-9 {
+                    clamp((dx * front_vec[0] + dy * front_vec[1]) / horizontal, -1.0, 1.0)
+                } else {
+                    0.0
+                };
+                let pinna_level = (frontness * PINNA_LEVELS as f64).round() as i32;
+                let bounces_wall = path.hits_wall.max(0);
+                let bounces_floor = path.hits_floor.max(0);
+                let bounces_ceiling = path.hits_ceiling.max(0);
+                let combined_key = format!(
+                    "{}|{}|{}|{}|{}",
+                    bounces_wall, bounces_floor, bounces_ceiling, shadow_level, pinna_level
+                );
+                let kernel = if let Some(cached) = combined_cache.get(&combined_key) {
+                    cached.clone()
+                } else {
+                    let absorption_kernel = design_absorption_kernel(
+                        &room,
+                        bounces_wall,
+                        bounces_floor,
+                        bounces_ceiling,
+                        sr,
+                        &mut absorption_cache,
+                    );
+                    let head_kernel = design_head_kernel(shadow_level, sr, &mut head_cache);
+                    let pinna_kernel = design_pinna_kernel(pinna_level, sr, &mut pinna_cache);
+                    let combined = convolve_kernels(&convolve_kernels(&absorption_kernel, &head_kernel), &pinna_kernel);
+                    combined_cache.insert(combined_key, combined.clone());
+                    combined
+                };
+                let order = path.order.max(0);
+                let directivity = SPEAKER_REFLECTION_DIRECTIVITY.powi(order);
+                let base_gain = (speaker_gain * directivity) / distance_m.max(0.05);
+                let n0 = delay_samples.floor() as usize;
+                let frac = delay_samples - n0 as f64;
+                let sinc_kernel = fractional_sinc_kernel(frac);
+                let target = if ear_index == 0 { &mut early_left } else { &mut early_right };
+                add_path_to_channel(target, length_samples, n0, base_gain, &kernel, &sinc_kernel);
+            }
+        }
+    }
+
+    let virtual_channels = count_by_ear[0] + count_by_ear[1];
+    let early_path_count = ((count_by_ear[0] + count_by_ear[1]) as f64 / 2.0).round() as usize;
+
+    if include_late_tail {
+        let max_tail_start_sec = (max_time_sec * 0.1).min(0.01);
+        let tail_start_sample = ((max_tail_start_sec * sr).floor() as usize).min(length_samples);
+        let tail_len = length_samples.saturating_sub(tail_start_sample);
+        if tail_len > 0 {
+            let mut early_energy = 0.0;
+            for n in 0..length_samples {
+                if early_left[n].is_finite() { early_energy += early_left[n] * early_left[n]; }
+                if early_right[n].is_finite() { early_energy += early_right[n] * early_right[n]; }
+            }
+            let tail_left = make_tail_ear(tail_len, sr, &metrics, TAIL_SEED_LEFT.wrapping_add(tail_seed_salt));
+            let tail_right = make_tail_ear(tail_len, sr, &metrics, TAIL_SEED_RIGHT.wrapping_add(tail_seed_salt));
+            let mut tail_energy = 0.0;
+            let mut tail_peak = 0.0f64;
+            for n in 0..tail_len {
+                let lv = tail_left[n];
+                let rv = tail_right[n];
+                if lv.is_finite() {
+                    tail_energy += lv * lv;
+                    if lv.abs() > tail_peak { tail_peak = lv.abs(); }
+                }
+                if rv.is_finite() {
+                    tail_energy += rv * rv;
+                    if rv.abs() > tail_peak { tail_peak = rv.abs(); }
+                }
+            }
+            let mut scale = 0.0;
+            if tail_energy > 0.0 && tail_energy.is_finite() {
+                scale = if early_energy > 0.0 && early_energy.is_finite() {
+                    ((TAIL_ENERGY_RATIO * early_energy) / tail_energy).sqrt()
+                } else if tail_peak > 0.0 {
+                    0.05 / tail_peak
+                } else {
+                    0.0
+                };
+            }
+            if scale > 0.0 {
+                for n in 0..tail_len {
+                    early_left[tail_start_sample + n] += tail_left[n] * scale;
+                    early_right[tail_start_sample + n] += tail_right[n] * scale;
+                }
+            }
+        }
+    }
+
+    let ear_kernel = design_ear_kernel(&curve, sr);
+    let shaped_left = apply_zero_phase_kernel(&early_left, &ear_kernel);
+    let shaped_right = apply_zero_phase_kernel(&early_right, &ear_kernel);
+    let mut max_abs = 0.0f64;
+    for n in 0..length_samples {
+        let al = shaped_left[n].abs();
+        let ar = shaped_right[n].abs();
+        if al.is_finite() && al > max_abs { max_abs = al; }
+        if ar.is_finite() && ar > max_abs { max_abs = ar; }
+    }
+    let normalize_gain = if max_abs > 0.0 && max_abs.is_finite() {
+        if options.normalize { PEAK_NORMALIZATION / max_abs } else { 1.0 }
+    } else {
+        0.0
+    };
+    let mut left = vec![0.0f32; length_samples];
+    let mut right = vec![0.0f32; length_samples];
+    let mut peak_left = 0.0f64;
+    let mut peak_right = 0.0f64;
+    let mut peak_time_ms_left = 0.0;
+    let mut peak_time_ms_right = 0.0;
+    for n in 0..length_samples {
+        let lv = to_mono(shaped_left[n] * normalize_gain);
+        let rv = to_mono(shaped_right[n] * normalize_gain);
+        left[n] = lv;
+        right[n] = rv;
+        let al = (lv as f64).abs();
+        let ar = (rv as f64).abs();
+        if al > peak_left {
+            peak_left = al;
+            peak_time_ms_left = (n as f64 / sr) * 1000.0;
+        }
+        if ar > peak_right {
+            peak_right = ar;
+            peak_time_ms_right = (n as f64 / sr) * 1000.0;
+        }
+    }
+
+    RoomResponse {
+        sample_rate,
+        length_samples,
+        duration_sec: effective_duration_sec,
+        left,
+        right,
+        peak_abs: peak_left.max(peak_right),
+        peak_time_ms_left: if peak_left > 0.0 { peak_time_ms_left } else { 0.0 },
+        peak_time_ms_right: if peak_right > 0.0 { peak_time_ms_right } else { 0.0 },
+        virtual_channels,
+        early_path_count,
+        reflection_order,
+        max_time_sec,
+        metrics,
+        ear_curve: curve,
+    }
+}
+
+fn next_power_of_two(mut value: usize) -> usize {
+    let mut result = 1usize;
+    while result < value {
+        result <<= 1;
+    }
+    result = result.max(1);
+    let _ = &mut value;
+    result
+}
+
+fn frequency_magnitude_spectrum(samples: &[f32]) -> (Vec<f64>, usize) {
+    let size = next_power_of_two(samples.len().max(1));
+    let mut real = vec![0.0f64; size];
+    let mut imag = vec![0.0f64; size];
+    for (n, value) in samples.iter().enumerate() {
+        let v = *value as f64;
+        real[n] = if v.is_finite() { v } else { 0.0 };
+    }
+    let mut j = 0usize;
+    for i in 1..size {
+        let mut bit = size >> 1;
+        while j & bit != 0 {
+            j ^= bit;
+            bit >>= 1;
+        }
+        j ^= bit;
+        if i < j {
+            real.swap(i, j);
+        }
+    }
+    let mut length = 2usize;
+    while length <= size {
+        let half = length >> 1;
+        let angle = (-2.0 * PI) / length as f64;
+        let step_real = angle.cos();
+        let step_imag = angle.sin();
+        let mut start = 0usize;
+        while start < size {
+            let mut cur_real = 1.0;
+            let mut cur_imag = 0.0;
+            for offset in 0..half {
+                let u_real = real[start + offset];
+                let u_imag = imag[start + offset];
+                let v_real = real[start + offset + half] * cur_real - imag[start + offset + half] * cur_imag;
+                let v_imag = real[start + offset + half] * cur_imag + imag[start + offset + half] * cur_real;
+                real[start + offset] = u_real + v_real;
+                imag[start + offset] = u_imag + v_imag;
+                real[start + offset + half] = u_real - v_real;
+                imag[start + offset + half] = u_imag - v_imag;
+                let next_real = cur_real * step_real - cur_imag * step_imag;
+                cur_imag = cur_real * step_imag + cur_imag * step_real;
+                cur_real = next_real;
+            }
+            start += length;
+        }
+        length <<= 1;
+    }
+    let half = (size >> 1) + 1;
+    let mut magnitudes = vec![0.0; half];
+    for bin in 0..half {
+        magnitudes[bin] = real[bin].hypot(imag[bin]);
+    }
+    (magnitudes, size)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Normalization {
+    Peak,
+    Energy,
+    Response,
+    None,
+}
+
+impl Normalization {
+    pub fn from_name(name: &str) -> Normalization {
+        match name {
+            "energy" => Normalization::Energy,
+            "response" => Normalization::Response,
+            "none" => Normalization::None,
+            _ => Normalization::Peak,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct SpeakerResponse {
+    pub left: Vec<f32>,
+    pub right: Vec<f32>,
+    pub peak_abs: f64,
+    pub energy: f64,
+}
+
+#[derive(Clone, Debug)]
+pub struct RoomSpeakerResponses {
+    pub sample_rate: u32,
+    pub length_samples: usize,
+    pub duration_sec: f64,
+    pub speakers: Vec<SpeakerResponse>,
+    pub peak_abs: f64,
+    pub normalization: Normalization,
+    pub virtual_channels: usize,
+    pub early_path_count: usize,
+    pub reflection_order: i32,
+    pub max_time_sec: f64,
+    pub metrics: RoomMetrics,
+    pub ear_curve: EarCurve,
+}
+
+pub fn synthesize_room_speaker_responses(
+    room_input: &RoomState,
+    options: &SynthOptions,
+    normalization: Normalization,
+) -> RoomSpeakerResponses {
+    let room = room_input.normalized();
+    let mut raw_speakers: Vec<RoomResponse> = Vec::new();
+    for index in 0..room.speakers.len() {
+        let mut opts = options.clone();
+        opts.only_speaker = Some(index);
+        opts.normalize = false;
+        opts.tail_seed_salt = (((index as u32 + 1).wrapping_mul(0x13579bdf)) & 0x7fff_ffff) as u32;
+        raw_speakers.push(synthesize_room_response(&room, &opts));
+    }
+    let mut max_peak = 0.0f64;
+    let mut max_energy = 0.0f64;
+    let mut max_response = 0.0f64;
+    for response in &raw_speakers {
+        for channel in [&response.left, &response.right] {
+            let mut energy = 0.0;
+            for value in channel {
+                let magnitude = (*value as f64).abs();
+                if !magnitude.is_finite() {
+                    continue;
+                }
+                if magnitude > max_peak {
+                    max_peak = magnitude;
+                }
+                energy += magnitude * magnitude;
+            }
+            if energy > max_energy {
+                max_energy = energy;
+            }
+        }
+    }
+    if normalization == Normalization::Response && !raw_speakers.is_empty() {
+        let sample_rate = raw_speakers[0].sample_rate as f64;
+        let spectra: Vec<(Vec<f64>, Vec<f64>, usize)> = raw_speakers
+            .iter()
+            .map(|response| {
+                let (left_mag, size) = frequency_magnitude_spectrum(&response.left);
+                let (right_mag, _) = frequency_magnitude_spectrum(&response.right);
+                (left_mag, right_mag, size)
+            })
+            .collect();
+        let size = spectra[0].2;
+        let min_bin = ((20.0 * size as f64) / sample_rate).ceil().max(1.0) as usize;
+        let max_bin = (((20000.0f64.min(sample_rate * 0.45) * size as f64) / sample_rate).floor() as usize)
+            .min(size >> 1);
+        for ear_index in 0..2 {
+            for bin in min_bin..=max_bin {
+                let mut combined = 0.0;
+                let mut valid = true;
+                for spectrum in &spectra {
+                    let mags = if ear_index == 0 { &spectrum.0 } else { &spectrum.1 };
+                    if bin >= mags.len() {
+                        valid = false;
+                        break;
+                    }
+                    combined += mags[bin];
+                }
+                if valid && combined > max_response {
+                    max_response = combined;
+                }
+            }
+        }
+    }
+    let mut scale = 0.0;
+    if max_peak > 0.0 && max_peak.is_finite() {
+        scale = match normalization {
+            Normalization::Energy => if max_energy > 0.0 && max_energy.is_finite() { 1.0 / max_energy.sqrt() } else { 0.0 },
+            Normalization::Response => if max_response > 0.0 && max_response.is_finite() { 0.95 / max_response } else { 0.0 },
+            Normalization::Peak => PEAK_NORMALIZATION / max_peak,
+            Normalization::None => 1.0,
+        };
+    }
+    let speakers: Vec<SpeakerResponse> = raw_speakers
+        .iter()
+        .map(|response| {
+            let mut left = vec![0.0f32; response.length_samples];
+            let mut right = vec![0.0f32; response.length_samples];
+            let mut peak_abs = 0.0f64;
+            let mut energy = 0.0f64;
+            for n in 0..response.length_samples {
+                let lv = to_mono(response.left[n] as f64 * scale);
+                let rv = to_mono(response.right[n] as f64 * scale);
+                left[n] = lv;
+                right[n] = rv;
+                let al = (lv as f64).abs();
+                let ar = (rv as f64).abs();
+                if al > peak_abs { peak_abs = al; }
+                if ar > peak_abs { peak_abs = ar; }
+                energy += (lv as f64) * (lv as f64) + (rv as f64) * (rv as f64);
+            }
+            SpeakerResponse { left, right, peak_abs, energy }
+        })
+        .collect();
+    let first = &raw_speakers[0];
+    let peak_abs = speakers.iter().map(|speaker| speaker.peak_abs).fold(0.0, f64::max);
+    RoomSpeakerResponses {
+        sample_rate: first.sample_rate,
+        length_samples: first.length_samples,
+        duration_sec: first.duration_sec,
+        speakers,
+        peak_abs,
+        normalization,
+        virtual_channels: raw_speakers.iter().map(|r| r.virtual_channels).sum(),
+        early_path_count: raw_speakers.iter().map(|r| r.early_path_count).sum(),
+        reflection_order: first.reflection_order,
+        max_time_sec: first.max_time_sec,
+        metrics: first.metrics.clone(),
+        ear_curve: first.ear_curve.clone(),
+    }
+}
+
+fn write_u16_le(bytes: &mut [u8], offset: usize, value: u16) {
+    bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+}
+
+fn write_u32_le(bytes: &mut [u8], offset: usize, value: u32) {
+    bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+fn write_f32_le(bytes: &mut [u8], offset: usize, value: f32) {
+    bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+/// 32-bit IEEE float WAV (format tag 3), channels interleaved.
+pub fn encode_float32_wav(channels: &[&[f32]], sample_rate: u32) -> Vec<u8> {
+    let channel_count = channels.len().max(1);
+    let mut frames = channels.first().map(|channel| channel.len()).unwrap_or(0);
+    for channel in channels.iter().skip(1) {
+        frames = frames.min(channel.len());
+    }
+    let rate = if sample_rate < 1 { 48000 } else { sample_rate };
+    let block_align = (channel_count * 4) as u16;
+    let data_bytes = (frames * channel_count * 4) as u32;
+    let mut bytes = vec![0u8; 44 + data_bytes as usize];
+    bytes[0..4].copy_from_slice(b"RIFF");
+    write_u32_le(&mut bytes, 4, 36 + data_bytes);
+    bytes[8..12].copy_from_slice(b"WAVE");
+    bytes[12..16].copy_from_slice(b"fmt ");
+    write_u32_le(&mut bytes, 16, 16);
+    write_u16_le(&mut bytes, 20, 3);
+    write_u16_le(&mut bytes, 22, channel_count as u16);
+    write_u32_le(&mut bytes, 24, rate);
+    write_u32_le(&mut bytes, 28, rate.wrapping_mul(block_align as u32));
+    write_u16_le(&mut bytes, 32, block_align);
+    write_u16_le(&mut bytes, 34, 32);
+    bytes[36..40].copy_from_slice(b"data");
+    write_u32_le(&mut bytes, 40, data_bytes);
+    let mut offset = 44usize;
+    for frame in 0..frames {
+        for channel in channels.iter() {
+            let value = channel.get(frame).copied().unwrap_or(0.0);
+            write_f32_le(&mut bytes, offset, if value.is_finite() { value } else { 0.0 });
+            offset += 4;
+        }
+    }
+    bytes
+}
+
+pub fn encode_stereo_float32_wav(left: &[f32], right: &[f32], sample_rate: u32) -> Vec<u8> {
+    encode_float32_wav(&[left, right], sample_rate)
+}
+
+/// 16-bit PCM stereo WAV used for native preview playback.
+pub fn encode_pcm16_wav(left: &[f32], right: &[f32], sample_rate: u32) -> Vec<u8> {
+    let frames = left.len().min(right.len());
+    let rate = if sample_rate < 1 { 48000 } else { sample_rate };
+    let block_align = 4u16;
+    let data_bytes = (frames * 4) as u32;
+    let mut bytes = vec![0u8; 44 + data_bytes as usize];
+    bytes[0..4].copy_from_slice(b"RIFF");
+    write_u32_le(&mut bytes, 4, 36 + data_bytes);
+    bytes[8..12].copy_from_slice(b"WAVE");
+    bytes[12..16].copy_from_slice(b"fmt ");
+    write_u32_le(&mut bytes, 16, 16);
+    write_u16_le(&mut bytes, 20, 1);
+    write_u16_le(&mut bytes, 22, 2);
+    write_u32_le(&mut bytes, 24, rate);
+    write_u32_le(&mut bytes, 28, rate * block_align as u32);
+    write_u16_le(&mut bytes, 32, block_align);
+    write_u16_le(&mut bytes, 34, 16);
+    bytes[36..40].copy_from_slice(b"data");
+    write_u32_le(&mut bytes, 40, data_bytes);
+    let mut offset = 44usize;
+    for frame in 0..frames {
+        for sample in [left[frame], right[frame]] {
+            let value = if sample.is_finite() { sample } else { 0.0 };
+            let scaled = (value.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+            bytes[offset..offset + 2].copy_from_slice(&scaled.to_le_bytes());
+            offset += 2;
+        }
+    }
+    bytes
+}
+
+fn normalize_mono_peak(values: &[f64], target_peak: f64) -> Vec<f32> {
+    let mut out = vec![0.0f32; values.len()];
+    let mut peak = 0.0f64;
+    for value in values {
+        let abs = value.abs();
+        if abs.is_finite() && abs > peak {
+            peak = abs;
+        }
+    }
+    if peak <= 0.0 || !peak.is_finite() {
+        for (index, value) in values.iter().enumerate() {
+            out[index] = to_mono(*value);
+        }
+        return out;
+    }
+    let scale = target_peak / peak;
+    for (index, value) in values.iter().enumerate() {
+        out[index] = to_mono(value * scale);
+    }
+    out
+}
+
+fn render_click(sample_rate: f64) -> Vec<f32> {
+    let cutoff_hz = 8000.0f64.min(sample_rate * 0.4).max(1.0);
+    let normalized_cutoff = cutoff_hz / sample_rate;
+    let half = 8usize.max((3.0 * sample_rate / cutoff_hz).ceil() as usize);
+    let length = half * 2 + 1;
+    let mut values = vec![0.0; length];
+    for (n, value) in values.iter_mut().enumerate() {
+        let x = n as f64 - half as f64;
+        let window = 0.5 * (1.0 + (PI * x / half as f64).cos());
+        *value = 2.0 * normalized_cutoff * sinc(2.0 * normalized_cutoff * x) * window;
+    }
+    normalize_mono_peak(&values, 0.9)
+}
+
+fn render_noise(sample_rate: f64) -> Vec<f32> {
+    let length = ((sample_rate * 0.5).round() as usize).max(256);
+    let mut values = vec![0.0; length];
+    let mut rng = Mulberry32::new(NOISE_SEED);
+    let fade = ((sample_rate * 0.01).round() as usize).max(1).min(length / 2).max(1);
+    let (mut b0, mut b1, mut b2, mut b3, mut b4, mut b5, mut b6) = (0.0f64, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    for n in 0..length {
+        let white = rng.next_f64() * 2.0 - 1.0;
+        b0 = 0.99886 * b0 + white * 0.0555179;
+        b1 = 0.99332 * b1 + white * 0.0750759;
+        b2 = 0.969 * b2 + white * 0.153852;
+        b3 = 0.8665 * b3 + white * 0.3104856;
+        b4 = 0.55 * b4 + white * 0.5329522;
+        b5 = -0.7616 * b5 - white * 0.016898;
+        let pink = b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362;
+        b6 = white * 0.115926;
+        let envelope = if n < fade {
+            n as f64 / fade as f64
+        } else if n >= length - fade {
+            (length - 1 - n) as f64 / fade as f64
+        } else {
+            1.0
+        };
+        values[n] = pink * envelope;
+    }
+    normalize_mono_peak(&values, 0.9)
+}
+
+fn render_sweep(sample_rate: f64) -> Vec<f32> {
+    let length = ((sample_rate).round() as usize).max(64);
+    let mut values = vec![0.0; length];
+    let f0: f64 = 20.0;
+    let f1 = (f0 * 1.1).max(20000.0f64.min(sample_rate * 0.45));
+    let ratio = f1 / f0;
+    let duration = (length - 1) as f64 / sample_rate;
+    let phase_scale = (2.0 * PI * f0 * duration) / ratio.ln();
+    let step = ratio.powf(1.0 / (length as f64 - 1.0).max(1.0));
+    let fade = ((sample_rate * 0.005).round() as usize).max(1).min(length / 4).max(1);
+    let mut powered = 1.0f64;
+    for n in 0..length {
+        let envelope = if n < fade {
+            n as f64 / fade as f64
+        } else if n >= length - fade {
+            (length - 1 - n) as f64 / fade as f64
+        } else {
+            1.0
+        };
+        values[n] = 0.85 * envelope * (phase_scale * (powered - 1.0)).sin();
+        powered *= step;
+    }
+    normalize_mono_peak(&values, 0.9)
+}
+
+pub fn render_test_stimulus(kind: &str, sample_rate: u32) -> Vec<f32> {
+    let normalized = kind.trim().to_ascii_lowercase();
+    let rate = sample_rate.clamp(MIN_SAMPLE_RATE, MAX_SAMPLE_RATE) as f64;
+    match normalized.as_str() {
+        "noise" => render_noise(rate),
+        "sweep" => render_sweep(rate),
+        _ => render_click(rate),
+    }
+}
+
+fn fft_complex(real: &mut [f64], imag: &mut [f64], inverse: bool) {
+    let size = real.len();
+    let mut j = 0usize;
+    for i in 1..size {
+        let mut bit = size >> 1;
+        while j & bit != 0 {
+            j ^= bit;
+            bit >>= 1;
+        }
+        j ^= bit;
+        if i < j {
+            real.swap(i, j);
+            imag.swap(i, j);
+        }
+    }
+    let mut length = 2usize;
+    while length <= size {
+        let half = length >> 1;
+        let angle = (if inverse { 2.0 } else { -2.0 }) * PI / length as f64;
+        let step_real = angle.cos();
+        let step_imag = angle.sin();
+        let mut start = 0usize;
+        while start < size {
+            let mut cur_real = 1.0;
+            let mut cur_imag = 0.0;
+            for offset in 0..half {
+                let u_real = real[start + offset];
+                let u_imag = imag[start + offset];
+                let v_real = real[start + offset + half] * cur_real
+                    - imag[start + offset + half] * cur_imag;
+                let v_imag = real[start + offset + half] * cur_imag
+                    + imag[start + offset + half] * cur_real;
+                real[start + offset] = u_real + v_real;
+                imag[start + offset] = u_imag + v_imag;
+                real[start + offset + half] = u_real - v_real;
+                imag[start + offset + half] = u_imag - v_imag;
+                let next_real = cur_real * step_real - cur_imag * step_imag;
+                cur_imag = cur_real * step_imag + cur_imag * step_real;
+                cur_real = next_real;
+            }
+            start += length;
+        }
+        length <<= 1;
+    }
+    if inverse && size > 0 {
+        let scale = 1.0 / size as f64;
+        for index in 0..size {
+            real[index] *= scale;
+            imag[index] *= scale;
+        }
+    }
+}
+
+/// Mix the unedited mono stimulus into both stereo preview channels at the given linear gain.
+pub fn mix_dry_into_stereo(left: &mut [f32], right: &mut [f32], dry: &[f32], dry_gain: f32) {
+    if !dry_gain.is_finite() || dry_gain == 0.0 {
+        return;
+    }
+    for (index, sample) in dry.iter().enumerate() {
+        let value = if sample.is_finite() { *sample * dry_gain } else { 0.0 };
+        if index < left.len() {
+            left[index] += value;
+        }
+        if index < right.len() {
+            right[index] += value;
+        }
+    }
+}
+
+/// Fast convolution of a mono stimulus with a BRIR channel (native Play preview).
+pub fn convolve_fft(signal: &[f32], impulse: &[f32]) -> Vec<f32> {
+    if signal.is_empty() || impulse.is_empty() {
+        return Vec::new();
+    }
+    let out_len = signal.len() + impulse.len() - 1;
+    let size = next_power_of_two(out_len);
+    let mut sig_real = vec![0.0f64; size];
+    let mut sig_imag = vec![0.0f64; size];
+    let mut ir_real = vec![0.0f64; size];
+    let mut ir_imag = vec![0.0f64; size];
+    for (i, value) in signal.iter().enumerate() {
+        sig_real[i] = *value as f64;
+    }
+    for (i, value) in impulse.iter().enumerate() {
+        ir_real[i] = *value as f64;
+    }
+    fft_complex(&mut sig_real, &mut sig_imag, false);
+    fft_complex(&mut ir_real, &mut ir_imag, false);
+    for i in 0..size {
+        let re = sig_real[i] * ir_real[i] - sig_imag[i] * ir_imag[i];
+        let im = sig_real[i] * ir_imag[i] + sig_imag[i] * ir_real[i];
+        sig_real[i] = re;
+        sig_imag[i] = im;
+    }
+    fft_complex(&mut sig_real, &mut sig_imag, true);
+    sig_real[..out_len].iter().map(|v| if v.is_finite() { *v as f32 } else { 0.0 }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dry_mix_adds_unprocessed_signal_to_both_stereo_channels() {
+        let mut left = vec![0.1f32, 0.0, 0.0];
+        let mut right = vec![-0.1f32, 0.0, 0.0];
+        let dry = vec![0.5f32, -0.25];
+        mix_dry_into_stereo(&mut left, &mut right, &dry, 0.5);
+        assert!((left[0] - 0.35).abs() < 1e-6);
+        assert!((left[1] + 0.125).abs() < 1e-6);
+        assert_eq!(left[2], 0.0);
+        assert!((right[0] - 0.15).abs() < 1e-6);
+        assert!((right[1] + 0.125).abs() < 1e-6);
+        assert_eq!(right[2], 0.0);
+        let mut untouched = vec![0.2f32];
+        mix_dry_into_stereo(&mut untouched, &mut vec![0.2f32], &dry, 0.0);
+        assert_eq!(untouched[0], 0.2);
+    }
+
+    #[test]
+    fn wav_header_and_float_encoding_are_valid() {
+        let left = vec![0.25f32, -0.5];
+        let right = vec![0.5f32, -0.25];
+        let bytes = encode_stereo_float32_wav(&left, &right, 48000);
+        assert_eq!(&bytes[0..4], b"RIFF");
+        assert_eq!(&bytes[8..12], b"WAVE");
+        assert_eq!(u16::from_le_bytes([bytes[20], bytes[21]]), 3);
+        assert_eq!(u16::from_le_bytes([bytes[22], bytes[23]]), 2);
+        assert_eq!(bytes.len(), 44 + 2 * 2 * 4);
+        assert_eq!(f32::from_le_bytes([bytes[44], bytes[45], bytes[46], bytes[47]]), 0.25);
+        assert_eq!(f32::from_le_bytes([bytes[48], bytes[49], bytes[50], bytes[51]]), 0.5);
+    }
+
+    #[test]
+    fn synthesis_is_finite_and_normalized() {
+        let room = RoomState::default();
+        let options = SynthOptions { max_order: Some(1), duration_sec: Some(0.15), ..SynthOptions::default() };
+        let response = synthesize_room_response(&room, &options);
+        assert!(response.length_samples > 0);
+        assert!(response.peak_abs > 0.0 && response.peak_abs <= 0.971);
+        assert!(response.left.iter().all(|v| v.is_finite()));
+        assert!(response.right.iter().all(|v| v.is_finite()));
+        assert!(response.virtual_channels > 0);
+    }
+
+    #[test]
+    fn stimuli_are_deterministic_and_bounded() {
+        let click = render_test_stimulus("click", 48000);
+        let noise = render_test_stimulus("noise", 48000);
+        let sweep = render_test_stimulus("sweep", 48000);
+        assert!(!click.is_empty());
+        assert!(!noise.is_empty());
+        assert!(!sweep.is_empty());
+        assert!(click.iter().chain(noise.iter()).chain(sweep.iter()).all(|v| v.is_finite() && v.abs() <= 0.901));
+    }
+}

@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "width": 20.0,
+  "depth": 20.0,
+  "height": 6.0,
+  "temperatureC": 20.0,
+  "wallMaterial": "glass",
+  "floorMaterial": "glass",
+  "ceilingMaterial": "wood",
+  "reflectionOrder": 6,
+  "maxReflectionTimeMs": 250.0,
+  "listener": {
+    "x": 10.2,
+    "y": 10.5,
+    "facingDeg": 0.0
+  },
+  "speakers": [
+    {
+      "x": 2.43,
+      "y": 5.73,
+      "z": 3.0790462078268064,
+      "gainDb": 0.0,
+      "polarity": 1
+    },
+    {
+      "x": 16.18,
+      "y": 6.2,
+      "z": 3.60656145984608,
+      "gainDb": 0.0,
+      "polarity": 1
+    }
+  ]
+}

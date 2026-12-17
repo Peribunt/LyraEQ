@@ -1,0 +1,20 @@
+
+  Common.vcxproj -> C:\Users\ReaP\EqualizerAPO-Enhanced\src\EqualizerAPO\x64\Release\Common.lib
+
+  Generating code
+  Previous IPDB not found, fall back to full compilation.
+  All 4384 functions were compiled because no usable IPDB/IOBJ from previous compilation was found.
+  Finished generating code
+  Benchmark.vcxproj -> C:\Users\ReaP\EqualizerAPO-Enhanced\src\EqualizerAPO\x64\Release\Benchmark.exe
+
+  stdafx.cpp
+  MemoryHelper.cpp
+  ClassFactory.cpp
+  DllMain.cpp
+  EqualizerAPO.cpp
+     Creating library C:\Users\ReaP\EqualizerAPO-Enhanced\tools\..\src\EqualizerAPO\x64\Release\EqualizerAPO.lib and object C:\Users\ReaP\EqualizerAPO-Enhanced\tools\..\src\EqualizerAPO\x64\Release\EqualizerAPO.exp
+  Generating code
+  Previous IPDB not found, fall back to full compilation.
+  All 4012 functions were compiled because no usable IPDB/IOBJ from previous compilation was found.
+  Finished generating code
+  EqualizerAPO.vcxproj -> C:\Users\ReaP\EqualizerAPO-Enhanced\src\EqualizerAPO\x64\Release\EqualizerAPO.dll

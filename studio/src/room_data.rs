@@ -1,0 +1,536 @@
+//! Room data model, materials, anthropometry and room acoustic metrics.
+//! Ported from ui/room-data.mjs; deterministic and finite for any input.
+
+use crate::dsp::{clean_zero, value_f64};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub const MIN_ROOM_DIMENSION_M: f64 = 1.5;
+pub const MAX_ROOM_DIMENSION_M: f64 = 20.0;
+pub const MIN_ROOM_HEIGHT_M: f64 = 1.5;
+pub const MAX_ROOM_HEIGHT_M: f64 = 6.0;
+pub const MIN_TEMPERATURE_C: f64 = 0.0;
+pub const MAX_TEMPERATURE_C: f64 = 40.0;
+pub const MIN_REFLECTION_ORDER: i32 = 0;
+pub const MAX_REFLECTION_ORDER: i32 = 6;
+pub const MIN_REFLECTION_TIME_MS: f64 = 20.0;
+pub const MAX_REFLECTION_TIME_MS: f64 = 1000.0;
+
+pub const HEAD_WIDTH_M: f64 = 0.155;
+pub const EAR_TO_EAR_M: f64 = 0.175;
+pub const HEAD_RADIUS_M: f64 = 0.0875;
+pub const EAR_CANAL_LENGTH_M: f64 = 0.025;
+pub const EAR_HEIGHT_M: f64 = 1.2;
+pub const SPEAKER_HEIGHT_M: f64 = 1.2;
+pub const BAND_CENTERS_HZ: [f64; 7] = [125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0];
+
+const MIN_ABSORPTION: f64 = 0.001;
+const MAX_ABSORPTION: f64 = 0.99;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Material {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub absorption: [f64; 7],
+}
+
+pub const MATERIALS: &[Material] = &[
+    Material { id: "drywall", label: "Drywall (gypsum board)", absorption: [0.29, 0.10, 0.05, 0.04, 0.07, 0.09, 0.09] },
+    Material { id: "plaster", label: "Plaster on masonry", absorption: [0.02, 0.02, 0.03, 0.04, 0.05, 0.06, 0.07] },
+    Material { id: "wood", label: "Wood paneling", absorption: [0.28, 0.22, 0.17, 0.09, 0.10, 0.11, 0.10] },
+    Material { id: "glass", label: "Window glass", absorption: [0.35, 0.25, 0.18, 0.12, 0.07, 0.04, 0.03] },
+    Material { id: "concrete", label: "Bare concrete", absorption: [0.01, 0.01, 0.02, 0.02, 0.02, 0.03, 0.03] },
+    Material { id: "carpet", label: "Heavy carpet on concrete", absorption: [0.08, 0.24, 0.57, 0.69, 0.71, 0.73, 0.73] },
+    Material { id: "hardwood", label: "Hardwood floor", absorption: [0.15, 0.11, 0.10, 0.07, 0.06, 0.07, 0.07] },
+    Material { id: "tile", label: "Glazed ceramic tile", absorption: [0.01, 0.01, 0.01, 0.01, 0.02, 0.02, 0.02] },
+    Material { id: "acousticPanel", label: "Acoustic panel (fibrous absorber)", absorption: [0.20, 0.55, 0.85, 0.95, 0.97, 0.95, 0.90] },
+];
+
+pub fn clamp(value: f64, min: f64, max: f64) -> f64 {
+    if !value.is_finite() { min } else { value.min(max).max(min) }
+}
+
+pub fn clamp_value(value: f64, min: f64, max: f64, fallback: f64) -> f64 {
+    clamp(if value.is_finite() { value } else { fallback }, min, max)
+}
+
+pub fn speed_of_sound(temp_c: f64) -> f64 {
+    let temperature = clamp_value(temp_c, MIN_TEMPERATURE_C, MAX_TEMPERATURE_C, 20.0);
+    331.3 * (1.0 + temperature / 273.15).sqrt()
+}
+
+pub fn speed_of_sound_20c() -> f64 {
+    speed_of_sound(20.0)
+}
+
+pub fn resolve_material(material_id: &str) -> &'static Material {
+    MATERIALS.iter().find(|material| material.id == material_id).unwrap_or(&MATERIALS[0])
+}
+
+pub fn absorption_at_frequency(material_id: &str, frequency_hz: f64) -> f64 {
+    let coefficients = &resolve_material(material_id).absorption;
+    let mut frequency = if frequency_hz.is_finite() && frequency_hz > 0.0 { frequency_hz } else { 1000.0 };
+    let first = BAND_CENTERS_HZ[0];
+    let last = BAND_CENTERS_HZ[BAND_CENTERS_HZ.len() - 1];
+    let mut absorption;
+    if let Some(index) = BAND_CENTERS_HZ.iter().position(|hz| *hz == frequency) {
+        absorption = coefficients[index];
+    } else if frequency <= first {
+        absorption = coefficients[0];
+    } else if frequency >= last {
+        absorption = coefficients[coefficients.len() - 1];
+    } else {
+        absorption = coefficients[coefficients.len() - 1];
+        for index in 0..BAND_CENTERS_HZ.len() - 1 {
+            let low = BAND_CENTERS_HZ[index];
+            let high = BAND_CENTERS_HZ[index + 1];
+            if frequency <= high {
+                let t = clamp((frequency / low).ln() / (high / low).ln(), 0.0, 1.0);
+                absorption = coefficients[index] + (coefficients[index + 1] - coefficients[index]) * t;
+                break;
+            }
+        }
+    }
+    if frequency <= 0.0 {
+        frequency = 1000.0;
+    }
+    let _ = frequency;
+    clamp(absorption, MIN_ABSORPTION, MAX_ABSORPTION)
+}
+
+fn modal_gain_db(frequency_hz: f64, center_hz: f64, q: f64, peak_gain_db: f64) -> f64 {
+    let ratio = frequency_hz / center_hz - center_hz / frequency_hz;
+    peak_gain_db / (1.0 + (q * ratio).powi(2))
+}
+
+#[derive(Clone, Debug)]
+pub struct EarCurve {
+    pub frequencies: Vec<f64>,
+    pub gain_db: Vec<f64>,
+    pub quarter_wave_hz: f64,
+}
+
+pub fn ear_resonance_curve(points: usize, temp_c: f64) -> EarCurve {
+    let count = points.clamp(1, 4096);
+    let c = speed_of_sound(temp_c);
+    let quarter_wave_hz = c / (4.0 * EAR_CANAL_LENGTH_M);
+    let peaks = [
+        (quarter_wave_hz, 2.0, 10.5),
+        (4800.0, 2.4, 4.5),
+        (8200.0, 1.8, 2.5),
+    ];
+    let mut frequencies = Vec::with_capacity(count);
+    let mut gain_db = Vec::with_capacity(count);
+    for index in 0..count {
+        let t = if count == 1 { 0.0 } else { index as f64 / (count - 1) as f64 };
+        let frequency = 20.0 * (20000.0f64 / 20.0).powf(t);
+        frequencies.push(frequency);
+        let mut gain = 0.0;
+        for (center, q, peak) in peaks {
+            gain += modal_gain_db(frequency, center, q, peak);
+        }
+        if frequency > 12000.0 {
+            gain -= 4.0 * (frequency / 12000.0).log2();
+        }
+        gain_db.push(clamp(gain, -24.0, 18.0));
+    }
+    EarCurve { frequencies, gain_db, quarter_wave_hz }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Listener {
+    pub x: f64,
+    pub y: f64,
+    pub facing_deg: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Speaker {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub gain_db: f64,
+    pub polarity: i32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomState {
+    pub version: u32,
+    pub width: f64,
+    pub depth: f64,
+    pub height: f64,
+    pub temperature_c: f64,
+    pub wall_material: String,
+    pub floor_material: String,
+    pub ceiling_material: String,
+    pub reflection_order: i32,
+    pub max_reflection_time_ms: f64,
+    pub listener: Listener,
+    pub speakers: Vec<Speaker>,
+}
+
+impl Default for RoomState {
+    fn default() -> Self {
+        RoomState {
+            version: 1,
+            width: 5.0,
+            depth: 4.0,
+            height: 2.7,
+            temperature_c: 20.0,
+            wall_material: "drywall".to_string(),
+            floor_material: "carpet".to_string(),
+            ceiling_material: "plaster".to_string(),
+            reflection_order: 4,
+            max_reflection_time_ms: 250.0,
+            listener: Listener { x: 2.5, y: 2.0, facing_deg: 0.0 },
+            speakers: vec![
+                Speaker { x: 1.25, y: 1.0, z: SPEAKER_HEIGHT_M, gain_db: 0.0, polarity: 1 },
+                Speaker { x: 3.75, y: 1.0, z: SPEAKER_HEIGHT_M, gain_db: 0.0, polarity: 1 },
+            ],
+        }
+    }
+}
+
+pub fn default_room_positions(width_input: f64, depth_input: f64) -> (Listener, [Speaker; 2]) {
+    let width = clamp_value(width_input, MIN_ROOM_DIMENSION_M, MAX_ROOM_DIMENSION_M, 5.0);
+    let depth = clamp_value(depth_input, MIN_ROOM_DIMENSION_M, MAX_ROOM_DIMENSION_M, 4.0);
+    (
+        Listener { x: width / 2.0, y: depth / 2.0, facing_deg: 0.0 },
+        [
+            Speaker { x: width * 0.25, y: depth * 0.25, z: SPEAKER_HEIGHT_M, gain_db: 0.0, polarity: 1 },
+            Speaker { x: width * 0.75, y: depth * 0.25, z: SPEAKER_HEIGHT_M, gain_db: 0.0, polarity: 1 },
+        ],
+    )
+}
+
+fn normalize_material(value: Option<&Value>, fallback: &str) -> String {
+    match value.and_then(|v| v.as_str()) {
+        Some(id) if MATERIALS.iter().any(|material| material.id == id) => id.to_string(),
+        _ => fallback.to_string(),
+    }
+}
+
+fn normalize_facing_deg(value: f64) -> f64 {
+    let degrees = if value.is_finite() { value } else { 0.0 };
+    let wrapped = ((degrees % 360.0) + 360.0) % 360.0;
+    clean_zero(wrapped)
+}
+
+fn normalize_speaker(raw: Option<&Value>, index: usize, width: f64, depth: f64, height: f64) -> Speaker {
+    let object = raw.and_then(|v| v.as_object());
+    let (_, defaults) = default_room_positions(width, depth);
+    let fallback = &defaults[index.min(1)];
+    let polarity_value = value_f64(object.and_then(|o| o.get("polarity")), 1.0);
+    let fallback_z = fallback.z.min(height);
+    Speaker {
+        x: clamp_value(value_f64(object.and_then(|o| o.get("x")), fallback.x), 0.0, width, fallback.x),
+        y: clamp_value(value_f64(object.and_then(|o| o.get("y")), fallback.y), 0.0, depth, fallback.y),
+        z: clean_zero(clamp_value(value_f64(object.and_then(|o| o.get("z")), fallback_z), 0.0, height, fallback_z)),
+        gain_db: clean_zero(clamp_value(value_f64(object.and_then(|o| o.get("gainDb")), 0.0), -24.0, 24.0, 0.0)),
+        polarity: if polarity_value == -1.0 { -1 } else { 1 },
+    }
+}
+
+pub fn normalize_room_value(raw: &Value) -> RoomState {
+    let source = match raw.as_object() {
+        Some(object) => object,
+        None => return RoomState::default(),
+    };
+    let width = clamp_value(value_f64(source.get("width"), 5.0), MIN_ROOM_DIMENSION_M, MAX_ROOM_DIMENSION_M, 5.0);
+    let depth = clamp_value(value_f64(source.get("depth"), 4.0), MIN_ROOM_DIMENSION_M, MAX_ROOM_DIMENSION_M, 4.0);
+    let height = clamp_value(value_f64(source.get("height"), 2.7), MIN_ROOM_HEIGHT_M, MAX_ROOM_HEIGHT_M, 2.7);
+    let temperature_c = clamp_value(value_f64(source.get("temperatureC"), 20.0), MIN_TEMPERATURE_C, MAX_TEMPERATURE_C, 20.0);
+    let wall_material = normalize_material(source.get("wallMaterial"), "drywall");
+    let floor_material = normalize_material(source.get("floorMaterial"), "carpet");
+    let ceiling_material = normalize_material(source.get("ceilingMaterial"), "plaster");
+    let order_value = value_f64(source.get("reflectionOrder"), 4.0);
+    let reflection_order = clamp(order_value.round(), MIN_REFLECTION_ORDER as f64, MAX_REFLECTION_ORDER as f64) as i32;
+    let max_reflection_time_ms = clamp_value(
+        value_f64(source.get("maxReflectionTimeMs"), 250.0),
+        MIN_REFLECTION_TIME_MS,
+        MAX_REFLECTION_TIME_MS,
+        250.0,
+    );
+    let listener_source = source.get("listener").and_then(|v| v.as_object());
+    let (default_listener, default_speakers) = default_room_positions(width, depth);
+    let listener = Listener {
+        x: clamp_value(value_f64(listener_source.and_then(|o| o.get("x")), default_listener.x), 0.0, width, width / 2.0),
+        y: clamp_value(value_f64(listener_source.and_then(|o| o.get("y")), default_listener.y), 0.0, depth, depth / 2.0),
+        facing_deg: normalize_facing_deg(listener_source.and_then(|o| o.get("facingDeg")).map(|v| value_f64(Some(v), 0.0)).unwrap_or(0.0)),
+    };
+    let speaker_list = source.get("speakers").and_then(|v| v.as_array());
+    let speakers = vec![
+        normalize_speaker(speaker_list.and_then(|list| list.get(0)), 0, width, depth, height),
+        normalize_speaker(speaker_list.and_then(|list| list.get(1)), 1, width, depth, height),
+    ];
+    let _ = default_speakers;
+    RoomState {
+        version: 1,
+        width,
+        depth,
+        height,
+        temperature_c,
+        wall_material,
+        floor_material,
+        ceiling_material,
+        reflection_order,
+        max_reflection_time_ms,
+        listener,
+        speakers,
+    }
+}
+
+impl RoomState {
+    pub fn from_json_str(text: &str) -> RoomState {
+        match serde_json::from_str::<Value>(text) {
+            Ok(value) => normalize_room_value(&value),
+            Err(_) => RoomState::default(),
+        }
+    }
+
+    pub fn to_json_pretty(&self) -> String {
+        serde_json::to_string_pretty(self).unwrap_or_else(|_| "{}".to_string())
+    }
+
+    pub fn normalized(&self) -> RoomState {
+        normalize_room_value(&serde_json::to_value(self).unwrap_or(Value::Null))
+    }
+
+    /// Apply a dimension change and restore the centered listener / symmetric
+    /// equidistant speakers while preserving facing, gain and polarity.
+    pub fn with_dimensions_reset_sources(&self, width: f64, depth: f64, height: f64) -> RoomState {
+        let (defaults_listener, defaults_speakers) = default_room_positions(width, depth);
+        let mut next = self.clone();
+        next.width = width;
+        next.depth = depth;
+        next.height = height;
+        next.listener.x = defaults_listener.x;
+        next.listener.y = defaults_listener.y;
+        for (index, speaker) in next.speakers.iter_mut().enumerate() {
+            speaker.x = defaults_speakers[index.min(1)].x;
+            speaker.y = defaults_speakers[index.min(1)].y;
+            speaker.z = defaults_speakers[index.min(1)].z;
+        }
+        next.normalized()
+    }
+
+    pub fn default_with_reset(&self) -> RoomState {
+        self.with_dimensions_reset_sources(self.width, self.depth, self.height)
+    }
+
+    pub fn dimension(&self, axis: &str) -> f64 {
+        match axis {
+            "width" => self.width,
+            "depth" => self.depth,
+            _ => self.height,
+        }
+    }
+
+    pub fn room_block(&self) -> String {
+        format!(
+            "# Room {:.2} x {:.2} x {:.2} m, temp {:.1} C, order {}, max time {:.0} ms",
+            self.width, self.depth, self.height, self.temperature_c, self.reflection_order, self.max_reflection_time_ms
+        )
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct BandMetric {
+    pub frequency_hz: f64,
+    pub absorption: f64,
+    pub reflection_coefficient: f64,
+    pub rt60_sabine: f64,
+    pub rt60_eyring: f64,
+    pub decay_db_per_sec: f64,
+    pub reflection_rate_per_sec: f64,
+    pub reflections_before_60_db: f64,
+}
+
+#[derive(Clone, Debug)]
+pub struct RoomMetrics {
+    pub sound_speed: f64,
+    pub temperature_c: f64,
+    pub head_width_m: f64,
+    pub ear_to_ear_m: f64,
+    pub ear_canal_length_m: f64,
+    pub volume_m3: f64,
+    pub surface_area_m2: f64,
+    pub mean_free_path_m: f64,
+    pub bands: Vec<BandMetric>,
+    pub reflection_rate_per_sec: f64,
+    pub schroeder_hz: f64,
+    pub wall_area_m2: f64,
+    pub floor_area_m2: f64,
+    pub ceiling_area_m2: f64,
+}
+
+pub fn compute_room_metrics(room_input: &RoomState) -> RoomMetrics {
+    let room = room_input.normalized();
+    let sound_speed = speed_of_sound(room.temperature_c);
+    let volume_m3 = room.width * room.depth * room.height;
+    let wall_area_m2 = 2.0 * (room.width + room.depth) * room.height;
+    let floor_area_m2 = room.width * room.depth;
+    let ceiling_area_m2 = floor_area_m2;
+    let surface_area_m2 = wall_area_m2 + floor_area_m2 + ceiling_area_m2;
+    let mean_free_path_m = 4.0 * volume_m3 / surface_area_m2;
+    let reflection_rate_per_sec = sound_speed / mean_free_path_m;
+    let sabine_numerator = 24.0 * std::f64::consts::LN_10 * volume_m3;
+    let bands: Vec<BandMetric> = BAND_CENTERS_HZ
+        .iter()
+        .map(|frequency_hz| {
+            let wall_absorption = absorption_at_frequency(&room.wall_material, *frequency_hz);
+            let floor_absorption = absorption_at_frequency(&room.floor_material, *frequency_hz);
+            let ceiling_absorption = absorption_at_frequency(&room.ceiling_material, *frequency_hz);
+            let weighted = (wall_area_m2 * wall_absorption
+                + floor_area_m2 * floor_absorption
+                + ceiling_area_m2 * ceiling_absorption)
+                / surface_area_m2;
+            let absorption = clamp(weighted, MIN_ABSORPTION, MAX_ABSORPTION);
+            let reflection_coefficient = (1.0 - absorption).max(0.0).sqrt();
+            let rt60_sabine = sabine_numerator / (sound_speed * surface_area_m2 * absorption);
+            let eyring_denominator = -sound_speed * surface_area_m2 * (1.0 - absorption).ln();
+            let rt60_eyring = sabine_numerator / eyring_denominator;
+            let decay_db_per_sec = 60.0 / rt60_sabine;
+            let reflections_before_60_db = reflection_rate_per_sec * rt60_sabine;
+            BandMetric {
+                frequency_hz: *frequency_hz,
+                absorption,
+                reflection_coefficient,
+                rt60_sabine,
+                rt60_eyring,
+                decay_db_per_sec,
+                reflection_rate_per_sec,
+                reflections_before_60_db,
+            }
+        })
+        .collect();
+    let mid_band = bands
+        .iter()
+        .find(|band| band.frequency_hz == 1000.0)
+        .unwrap_or(&bands[bands.len() / 2]);
+    let schroeder_hz = 2000.0 * (mid_band.rt60_sabine / volume_m3).max(0.0).sqrt();
+    RoomMetrics {
+        sound_speed,
+        temperature_c: room.temperature_c,
+        head_width_m: HEAD_WIDTH_M,
+        ear_to_ear_m: EAR_TO_EAR_M,
+        ear_canal_length_m: EAR_CANAL_LENGTH_M,
+        volume_m3,
+        surface_area_m2,
+        mean_free_path_m,
+        bands,
+        reflection_rate_per_sec,
+        schroeder_hz,
+        wall_area_m2,
+        floor_area_m2,
+        ceiling_area_m2,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_are_centered_and_equidistant() {
+        let room = RoomState::default();
+        assert_eq!(room.listener.x, room.width / 2.0);
+        assert_eq!(room.listener.y, room.depth / 2.0);
+        for width in [5.0, 9.5, 20.0] {
+            let depth = 7.2;
+            let (listener, speakers) = default_room_positions(width, depth);
+            let d0 = ((speakers[0].x - listener.x).powi(2) + (speakers[0].y - listener.y).powi(2)).sqrt();
+            let d1 = ((speakers[1].x - listener.x).powi(2) + (speakers[1].y - listener.y).powi(2)).sqrt();
+            assert!((d0 - d1).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn normalization_clamps_malformed_inputs() {
+        let raw = serde_json::json!({
+            "width": -10, "depth": 999, "height": 0.2,
+            "temperatureC": 80, "wallMaterial": "unobtainium",
+            "reflectionOrder": 100, "maxReflectionTimeMs": 99999,
+            "listener": {"x": 999, "y": -5, "facingDeg": 725},
+            "speakers": [{"x": -4, "y": 999, "gainDb": 999, "polarity": 0}, {"x": "2.5", "y": "bad", "gainDb": "4.5", "polarity": -1}]
+        });
+        let room = normalize_room_value(&raw);
+        assert_eq!(room.width, 1.5);
+        assert_eq!(room.depth, 20.0);
+        assert_eq!(room.height, 1.5);
+        assert_eq!(room.temperature_c, 40.0);
+        assert_eq!(room.wall_material, "drywall");
+        assert_eq!(room.reflection_order, 6);
+        assert_eq!(room.max_reflection_time_ms, 1000.0);
+        assert_eq!(room.listener.x, 1.5);
+        assert_eq!(room.listener.y, 0.0);
+        assert_eq!(room.listener.facing_deg, 5.0);
+        assert_eq!(room.speakers[0].polarity, 1);
+        assert_eq!(room.speakers[1].x, 1.5);
+        assert_eq!(room.speakers[1].y, 5.0);
+        assert_eq!(room.speakers[1].gain_db, 4.5);
+        assert_eq!(room.speakers[1].polarity, -1);
+    }
+
+    #[test]
+    fn dimension_resize_restores_centered_sources_and_keeps_metadata() {
+        let mut room = RoomState::default();
+        room.listener.x = 0.4;
+        room.listener.y = 3.2;
+        room.listener.facing_deg = 45.0;
+        room.speakers[0].x = 0.5;
+        room.speakers[0].gain_db = 3.5;
+        room.speakers[0].polarity = -1;
+        let resized = room.with_dimensions_reset_sources(8.0, 6.0, 2.2);
+        assert_eq!(resized.width, 8.0);
+        assert_eq!(resized.depth, 6.0);
+        assert_eq!(resized.height, 2.2);
+        assert_eq!(resized.listener.x, 4.0);
+        assert_eq!(resized.listener.y, 3.0);
+        assert_eq!(resized.listener.facing_deg, 45.0);
+        assert_eq!(resized.speakers[0].x, 2.0);
+        assert_eq!(resized.speakers[0].y, 1.5);
+        assert_eq!(resized.speakers[1].x, 6.0);
+        assert_eq!(resized.speakers[0].gain_db, 3.5);
+        assert_eq!(resized.speakers[0].polarity, -1);
+    }
+
+    #[test]
+    fn speaker_vertical_axis_is_normalized_and_reset_with_defaults() {
+        let raw = serde_json::json!({
+            "width": 5, "depth": 4, "height": 3,
+            "speakers": [
+                {"x": 1, "y": 1, "z": 99, "gainDb": 0, "polarity": 1},
+                {"x": 4, "y": 1, "z": "0.6", "gainDb": 0, "polarity": 1}
+            ]
+        });
+        let room = normalize_room_value(&raw);
+        assert_eq!(room.speakers[0].z, 3.0);
+        assert_eq!(room.speakers[1].z, 0.6);
+
+        let legacy = normalize_room_value(&serde_json::json!({
+            "width": 5, "depth": 4, "height": 2.7,
+            "speakers": [{"x": 1, "y": 1}, {"x": 4, "y": 1}]
+        }));
+        assert_eq!(legacy.speakers[0].z, SPEAKER_HEIGHT_M);
+        assert_eq!(legacy.speakers[1].z, SPEAKER_HEIGHT_M);
+
+        let mut moved = room.clone();
+        moved.speakers[0].z = 2.4;
+        let resized = moved.with_dimensions_reset_sources(5.0, 4.0, 3.0);
+        assert_eq!(resized.speakers[0].z, SPEAKER_HEIGHT_M);
+    }
+
+    #[test]
+    fn metrics_are_consistent() {
+        let room = RoomState::default();
+        let metrics = compute_room_metrics(&room);
+        assert_eq!(metrics.bands.len(), 7);
+        assert!((metrics.volume_m3 - 5.0 * 4.0 * 2.7).abs() < 1e-9);
+        assert!((metrics.sound_speed - speed_of_sound(20.0)).abs() < 1e-9);
+        assert!(metrics.bands.iter().all(|band| band.rt60_sabine.is_finite() && band.rt60_sabine > 0.0));
+    }
+}

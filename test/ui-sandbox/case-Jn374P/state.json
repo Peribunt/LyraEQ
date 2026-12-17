@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "preamp": -1,
+  "bypass": false,
+  "range": 12,
+  "bands": [
+    {
+      "id": "7c647166-f0b9-4641-b7f6-fdc35c20bc8b",
+      "type": "PK",
+      "frequency": 250,
+      "gain": 2,
+      "q": 1.2,
+      "enabled": true
+    }
+  ]
+}

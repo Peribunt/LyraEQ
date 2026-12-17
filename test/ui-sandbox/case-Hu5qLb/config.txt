@@ -1,0 +1,5 @@
+# Equalizer APO Studio
+# Generated file. Manual edits may be replaced by the Studio.
+# One-time pre-Studio backup suffix: .eapo-studio-backup
+Preamp: -1.00 dB
+Filter: ON PK Fc 250.00 Hz Gain 2.00 dB Q 1.200

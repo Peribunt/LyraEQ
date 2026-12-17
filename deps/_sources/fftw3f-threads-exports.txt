@@ -1,0 +1,63 @@
+Microsoft (R) COFF/PE Dumper Version 14.44.35229.0
+Copyright (C) Microsoft Corporation.  All rights reserved.
+
+
+Dump of file C:\Users\ReaP\EqualizerAPO-Enhanced\deps\_sources\mingw64\bin\libfftw3f_threads-3.dll
+
+File Type: DLL
+
+  Section contains the following exports for libfftw3f_threads-3.dll
+
+    00000000 characteristics
+    6403350C time date stamp Sat Mar  4 04:09:48 2023
+        0.00 version
+           1 ordinal base
+          30 number of functions
+          30 number of names
+
+    ordinal hint RVA      name
+
+          1    0 00004100 SFFTW_CLEANUP_THREADS
+          2    1 000040E0 SFFTW_INIT_THREADS
+          3    2 000040C0 SFFTW_PLANNER_NTHREADS
+          4    3 000040B0 SFFTW_PLAN_WITH_NTHREADS
+          5    4 000013E0 fftwf_cleanup_threads
+          6    5 000020C0 fftwf_dft_thr_vrank_geq1_register
+          7    6 00001370 fftwf_init_threads
+          8    7 000015B0 fftwf_ithreads_init
+          9    8 000014E0 fftwf_make_planner_thread_safe
+         10    9 00002AC0 fftwf_mksolver_ct_threads
+         11    A 00003940 fftwf_mksolver_hc2hc_threads
+         12    B 00001430 fftwf_plan_with_nthreads
+         13    C 000014C0 fftwf_planner_nthreads
+         14    D 00003F70 fftwf_rdft2_thr_vrank_geq1_register
+         15    E 000030D0 fftwf_rdft_thr_vrank_geq1_register
+         16    F 00001650 fftwf_spawn_loop
+         17   10 0000A028 fftwf_spawnloop_callback
+         18   11 0000A020 fftwf_spawnloop_callback_data
+         19   12 00001940 fftwf_threads_cleanup
+         20   13 00001500 fftwf_threads_conf_standard
+         21   14 00001A40 fftwf_threads_register_planner_hooks
+         22   15 000014F0 fftwf_threads_set_callback
+         23   16 000040A0 sfftw_cleanup_threads_
+         24   17 00004040 sfftw_cleanup_threads__
+         25   18 00004080 sfftw_init_threads_
+         26   19 00004020 sfftw_init_threads__
+         27   1A 00004050 sfftw_plan_with_nthreads_
+         28   1B 00003FF0 sfftw_plan_with_nthreads__
+         29   1C 00004060 sfftw_planner_nthreads_
+         30   1D 00004000 sfftw_planner_nthreads__
+
+  Summary
+
+        1000 .CRT
+        1000 .bss
+        1000 .data
+        1000 .edata
+        1000 .idata
+        1000 .pdata
+        1000 .rdata
+        1000 .reloc
+        5000 .text
+        1000 .tls
+        1000 .xdata

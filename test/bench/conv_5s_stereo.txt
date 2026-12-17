@@ -1,0 +1,2 @@
+Preamp: -12 dB
+Convolution: room_5s.wav

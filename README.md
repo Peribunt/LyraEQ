@@ -1,0 +1,104 @@
+# EqualizerAPO Enhanced + Lyra EQ
+
+Self-contained workspace with a SIMD-optimized EqualizerAPO 1.4.2 source tree, measured Release x64 builds, and a real-time unlimited-band EQ UI.
+
+## Deliverables
+
+| Path | Contents |
+| --- | --- |
+| `src/EqualizerAPO/` | EqualizerAPO tag 1.4.2 source with SIMD DSP kernels and hybrid convolution commits |
+| `build/baseline/` | Frozen unmodified 1.4.2 x64 `Benchmark.exe`, `EqualizerAPO.dll`, dependencies |
+| `build/optimized/` | Optimized x64 `Benchmark.exe`, `EqualizerAPO.dll`, runtime DLLs |
+| `studio/` | Native Rust/egui Lyra EQ (no HTTP server or browser UI) |
+| `LyraEQ.exe` | Prebuilt native Rust Lyra EQ executable |
+| `ui/` | Legacy Equalizer APO Studio web UI (Node server + Edge app mode), kept for reference |
+| `tools/` | Build helper, benchmark harness, WAV generator/comparator, install scripts |
+| `docs/measurements.md` | Full baseline-vs-optimized benchmark and null/dispatch verification report |
+| `docs/simd-implementation.md` | Implementation details, commits, verification notes and limits |
+| `docs/room-simulation.md` | Room Simulator physics model, UI workflow, persistence API, and limits |
+| `deps/` | Self-contained build dependencies (FFTW, libsndfile, muParserX 3.0.1, TCLAP) |
+
+## Lyra EQ (native Rust)
+
+```bat
+launch-studio-native.cmd
+```
+
+or `LyraEQ.exe [--config <config.txt>] [--data-dir <dir>] [--no-sync]`. The native app uses Rust + eframe/egui and writes the Equalizer APO config, JSON state, backups and BRIR WAV files directly — **no HTTP server, Node.js, Edge, HTML, CSS or JavaScript** is involved. Build/test with `cd studio && cargo test && cargo build --release`; see `studio/README.md`.
+
+The legacy browser UI is still available with `ui\launch-studio-web.cmd` (Node loopback server + Edge app mode).
+
+Capabilities:
+
+- Drag band handles on the 20 Hz–20 kHz graph; vertical drag changes gain, horizontal drag changes logarithmic frequency, scroll over a handle adjusts Q.
+- Double-click the graph to add a band at that frequency/gain; add unlimited bands with **+ Add band** (auto-spaces all band dots evenly across the 20 Hz–20 kHz log axis) or remove them individually.
+- Precise numeric editing for frequency (0.01 Hz), gain (0.01 dB), Q (0.001), filter type (`PK`, `LSC`, `HSC`, `LPQ`, `HPQ`, `BP`, `NO`, `AP`), enable/disable and global bypass.
+- Preamp control, graph dB range (±12/±24/±48 dB), presets, JSON import/export, generated-config copy, one-time backup/restore of an existing target config.
+- Ctrl+Z undoes the last EQ setting change (drag/wheel gestures and continuous edits are grouped).
+- Config writer coalesces changes (~120 ms), writes atomically with retry, and Equalizer APO reloads automatically with its ~10 ms crossfade.
+- Default target resolves Equalizer APO's installed `ConfigPath\config.txt`; pass `--config <file>` to target a sandbox. On first overwrite of a non-Studio file, the original is copied to `<target>.eapo-studio-backup`.
+- **Room simulator:** model a rectangular room (dimensions, temperature, wall/floor/ceiling materials, reflection order/time), drag room edges/corners directly or use the 3D perspective viewport (orbit/zoom camera, rigid yaw/pitch/roll room orientation, W/D/H resize handles, and view-frustum inset) plus top-down speaker/listener dragging, inspect Sabine/Eyring RT60, absorption, reflection counts and a simplified ear-resonance curve, synthesize a stereo BRIR for native preview/WAV export (light base ear resonance plus directional front/back pinna cue, head shadow, ITD, and frequency-dependent RT60 echo tail), copy the BRIR convolution circuit snippet, or tick **Apply room circuit to all Equalizer APO audio devices** to write 4-channel per-speaker BRIR convolution (44.1/48/96/192 kHz sample-rate branches) into the active Studio config (EQ edits preserve it, room edits regenerate it, Studio bypass mutes it). State persists in `ui/data/room-state.json` and `ui/data/room-applied.json`; the applied BRIR WAVs live beside the active config (`C:\Program Files\EqualizerAPO\config\room-brir-<rate>.wav`) and are referenced relatively so audiodg/LocalService can read them. Details and limits: `docs/room-simulation.md`.
+
+The UI's preview math mirrors `BiQuad.cpp` / `BiQuadFilterFactory.cpp`; shelf filters are emitted as `LSC`/`HSC` so the preview and the APO use identical Q semantics. Native Rust tests: `cd studio && cargo test`; legacy web tests: `node --test ui\tests\backend.test.mjs` and `node --test ui\tests\room.test.mjs`.
+
+## SIMD implementation summary
+
+All sample-processing math paths now have runtime-dispatched SIMD fast paths with scalar fallbacks:
+
+- AVX2+FMA / AVX-512F complex frequency-domain MAC and split/gather/clear for partitioned convolution, plus repaired tail-bin coverage.
+- Adaptive `HConvDual` hybrid partitioning for long room impulse responses (3 s / 5 s room IRs): long block `M * S` is chosen from `M = sqrt(H / (2S))`, while short IRs and the 16384-tap Graphic EQ FIR use the single-stage SIMD path. Full blocks run directly in place; staging is only used for a trailing partial block.
+- Cross-channel double-precision SIMD for biquads and arbitrary-order IIR; shared loudness-filter shelves with safe buffer-boundary coefficient updates.
+- SIMD planar float kernels for Preamp, Copy mixes, stereo interleave/deinterleave, configuration crossfades, and silence detection.
+
+Dispatch can be capped for testing with `EAPO_SIMD_LEVEL=scalar|sse2|avx2|avx512` (or `0..3`).
+
+### Measured results (one-core equivalent CPU, 48 kHz, 3 repeats)
+
+| Case | Baseline | Optimized | Speedup |
+| --- | ---: | ---: | ---: |
+| Default installed config, stereo 480 | 0.160% | 0.090% | 1.78× |
+| 1000 PK bands, stereo 480 | 10.840% | 5.860% | 1.85× |
+| Graphic EQ 64 points, stereo 480 | 0.140% | 0.070% | 2.00× |
+| 0.25 s room IR, stereo 480 | 0.120% | 0.060% | 2.00× |
+| 3 s room IR, stereo 480 | 0.890% | 0.140% | 6.36× |
+| 5 s room IR, stereo 480 | 1.390% | 0.180% | 7.72× |
+| 3 s room IR, 8 channels, 480 | 6.300% | 0.810% | 7.78× |
+| IIR cascade, 8 channels, 480 | 0.350% | 0.120% | 2.92× |
+
+All 17 baseline-vs-optimized float null tests passed (worst max absolute difference `4.47e-8`; PK/IIR bit-exact) and all 12 forced-ISA dispatch checks passed. Full table and details: `docs/measurements.md`.
+
+## Build and reproduce measurements
+
+```bat
+cmd.exe /c tools\build_x64.cmd
+node tools\bench_compare.mjs --repeats 3 --out docs\measurements.json
+```
+
+`tools\build_x64.cmd` rebuilds Release x64 `Common.lib`, `Benchmark.exe` and `EqualizerAPO.dll` against workspace `deps\`. Dependencies are documented in `deps\README.md`.
+
+To rebuild test assets: `node tools/gen_assets.mjs`. To compare two float WAVs: `node tools/compare_wav.mjs a.wav b.wav`.
+
+## Optimized APO DLL installation status
+
+**Installed and verified live** in `C:\Program Files\EqualizerAPO` on 2026-12-16. New `audiodg.exe` (PID 1608) started after the copy and loaded the installed `EqualizerAPO.dll`, `fftw3f.dll`, `fftw3f_threads.dll`, and `sndfile.dll` during test-tone playback; no audio-service errors occurred. Originals are backed up under `C:\Program Files\EqualizerAPO\backup-eapo-enhanced\`. Details and hashes: `docs\install-verification.md`.
+
+To reinstall from an elevated prompt (or approve UAC):
+
+```bat
+tools\install_optimized.cmd
+```
+
+Rollback from an elevated prompt:
+
+```bat
+tools\uninstall_optimized.cmd
+```
+
+Then restart the Windows Audio service or reboot. Program Files and the Windows Audio service require elevation; the verified one-shot elevated helper is `tools\elevated_install_verify.ps1`.
+
+## Known limits
+
+- The convolution filter keeps a fixed internal block schedule; trailing callbacks are handled via preallocated staging, but arbitrary continuous callback-size changes are not block-adaptive.
+- Long hybrid convolution increases one-time filter initialization by a few milliseconds on the config-loader thread, not in `process`.
+- SIMD fast paths target x64; ARM64 builds remain scalar.
+- Equalizer APO is GPLv2; modifications distributed to others must include source.

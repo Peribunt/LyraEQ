@@ -1,0 +1,33 @@
+# Equalizer APO Studio
+# Generated file. Manual edits may be replaced by the Studio.
+# One-time pre-Studio backup suffix: .eapo-studio-backup
+Preamp: -1.00 dB
+Filter: ON PK Fc 250.00 Hz Gain 2.00 dB Q 1.200
+# Room simulation circuit (Room Simulator applied to Equalizer APO devices)
+# Virtual room circuit for Equalizer APO (discrete speaker/path/ear BRIR convolution)
+# Room 15.27 x 10.44 x 6.00 m, temp 20.0 C, order 6, max time 250 ms
+# Surfaces: wall wood, floor wood, ceiling wood
+# BRIR: 4-channel float WAV (A->L ear, A->R ear, B->L ear, B->R ear); up to 12 early paths/ear plus per-band RT60 diffuse tail
+# Stereo input L drives virtual speaker A; R drives virtual speaker B.
+# Channel order: virtual speaker path -> ear convolution -> binaural L/R mix.
+If: sampleRate == 44100
+Copy: R0A1L=L R0A1R=L R0B2L=R R0B2R=R
+Channel: R0A1L R0A1R R0B2L R0B2R
+Convolution: room-brir-44100.wav
+Copy: L=R0A1L+R0B2L R=R0A1R+R0B2R
+ElseIf: sampleRate == 48000
+Copy: R1A1L=L R1A1R=L R1B2L=R R1B2R=R
+Channel: R1A1L R1A1R R1B2L R1B2R
+Convolution: room-brir-48000.wav
+Copy: L=R1A1L+R1B2L R=R1A1R+R1B2R
+ElseIf: sampleRate == 96000
+Copy: R2A1L=L R2A1R=L R2B2L=R R2B2R=R
+Channel: R2A1L R2A1R R2B2L R2B2R
+Convolution: room-brir-96000.wav
+Copy: L=R2A1L+R2B2L R=R2A1R+R2B2R
+ElseIf: sampleRate == 192000
+Copy: R3A1L=L R3A1R=L R3B2L=R R3B2R=R
+Channel: R3A1L R3A1R R3B2L R3B2R
+Convolution: room-brir-192000.wav
+Copy: L=R3A1L+R3B2L R=R3A1R+R3B2R
+EndIf:

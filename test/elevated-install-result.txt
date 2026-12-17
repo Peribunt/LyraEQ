@@ -1,0 +1,19 @@
+﻿START 2026-12-16T13:50:30.4725544-08:00 user=SK\ReaP elevated=True
+BACKUP fftw3f_threads.dll
+Stopping Audiosrv
+COPIED EqualizerAPO.dll
+COPIED fftw3f.dll
+COPIED fftw3f_threads.dll
+COPIED sndfile.dll
+Audiosrv=Running
+HASH EqualizerAPO.dll be260bb7ff4c679a1434663e313c832653eba78a2aed3f9c60ab0cb96f89c625
+HASH fftw3f.dll 90f5067dfb0642d1d1386cb9e8f4d1eead4e5fb586307c160e7f64dc6169d901
+HASH fftw3f_threads.dll 010e2d06fc07e86525f5c9b89a0a4e0d11a481d224f9d8514168662f7db8d762
+HASH sndfile.dll 4e3bd2de8e1485110eaebef8e1239471f73d608773831c323bf528e05645655e
+audiodg PID=1608 Start=2026-12-16T13:50:32.7866469-08:00
+audiodg module count=45
+MODULE EqualizerAPO.dll C:\Program Files\EqualizerAPO\EqualizerAPO.dll
+MODULE fftw3f_threads.dll C:\Program Files\EqualizerAPO\fftw3f_threads.dll
+MODULE sndfile.dll C:\Program Files\EqualizerAPO\sndfile.dll
+MODULE fftw3f.dll C:\Program Files\EqualizerAPO\fftw3f.dll
+RESULT SUCCESS

@@ -1,0 +1,80 @@
+EqualizerAPO 1.4.2 baseline smoke evidence
+Date: 2026-12-16
+Source commit: ca41d38cd09fe3cd9f29e40df51bbe408df65822
+
+All three commands exited with code 0. Working directory for the commands:
+C:\Users\ReaP\EqualizerAPO-Enhanced\build\baseline
+
+1. Installed default configuration (16-bit PCM default output)
+
+Command:
+Benchmark.exe --nopause -l 5 -r 48000 -c 2 --batchsize 480
+
+Output:
+Benchmark 1.4.2
+Run "./Benchmark.exe -h" to show usage info
+
+No input file given, so generating linear sine sweep from 1 to 20000 Hz over 5 seconds
+Generating sweep took 0.0022053 seconds
+
+Loading configuration took 17.3743 ms
+
+Processing 240000 frames from 2 channel(s)
+480000 samples processed in 0.009255 seconds
+This is equivalent to 0.19% CPU load (one core) when processing in real time
+Max output level: 0.672427 (-3.447099 dB)
+
+Writing output to C:\Users\ReaP\AppData\Local\Temp\testout.wav
+
+The output RIFF fmt chunk was inspected directly: format tag 1 (PCM), 2 channels,
+48000 Hz, 16 bits per sample, 960044-byte file. This confirms that the stock default
+output format remains 16-bit PCM.
+
+2. Isolated null configuration and 32-bit floating-point WAV
+
+Command:
+Benchmark.exe --nopause -l 1 -r 48000 -c 2 --batchsize 480 --config "C:/Users/ReaP/EqualizerAPO-Enhanced/test/null-config.txt" --float-output -o "C:/Users/ReaP/EqualizerAPO-Enhanced/build/baseline/null-float.wav"
+
+Output:
+Benchmark 1.4.2
+Run "./Benchmark.exe -h" to show usage info
+
+No input file given, so generating linear sine sweep from 1 to 20000 Hz over 1 seconds
+Generating sweep took 0.000413 seconds
+
+Loading configuration took 0.4307 ms
+
+Processing 48000 frames from 2 channel(s)
+96000 samples processed in 0.000147 seconds
+This is equivalent to 0.01% CPU load (one core) when processing in real time
+Max output level: 1.000000 (0.000000 dB)
+
+Writing output to C:/Users/ReaP/EqualizerAPO-Enhanced/build/baseline/null-float.wav
+
+The output RIFF fmt chunk was inspected directly: format tag 3 (IEEE float), 2 channels,
+48000 Hz, 32 bits per sample, 384088-byte file. The isolated configuration contains only
+Preamp 0 dB and a 0 dB PK filter; no installed configuration was changed.
+
+3. Isolated null configuration with stock default PCM output
+
+Command:
+Benchmark.exe --nopause -l 1 -r 48000 -c 2 --batchsize 480 --config "C:/Users/ReaP/EqualizerAPO-Enhanced/test/null-config.txt" -o "C:/Users/ReaP/EqualizerAPO-Enhanced/build/baseline/null-pcm.wav"
+
+Output:
+Benchmark 1.4.2
+Run "./Benchmark.exe -h" to show usage info
+
+No input file given, so generating linear sine sweep from 1 to 20000 Hz over 1 seconds
+Generating sweep took 0.0004208 seconds
+
+Loading configuration took 0.4032 ms
+
+Processing 48000 frames from 2 channel(s)
+96000 samples processed in 0.000140 seconds
+This is equivalent to 0.01% CPU load (one core) when processing in real time
+Max output level: 1.000000 (0.000000 dB)
+
+Writing output to C:/Users/ReaP/EqualizerAPO-Enhanced/build/baseline/null-pcm.wav
+
+The output RIFF fmt chunk was inspected directly: format tag 1 (PCM), 2 channels,
+48000 Hz, 16 bits per sample, 192044-byte file.

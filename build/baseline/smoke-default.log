@@ -1,0 +1,14 @@
+Benchmark 1.4.2
+Run "./Benchmark.exe -h" to show usage info
+
+No input file given, so generating linear sine sweep from 1 to 20000 Hz over 5 seconds
+Generating sweep took 0.0022053 seconds
+
+Loading configuration took 17.3743 ms
+
+Processing 240000 frames from 2 channel(s)
+480000 samples processed in 0.009255 seconds
+This is equivalent to 0.19% CPU load (one core) when processing in real time
+Max output level: 0.672427 (-3.447099 dB)
+
+Writing output to C:\Users\ReaP\AppData\Local\Temp\testout.wav

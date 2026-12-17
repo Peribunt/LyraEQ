@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Equalizer APO Studio</title>
+  <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./room-window.css">
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand-block">
+      <div class="brand-mark" aria-hidden="true">
+        <span></span><span></span><span></span><span></span><span></span>
+      </div>
+      <div>
+        <h1>Equalizer APO <span>Studio</span></h1>
+        <p>Local audio configuration console</p>
+      </div>
+    </div>
+    <div class="header-badges" aria-label="Live equalizer summary">
+      <div class="status-badge">
+        <span class="badge-label">Bands</span>
+        <strong id="header-band-count">0 bands</strong>
+      </div>
+      <div class="status-badge">
+        <span class="badge-label">Processing</span>
+        <strong id="header-bypass-status">Active</strong>
+      </div>
+    </div>
+  </header>
+
+  <section class="connection-strip" aria-label="Configuration file status">
+    <div class="target-path-block">
+      <span class="strip-label">Target</span>
+      <span id="target-path" class="target-path" title="Waiting for server">Waiting for server</span>
+    </div>
+    <div class="write-status-block">
+      <span class="strip-label">Config</span>
+      <span id="write-status" class="write-status" role="status">Connecting…</span>
+      <span class="status-dot" id="write-status-dot" aria-hidden="true"></span>
+    </div>
+    <div class="last-write-block">
+      <span class="strip-label">Last write</span>
+      <span id="last-write">Unknown</span>
+    </div>
+  </section>
+
+  <div id="notice" class="notice" role="status" aria-live="polite" hidden>
+    <span id="notice-text"></span>
+    <button id="notice-close" class="icon-button" type="button" aria-label="Dismiss notification">×</button>
+  </div>
+
+  <main class="workspace">
+    <div class="primary-column">
+      <section class="panel graph-panel" aria-labelledby="graph-title">
+        <div class="panel-header">
+          <div>
+            <h2 id="graph-title">Frequency response</h2>
+            <p>Live filter magnitude · 20 Hz–20 kHz</p>
+          </div>
+          <span id="graph-range-label" class="subtle-label">±12 dB</span>
+        </div>
+        <div class="graph-container">
+          <canvas id="response-graph" tabindex="0" role="img" aria-label="Interactive equalizer frequency response graph" aria-describedby="graph-help"></canvas>
+        </div>
+        <div class="graph-footer">
+          <p id="graph-help">Drag a node to adjust frequency and gain. Scroll over a node to adjust Q. Double-click to add a band at that point; + Add band spaces all bands evenly across 20 Hz–20 kHz. Ctrl+Z undoes the last EQ change.</p>
+          <span class="axis-unit">dB / Hz</span>
+        </div>
+      </section>
+
+      <section class="panel bands-panel" aria-labelledby="bands-title">
+        <div class="panel-header compact-header">
+          <div>
+            <h2 id="bands-title">Filter bands</h2>
+            <p>Select a row to edit its precise settings</p>
+          </div>
+          <button id="add-band" class="button primary" type="button" title="Add a peaking band and distribute all bands evenly across 20 Hz–20 kHz">+ Add band</button>
+        </div>
+        <div class="table-scroller" tabindex="0" aria-label="Filter bands table">
+          <table class="bands-table">
+            <thead>
+              <tr>
+                <th scope="col" class="index-column">#</th>
+                <th scope="col">On</th>
+                <th scope="col">Type</th>
+                <th scope="col">Frequency <span>Hz</span></th>
+                <th scope="col">Gain <span>dB</span></th>
+                <th scope="col">Q</th>
+              </tr>
+            </thead>
+            <tbody id="bands-table-body"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
+    <aside class="side-column">
+      <section class="panel editor-panel" aria-labelledby="editor-title">
+        <div class="panel-header compact-header">
+          <div>
+            <h2 id="editor-title">Selected band</h2>
+            <p id="selected-band-label">No band selected</p>
+          </div>
+        </div>
+        <fieldset id="band-editor-fields" class="editor-grid" disabled>
+          <label class="toggle-field enabled-field">
+            <input id="editor-enabled" type="checkbox">
+            <span>Band enabled</span>
+          </label>
+          <label class="field full-field">
+            <span>Filter type</span>
+            <select id="editor-type">
+              <option value="PK">Peaking (PK)</option>
+              <option value="LSC">Low shelf (LSC)</option>
+              <option value="HSC">High shelf (HSC)</option>
+              <option value="LPQ">Low pass Q (LPQ)</option>
+              <option value="HPQ">High pass Q (HPQ)</option>
+              <option value="BP">Band pass (BP)</option>
+              <option value="NO">Notch (NO)</option>
+              <option value="AP">All pass (AP)</option>
+            </select>
+          </label>
+          <label class="field full-field">
+            <span>Frequency <small>Hz</small></span>
+            <input id="editor-frequency" type="number" min="20" max="20000" step="0.1" inputmode="decimal">
+          </label>
+          <label class="field">
+            <span>Gain <small>dB</small></span>
+            <input id="editor-gain" type="number" min="-60" max="60" step="0.1" inputmode="decimal">
+          </label>
+          <label class="field">
+            <span>Q factor</span>
+            <input id="editor-q" type="number" min="0.01" max="100" step="0.01" inputmode="decimal">
+          </label>
+        </fieldset>
+        <button id="delete-band" class="button danger full-width" type="button" disabled>Delete selected band</button>
+      </section>
+
+      <section class="panel master-panel" aria-labelledby="master-title">
+        <div class="panel-header compact-header">
+          <div>
+            <h2 id="master-title">Master</h2>
+            <p>Output level and processing</p>
+          </div>
+        </div>
+        <div class="master-controls">
+          <div class="field preamp-field">
+            <div class="field-label-row">
+              <label for="preamp-number">Preamp <small>dB</small></label>
+              <input id="preamp-number" type="number" min="-60" max="60" step="0.1" inputmode="decimal" aria-label="Preamp in decibels">
+            </div>
+            <input id="preamp-slider" class="preamp-slider" type="range" min="-60" max="60" step="0.1" aria-label="Preamp slider in decibels">
+            <div class="range-endpoints" aria-hidden="true"><span>−60</span><span>0</span><span>+60</span></div>
+          </div>
+          <label class="toggle-field bypass-field">
+            <input id="master-bypass" type="checkbox">
+            <span>Bypass all filters</span>
+          </label>
+          <label class="field">
+            <span>Graph range</span>
+            <select id="graph-range">
+              <option value="12">±12 dB</option>
+              <option value="24">±24 dB</option>
+              <option value="48">±48 dB</option>
+            </select>
+          </label>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="presets-title">
+        <div class="panel-header compact-header">
+          <div>
+            <h2 id="presets-title">Presets</h2>
+            <p>Replace all bands with a starting point</p>
+          </div>
+        </div>
+        <label class="field">
+          <span>Starting point</span>
+          <select id="preset-select">
+            <option value="flat">Flat</option>
+            <option value="bass">Bass Boost</option>
+            <option value="vocal">Vocal Presence</option>
+            <option value="loudness">Loudness</option>
+            <option value="room">Large Room EQ</option>
+          </select>
+        </label>
+        <button id="apply-preset" class="button full-width" type="button">Apply preset</button>
+      </section>
+
+      <section class="panel room-launch-panel" aria-labelledby="room-simulator-title">
+        <div class="panel-header compact-header">
+          <div>
+            <h2 id="room-simulator-title">Room simulation</h2>
+            <p>Model room acoustics, early reflections and stereo BRIR</p>
+          </div>
+        </div>
+        <button id="open-room-simulator" class="button full-width" type="button">Room simulator</button>
+      </section>
+
+      <section class="panel" aria-labelledby="data-title">
+        <div class="panel-header compact-header">
+          <div>
+            <h2 id="data-title">Session &amp; data</h2>
+            <p>Local presets and configuration actions</p>
+          </div>
+        </div>
+        <div class="button-grid">
+          <button id="import-state" class="button" type="button">Import JSON</button>
+          <button id="export-state" class="button" type="button">Export JSON</button>
+        </div>
+        <input id="import-file" type="file" accept="application/json,.json" hidden>
+        <button id="copy-config" class="button full-width" type="button">Copy generated config</button>
+        <div class="destructive-actions">
+          <button id="reset-state" class="button danger" type="button">Reset all…</button>
+          <button id="restore-backup" class="button danger" type="button" hidden disabled>Restore backup…</button>
+        </div>
+      </section>
+    </aside>
+  </main>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

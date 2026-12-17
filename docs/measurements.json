@@ -1,0 +1,962 @@
+{
+  "generatedAt": "2026-12-16T21:48:19.300Z",
+  "baseline": "C:\\Users\\ReaP\\EqualizerAPO-Enhanced\\build\\baseline\\Benchmark.exe",
+  "optimized": "C:\\Users\\ReaP\\EqualizerAPO-Enhanced\\build\\optimized\\Benchmark.exe",
+  "repeats": 3,
+  "timing": [
+    {
+      "name": "default_install_480",
+      "baselineCpuPct": 0.16,
+      "optimizedCpuPct": 0.09,
+      "speedup": 1.777777777777778,
+      "baselineElapsedMs": 32.503,
+      "optimizedElapsedMs": 17.330000000000002,
+      "baselineLoadMs": 7.3889,
+      "optimizedLoadMs": 7.2588,
+      "baselineMaxOut": 0.82935,
+      "optimizedMaxOut": 0.82935,
+      "baselineClipped": 0,
+      "optimizedClipped": 0,
+      "baselineRawCpu": [
+        0.16,
+        0.16,
+        0.16
+      ],
+      "optimizedRawCpu": [
+        0.09,
+        0.09,
+        0.09
+      ]
+    },
+    {
+      "name": "pk10_stereo_480",
+      "baselineCpuPct": 0.11,
+      "optimizedCpuPct": 0.06,
+      "speedup": 1.8333333333333335,
+      "baselineElapsedMs": 22.363999999999997,
+      "optimizedElapsedMs": 11.88,
+      "baselineLoadMs": 0.9534,
+      "optimizedLoadMs": 0.8466,
+      "baselineMaxOut": 0.546857,
+      "optimizedMaxOut": 0.546857,
+      "baselineClipped": 0,
+      "optimizedClipped": 0,
+      "baselineRawCpu": [
+        0.11,
+        0.11,
+        0.11
+      ],
+      "optimizedRawCpu": [
+        0.06,
+        0.06,
+        0.06
+      ]
+    },
+    {
+      "name": "pk100_stereo_480",
+      "baselineCpuPct": 1.15,
+      "optimizedCpuPct": 0.59,
+      "speedup": 1.9491525423728813,
+      "baselineElapsedMs": 229.426,
+      "optimizedElapsedMs": 118.893,
+      "baselineLoadMs": 3.1204,
+      "optimizedLoadMs": 2.997,
+      "baselineMaxOut": 0.54991,
+      "optimizedMaxOut": 0.54991,
+      "baselineClipped": 0,
+      "optimizedClipped": 0,
+      "baselineRawCpu": [
+        1.15,
+        1.14,
+        1.19
+      ],
+      "optimizedRawCpu": [
+        0.59,
+        0.59,
+        0.6
+      ]
+    },
+    {
+      "name": "pk1000_stereo_480",
+      "baselineCpuPct": 10.84,
+      "optimizedCpuPct": 5.86,
+      "speedup": 1.849829351535836,
+      "baselineElapsedMs": 2167.729,
+      "optimizedElapsedMs": 1171.7040000000002,
+      "baselineLoadMs": 22.0305,
+      "optimizedLoadMs": 25.1914,
+      "baselineMaxOut": 0.517597,
+      "optimizedMaxOut": 0.517597,
+      "baselineClipped": 0,
+      "optimizedClipped": 0,
+      "baselineRawCpu": [
+        11.16,
+        10.8,
+        10.84
+      ],
+      "optimizedRawCpu": [
+        5.78,
+        6.25,
+        5.86
+      ]
+    },
+    {
+      "name": "graphic64_stereo_480",
+      "baselineCpuPct": 0.14,
+      "optimizedCpuPct": 0.07,
+      "speedup": 2,
+      "baselineElapsedMs": 28.223000000000003,
+      "optimizedElapsedMs": 14.88,
+      "baselineLoadMs": 7.207,
+      "optimizedLoadMs": 6.9511,
+      "baselineMaxOut": 0.793432,
+      "optimizedMaxOut": 0.793432,
+      "baselineClipped": 0,
+      "optimizedClipped": 0,
+      "baselineRawCpu": [
+        0.14,
+        0.14,
+        0.14
+      ],
+      "optimizedRawCpu": [
+        0.07,
+        0.07,
+        0.08
+      ]
+    },
+    {
+      "name": "mix_all_stereo_480",
+      "baselineCpuPct": 0.21,
+      "optimizedCpuPct": 0.11,
+      "speedup": 1.909090909090909,
+      "baselineElapsedMs": 42.022,
+      "optimizedElapsedMs": 22.278,
+      "baselineLoadMs": 6.7452,
+      "optimizedLoadMs": 6.6719,
+      "baselineMaxOut": 0.460902,
+      "optimizedMaxOut": 0.460902,
+      "baselineClipped": 0,
+      "optimizedClipped": 0,
+      "baselineRawCpu": [
+        0.21,
+        0.22,
+        0.21
+      ],
+      "optimizedRawCpu": [
+        0.12,
+        0.11,
+        0.11
+      ]
+    },
+    {
+      "name": "conv_short_stereo_480",
+      "baselineCpuPct": 0.12,
+      "optimizedCpuPct": 0.06,
+      "speedup": 2,
+      "baselineElapsedMs": 23.975,
+      "optimizedElapsedMs": 12.667,
+      "baselineLoadMs": 6.185,
+      "optimizedLoadMs": 6.0953,
+      "baselineMaxOut": 0.415775,
+      "optimizedMaxOut": 0.415775,
+      "baselineClipped": 0,
+      "optimizedClipped": 0,
+      "baselineRawCpu": [
+        0.12,
+        0.12,
+        0.12
+      ],
+      "optimizedRawCpu": [
+        0.06,
+        0.06,
+        0.06
+      ]
+    },
+    {
+      "name": "conv_3s_stereo_480",
+      "baselineCpuPct": 0.89,
+      "optimizedCpuPct": 0.14,
+      "speedup": 6.357142857142857,
+      "baselineElapsedMs": 177.564,
+      "optimizedElapsedMs": 27.955000000000002,
+      "baselineLoadMs": 9.1541,
+      "optimizedLoadMs": 12.3688,
+      "baselineMaxOut": 1.005017,
+      "optimizedMaxOut": 1.005017,
+      "baselineClipped": 2,
+      "optimizedClipped": 2,
+      "baselineRawCpu": [
+        0.96,
+        0.87,
+        0.89
+      ],
+      "optimizedRawCpu": [
+        0.14,
+        0.14,
+        0.14
+      ]
+    },
+    {
+      "name": "conv_5s_stereo_480",
+      "baselineCpuPct": 1.39,
+      "optimizedCpuPct": 0.18,
+      "speedup": 7.722222222222222,
+      "baselineElapsedMs": 277.23900000000003,
+      "optimizedElapsedMs": 36.884,
+      "baselineLoadMs": 10.3016,
+      "optimizedLoadMs": 14.5987,
+      "baselineMaxOut": 1.112482,
+      "optimizedMaxOut": 1.112482,
+      "baselineClipped": 24,
+      "optimizedClipped": 24,
+      "baselineRawCpu": [
+        1.38,
+        1.54,
+        1.39
+      ],
+      "optimizedRawCpu": [
+        0.18,
+        0.19,
+        0.17
+      ]
+    },
+    {
+      "name": "conv_3s_stereo_960",
+      "baselineCpuPct": 0.51,
+      "optimizedCpuPct": 0.13,
+      "speedup": 3.923076923076923,
+      "baselineElapsedMs": 102.133,
+      "optimizedElapsedMs": 26.467000000000002,
+      "baselineLoadMs": 8.6633,
+      "optimizedLoadMs": 13.4737,
+      "baselineMaxOut": 1.005017,
+      "optimizedMaxOut": 1.005017,
+      "baselineClipped": 2,
+      "optimizedClipped": 2,
+      "baselineRawCpu": [
+        0.45,
+        0.51,
+        0.52
+      ],
+      "optimizedRawCpu": [
+        0.13,
+        0.12,
+        0.13
+      ]
+    },
+    {
+      "name": "conv_5s_stereo_960",
+      "baselineCpuPct": 0.8,
+      "optimizedCpuPct": 0.16,
+      "speedup": 5,
+      "baselineElapsedMs": 159.207,
+      "optimizedElapsedMs": 32.744,
+      "baselineLoadMs": 10.4207,
+      "optimizedLoadMs": 16.1677,
+      "baselineMaxOut": 1.112482,
+      "optimizedMaxOut": 1.112482,
+      "baselineClipped": 24,
+      "optimizedClipped": 24,
+      "baselineRawCpu": [
+        0.82,
+        0.8,
+        0.75
+      ],
+      "optimizedRawCpu": [
+        0.16,
+        0.16,
+        0.17
+      ]
+    },
+    {
+      "name": "conv_3s_8ch_480",
+      "baselineCpuPct": 6.3,
+      "optimizedCpuPct": 0.81,
+      "speedup": 7.777777777777777,
+      "baselineElapsedMs": 1259.509,
+      "optimizedElapsedMs": 162.487,
+      "baselineLoadMs": 15.224,
+      "optimizedLoadMs": 22.0598,
+      "baselineMaxOut": 1.498094,
+      "optimizedMaxOut": 1.498094,
+      "baselineClipped": 2963,
+      "optimizedClipped": 2963,
+      "baselineRawCpu": [
+        5.41,
+        6.3,
+        6.69
+      ],
+      "optimizedRawCpu": [
+        0.89,
+        0.77,
+        0.81
+      ]
+    },
+    {
+      "name": "pk10_8ch_480",
+      "baselineCpuPct": 0.45,
+      "optimizedCpuPct": 0.16,
+      "speedup": 2.8125,
+      "baselineElapsedMs": 90.419,
+      "optimizedElapsedMs": 32.715,
+      "baselineLoadMs": 1.1599,
+      "optimizedLoadMs": 1.0887,
+      "baselineMaxOut": 0.546857,
+      "optimizedMaxOut": 0.546857,
+      "baselineClipped": 0,
+      "optimizedClipped": 0,
+      "baselineRawCpu": [
+        0.45,
+        0.47,
+        0.45
+      ],
+      "optimizedRawCpu": [
+        0.17,
+        0.16,
+        0.16
+      ]
+    },
+    {
+      "name": "iir_stereo_480",
+      "baselineCpuPct": 0.09,
+      "optimizedCpuPct": 0.04,
+      "speedup": 2.25,
+      "baselineElapsedMs": 17.535999999999998,
+      "optimizedElapsedMs": 8.906,
+      "baselineLoadMs": 0.9041,
+      "optimizedLoadMs": 0.7836,
+      "baselineMaxOut": 0.501023,
+      "optimizedMaxOut": 0.501023,
+      "baselineClipped": 0,
+      "optimizedClipped": 0,
+      "baselineRawCpu": [
+        0.08,
+        0.1,
+        0.09
+      ],
+      "optimizedRawCpu": [
+        0.05,
+        0.04,
+        0.04
+      ]
+    },
+    {
+      "name": "iir_8ch_480",
+      "baselineCpuPct": 0.35,
+      "optimizedCpuPct": 0.12,
+      "speedup": 2.9166666666666665,
+      "baselineElapsedMs": 70.024,
+      "optimizedElapsedMs": 23.035,
+      "baselineLoadMs": 1.1688,
+      "optimizedLoadMs": 0.8798,
+      "baselineMaxOut": 0.501023,
+      "optimizedMaxOut": 0.501023,
+      "baselineClipped": 0,
+      "optimizedClipped": 0,
+      "baselineRawCpu": [
+        0.34,
+        0.38,
+        0.35
+      ],
+      "optimizedRawCpu": [
+        0.12,
+        0.11,
+        0.12
+      ]
+    }
+  ],
+  "nullTests": [
+    {
+      "name": "pk10_noise",
+      "config": "eq_pk10_stereo.txt",
+      "input": "noise_stereo_2s.wav",
+      "batch": "480",
+      "pass": true,
+      "bitExact": true,
+      "comparison": {
+        "compatible": true,
+        "channels": 2,
+        "sampleRate": 48000,
+        "samples": 192000,
+        "peakRef": 0.06404297798871994,
+        "peakTest": 0.06404297798871994,
+        "maxAbsDiff": 0,
+        "maxAbsDiffAtSample": -1,
+        "rmsDiff": 0,
+        "rmsRef": 0.03422697162530984,
+        "nullResidualDb": -570.687369496284
+      },
+      "stderr": ""
+    },
+    {
+      "name": "pk100_noise",
+      "config": "eq_pk100_stereo.txt",
+      "input": "noise_stereo_2s.wav",
+      "batch": "480",
+      "pass": true,
+      "bitExact": true,
+      "comparison": {
+        "compatible": true,
+        "channels": 2,
+        "sampleRate": 48000,
+        "samples": 192000,
+        "peakRef": 0.06603764742612839,
+        "peakTest": 0.06603764742612839,
+        "maxAbsDiff": 0,
+        "maxAbsDiffAtSample": -1,
+        "rmsDiff": 0,
+        "rmsRef": 0.034862257061156796,
+        "nullResidualDb": -570.8471100177709
+      },
+      "stderr": ""
+    },
+    {
+      "name": "pk1000_noise",
+      "config": "eq_pk1000_stereo.txt",
+      "input": "noise_stereo_2s.wav",
+      "batch": "480",
+      "pass": true,
+      "bitExact": true,
+      "comparison": {
+        "compatible": true,
+        "channels": 2,
+        "sampleRate": 48000,
+        "samples": 192000,
+        "peakRef": 0.06144249066710472,
+        "peakTest": 0.06144249066710472,
+        "maxAbsDiff": 0,
+        "maxAbsDiffAtSample": -1,
+        "rmsDiff": 0,
+        "rmsRef": 0.034758457866995725,
+        "nullResidualDb": -570.82120999609
+      },
+      "stderr": ""
+    },
+    {
+      "name": "graphic64_noise",
+      "config": "eq_graphic64.txt",
+      "input": "noise_stereo_2s.wav",
+      "batch": "480",
+      "pass": true,
+      "bitExact": false,
+      "comparison": {
+        "compatible": true,
+        "channels": 2,
+        "sampleRate": 48000,
+        "samples": 192000,
+        "peakRef": 0.1092037782073021,
+        "peakTest": 0.1092037782073021,
+        "maxAbsDiff": 2.9802322387695312e-8,
+        "maxAbsDiffAtSample": 6895,
+        "rmsDiff": 5.2180085161294605e-9,
+        "rmsRef": 0.04030790982582678,
+        "nullResidualDb": -137.75770989508058
+      },
+      "stderr": ""
+    },
+    {
+      "name": "mix_all_noise",
+      "config": "mix_all_stereo.txt",
+      "input": "noise_stereo_2s.wav",
+      "batch": "480",
+      "pass": true,
+      "bitExact": false,
+      "comparison": {
+        "compatible": true,
+        "channels": 2,
+        "sampleRate": 48000,
+        "samples": 192000,
+        "peakRef": 0.05110815167427063,
+        "peakTest": 0.05110815167427063,
+        "maxAbsDiff": 3.725290298461914e-9,
+        "maxAbsDiffAtSample": 492,
+        "rmsDiff": 6.913340040977631e-10,
+        "rmsRef": 0.023567207958887514,
+        "nullResidualDb": -150.65240430744018
+      },
+      "stderr": ""
+    },
+    {
+      "name": "conv_short_impulse",
+      "config": "conv_short_stereo.txt",
+      "input": "impulse_stereo_2s.wav",
+      "batch": "480",
+      "pass": true,
+      "bitExact": true,
+      "comparison": {
+        "compatible": true,
+        "channels": 2,
+        "sampleRate": 48000,
+        "samples": 192000,
+        "peakRef": 0.1758694350719452,
+        "peakTest": 0.1758694350719452,
+        "maxAbsDiff": 0,
+        "maxAbsDiffAtSample": -1,
+        "rmsDiff": 0,
+        "rmsRef": 0.0006388368662878836,
+        "nullResidualDb": -536.1077994130549
+      },
+      "stderr": ""
+    },
+    {
+      "name": "conv_short_noise",
+      "config": "conv_short_stereo.txt",
+      "input": "noise_stereo_2s.wav",
+      "batch": "480",
+      "pass": true,
+      "bitExact": false,
+      "comparison": {
+        "compatible": true,
+        "channels": 2,
+        "sampleRate": 48000,
+        "samples": 192000,
+        "peakRef": 0.04682789742946625,
+        "peakTest": 0.04682789742946625,
+        "maxAbsDiff": 1.1175870895385742e-8,
+        "maxAbsDiffAtSample": 24606,
+        "rmsDiff": 1.6175019964726993e-9,
+        "rmsRef": 0.012107738909115427,
+        "nullResidualDb": -137.48436443770981
+      },
+      "stderr": ""
+    },
+    {
+      "name": "conv_3s_impulse",
+      "config": "conv_3s_stereo.txt",
+      "input": "impulse_stereo_2s.wav",
+      "batch": "480",
+      "pass": true,
+      "bitExact": false,
+      "comparison": {
+        "compatible": true,
+        "channels": 2,
+        "sampleRate": 48000,
+        "samples": 192000,
+        "peakRef": 0.17583203315734863,
+        "peakTest": 0.17583203315734863,
+        "maxAbsDiff": 1.4901161193847656e-8,
+        "maxAbsDiffAtSample": 144000,
+        "rmsDiff": 1.356347996154899e-10,
+        "rmsRef": 0.000849012198398494,
+        "nullResidualDb": -135.9308560003741
+      },
+      "stderr": ""
+    },
+    {
+      "name": "conv_3s_noise",
+      "config": "conv_3s_stereo.txt",
+      "input": "noise_stereo_2s.wav",
+      "batch": "480",
+      "pass": true,
+      "bitExact": false,
+      "comparison": {
+        "compatible": true,
+        "channels": 2,
+        "sampleRate": 48000,
+        "samples": 192000,
+        "peakRef": 0.08690258115530014,
+        "peakTest": 0.08690256625413895,
+        "maxAbsDiff": 2.9802322387695312e-8,
+        "maxAbsDiffAtSample": 162754,
+        "rmsDiff": 3.814760464185839e-9,
+        "rmsRef": 0.015197452088976075,
+        "nullResidualDb": -132.0060701983206
+      },
+      "stderr": ""
+    },
+    {
+      "name": "conv_5s_noise",
+      "config": "conv_5s_stereo.txt",
+      "input": "noise_stereo_2s.wav",
+      "batch": "480",
+      "pass": true,
+      "bitExact": false,
+      "comparison": {
+        "compatible": true,
+        "channels": 2,
+        "sampleRate": 48000,
+        "samples": 192000,
+        "peakRef": 0.07063743472099304,
+        "peakTest": 0.07063742727041245,
+        "maxAbsDiff": 1.4901161193847656e-8,
+        "maxAbsDiffAtSample": 31766,
+        "rmsDiff": 2.73372732595139e-9,
+        "rmsRef": 0.01521433986034243,
+        "nullResidualDb": -134.90995838852035
+      },
+      "stderr": ""
+    },
+    {
+      "name": "conv_3s_8ch_noise",
+      "config": "conv_3s_8ch.txt",
+      "input": "noise_8ch_2s.wav",
+      "batch": "480",
+      "pass": true,
+      "bitExact": false,
+      "comparison": {
+        "compatible": true,
+        "channels": 8,
+        "sampleRate": 48000,
+        "samples": 768000,
+        "peakRef": 0.11677487194538116,
+        "peakTest": 0.11677488684654236,
+        "maxAbsDiff": 4.470348358154297e-8,
+        "maxAbsDiffAtSample": 726200,
+        "rmsDiff": 4.0543406428836946e-9,
+        "rmsRef": 0.0123089945446866,
+        "nullResidualDb": -129.64604688395784
+      },
+      "stderr": ""
+    },
+    {
+      "name": "pk10_noise_960",
+      "config": "eq_pk10_stereo.txt",
+      "input": "noise_stereo_2s.wav",
+      "batch": "960",
+      "pass": true,
+      "bitExact": true,
+      "comparison": {
+        "compatible": true,
+        "channels": 2,
+        "sampleRate": 48000,
+        "samples": 192000,
+        "peakRef": 0.06404297798871994,
+        "peakTest": 0.06404297798871994,
+        "maxAbsDiff": 0,
+        "maxAbsDiffAtSample": -1,
+        "rmsDiff": 0,
+        "rmsRef": 0.03422697162530984,
+        "nullResidualDb": -570.687369496284
+      },
+      "stderr": ""
+    },
+    {
+      "name": "conv_3s_noise_960",
+      "config": "conv_3s_stereo.txt",
+      "input": "noise_stereo_2s.wav",
+      "batch": "960",
+      "pass": true,
+      "bitExact": false,
+      "comparison": {
+        "compatible": true,
+        "channels": 2,
+        "sampleRate": 48000,
+        "samples": 192000,
+        "peakRef": 0.08690258115530014,
+        "peakTest": 0.08690257370471954,
+        "maxAbsDiff": 2.9802322387695312e-8,
+        "maxAbsDiffAtSample": 156638,
+        "rmsDiff": 3.4941846831540146e-9,
+        "rmsRef": 0.015197451932654607,
+        "nullResidualDb": -132.76849845610624
+      },
+      "stderr": ""
+    },
+    {
+      "name": "pk10_8ch_noise",
+      "config": "eq_pk10_stereo.txt",
+      "input": "noise_8ch_2s.wav",
+      "batch": "480",
+      "pass": true,
+      "bitExact": true,
+      "comparison": {
+        "compatible": true,
+        "channels": 8,
+        "sampleRate": 48000,
+        "samples": 768000,
+        "peakRef": 0.06408524513244629,
+        "peakTest": 0.06408524513244629,
+        "maxAbsDiff": 0,
+        "maxAbsDiffAtSample": -1,
+        "rmsDiff": 0,
+        "rmsRef": 0.034251010867787396,
+        "nullResidualDb": -570.6934678715023
+      },
+      "stderr": ""
+    },
+    {
+      "name": "pk100_8ch_noise",
+      "config": "eq_pk100_stereo.txt",
+      "input": "noise_8ch_2s.wav",
+      "batch": "480",
+      "pass": true,
+      "bitExact": true,
+      "comparison": {
+        "compatible": true,
+        "channels": 8,
+        "sampleRate": 48000,
+        "samples": 768000,
+        "peakRef": 0.06570825725793839,
+        "peakTest": 0.06570825725793839,
+        "maxAbsDiff": 0,
+        "maxAbsDiffAtSample": -1,
+        "rmsDiff": 0,
+        "rmsRef": 0.0348833008177777,
+        "nullResidualDb": -570.85235146278
+      },
+      "stderr": ""
+    },
+    {
+      "name": "iir_stereo_noise",
+      "config": "eq_iir_stereo.txt",
+      "input": "noise_stereo_2s.wav",
+      "batch": "480",
+      "pass": true,
+      "bitExact": true,
+      "comparison": {
+        "compatible": true,
+        "channels": 2,
+        "sampleRate": 48000,
+        "samples": 192000,
+        "peakRef": 0.013177497312426567,
+        "peakTest": 0.013177497312426567,
+        "maxAbsDiff": 0,
+        "maxAbsDiffAtSample": -1,
+        "rmsDiff": 0,
+        "rmsRef": 0.003667165880006012,
+        "nullResidualDb": -551.2866111042674
+      },
+      "stderr": ""
+    },
+    {
+      "name": "iir_8ch_noise",
+      "config": "eq_iir_stereo.txt",
+      "input": "noise_8ch_2s.wav",
+      "batch": "480",
+      "pass": true,
+      "bitExact": true,
+      "comparison": {
+        "compatible": true,
+        "channels": 8,
+        "sampleRate": 48000,
+        "samples": 768000,
+        "peakRef": 0.015086041763424873,
+        "peakTest": 0.015086041763424873,
+        "maxAbsDiff": 0,
+        "maxAbsDiffAtSample": -1,
+        "rmsDiff": 0,
+        "rmsRef": 0.0037117784042722305,
+        "nullResidualDb": -551.3916408128198
+      },
+      "stderr": ""
+    }
+  ],
+  "dispatchTests": [
+    {
+      "name": "pk10_dispatch",
+      "level": "sse2",
+      "pass": true,
+      "comparison": {
+        "compatible": true,
+        "channels": 2,
+        "sampleRate": 48000,
+        "samples": 192000,
+        "peakRef": 0.06404297798871994,
+        "peakTest": 0.06404297798871994,
+        "maxAbsDiff": 0,
+        "maxAbsDiffAtSample": -1,
+        "rmsDiff": 0,
+        "rmsRef": 0.03422697162530984,
+        "nullResidualDb": -570.687369496284
+      }
+    },
+    {
+      "name": "pk10_dispatch",
+      "level": "avx2",
+      "pass": true,
+      "comparison": {
+        "compatible": true,
+        "channels": 2,
+        "sampleRate": 48000,
+        "samples": 192000,
+        "peakRef": 0.06404297798871994,
+        "peakTest": 0.06404297798871994,
+        "maxAbsDiff": 0,
+        "maxAbsDiffAtSample": -1,
+        "rmsDiff": 0,
+        "rmsRef": 0.03422697162530984,
+        "nullResidualDb": -570.687369496284
+      }
+    },
+    {
+      "name": "pk10_dispatch",
+      "level": "avx512",
+      "pass": true,
+      "comparison": {
+        "compatible": true,
+        "channels": 2,
+        "sampleRate": 48000,
+        "samples": 192000,
+        "peakRef": 0.06404297798871994,
+        "peakTest": 0.06404297798871994,
+        "maxAbsDiff": 0,
+        "maxAbsDiffAtSample": -1,
+        "rmsDiff": 0,
+        "rmsRef": 0.03422697162530984,
+        "nullResidualDb": -570.687369496284
+      }
+    },
+    {
+      "name": "iir_dispatch",
+      "level": "sse2",
+      "pass": true,
+      "comparison": {
+        "compatible": true,
+        "channels": 2,
+        "sampleRate": 48000,
+        "samples": 192000,
+        "peakRef": 0.013177497312426567,
+        "peakTest": 0.013177497312426567,
+        "maxAbsDiff": 0,
+        "maxAbsDiffAtSample": -1,
+        "rmsDiff": 0,
+        "rmsRef": 0.003667165880006012,
+        "nullResidualDb": -551.2866111042674
+      }
+    },
+    {
+      "name": "iir_dispatch",
+      "level": "avx2",
+      "pass": true,
+      "comparison": {
+        "compatible": true,
+        "channels": 2,
+        "sampleRate": 48000,
+        "samples": 192000,
+        "peakRef": 0.013177497312426567,
+        "peakTest": 0.013177497312426567,
+        "maxAbsDiff": 0,
+        "maxAbsDiffAtSample": -1,
+        "rmsDiff": 0,
+        "rmsRef": 0.003667165880006012,
+        "nullResidualDb": -551.2866111042674
+      }
+    },
+    {
+      "name": "iir_dispatch",
+      "level": "avx512",
+      "pass": true,
+      "comparison": {
+        "compatible": true,
+        "channels": 2,
+        "sampleRate": 48000,
+        "samples": 192000,
+        "peakRef": 0.013177497312426567,
+        "peakTest": 0.013177497312426567,
+        "maxAbsDiff": 0,
+        "maxAbsDiffAtSample": -1,
+        "rmsDiff": 0,
+        "rmsRef": 0.003667165880006012,
+        "nullResidualDb": -551.2866111042674
+      }
+    },
+    {
+      "name": "conv3s_dispatch",
+      "level": "sse2",
+      "pass": true,
+      "comparison": {
+        "compatible": true,
+        "channels": 2,
+        "sampleRate": 48000,
+        "samples": 192000,
+        "peakRef": 0.08690256625413895,
+        "peakTest": 0.08690256625413895,
+        "maxAbsDiff": 0,
+        "maxAbsDiffAtSample": -1,
+        "rmsDiff": 0,
+        "rmsRef": 0.01519745203452186,
+        "nullResidualDb": -563.6354156271794
+      }
+    },
+    {
+      "name": "conv3s_dispatch",
+      "level": "avx2",
+      "pass": true,
+      "comparison": {
+        "compatible": true,
+        "channels": 2,
+        "sampleRate": 48000,
+        "samples": 192000,
+        "peakRef": 0.08690256625413895,
+        "peakTest": 0.08690256625413895,
+        "maxAbsDiff": 1.4901161193847656e-8,
+        "maxAbsDiffAtSample": 151796,
+        "rmsDiff": 2.3614678031698693e-9,
+        "rmsRef": 0.01519745203452186,
+        "nullResidualDb": -136.17177505366345
+      }
+    },
+    {
+      "name": "conv3s_dispatch",
+      "level": "avx512",
+      "pass": true,
+      "comparison": {
+        "compatible": true,
+        "channels": 2,
+        "sampleRate": 48000,
+        "samples": 192000,
+        "peakRef": 0.08690256625413895,
+        "peakTest": 0.08690256625413895,
+        "maxAbsDiff": 1.4901161193847656e-8,
+        "maxAbsDiffAtSample": 151796,
+        "rmsDiff": 2.3614678031698693e-9,
+        "rmsRef": 0.01519745203452186,
+        "nullResidualDb": -136.17177505366345
+      }
+    },
+    {
+      "name": "loudness_dispatch",
+      "level": "sse2",
+      "pass": true,
+      "comparison": {
+        "compatible": true,
+        "channels": 2,
+        "sampleRate": 48000,
+        "samples": 192000,
+        "peakRef": 0.00243582995608449,
+        "peakTest": 0.00243582995608449,
+        "maxAbsDiff": 0,
+        "maxAbsDiffAtSample": -1,
+        "rmsDiff": 0,
+        "rmsRef": 0.000723452196823566,
+        "nullResidualDb": -537.1881967950272
+      }
+    },
+    {
+      "name": "loudness_dispatch",
+      "level": "avx2",
+      "pass": true,
+      "comparison": {
+        "compatible": true,
+        "channels": 2,
+        "sampleRate": 48000,
+        "samples": 192000,
+        "peakRef": 0.00243582995608449,
+        "peakTest": 0.00243582995608449,
+        "maxAbsDiff": 0,
+        "maxAbsDiffAtSample": -1,
+        "rmsDiff": 0,
+        "rmsRef": 0.000723452196823566,
+        "nullResidualDb": -537.1881967950272
+      }
+    },
+    {
+      "name": "loudness_dispatch",
+      "level": "avx512",
+      "pass": true,
+      "comparison": {
+        "compatible": true,
+        "channels": 2,
+        "sampleRate": 48000,
+        "samples": 192000,
+        "peakRef": 0.00243582995608449,
+        "peakTest": 0.00243582995608449,
+        "maxAbsDiff": 0,
+        "maxAbsDiffAtSample": -1,
+        "rmsDiff": 0,
+        "rmsRef": 0.000723452196823566,
+        "nullResidualDb": -537.1881967950272
+      }
+    }
+  ]
+}

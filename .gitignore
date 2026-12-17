@@ -1,0 +1,14 @@
+# Rust build outputs
+/studio/target/
+
+# Legacy browser runtime profile/cache (machine-specific)
+/ui/data/edge-profile/
+
+# Visual Studio build intermediates in the EqualizerAPO source tree
+/src/EqualizerAPO/**/x64/
+
+# Local editor / OS files
+.vs/
+*.user
+*.suo
+Thumbs.db

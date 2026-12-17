@@ -1,0 +1,14 @@
+Benchmark 1.4.2
+Run "./Benchmark.exe -h" to show usage info
+
+No input file given, so generating linear sine sweep from 1 to 20000 Hz over 1 seconds
+Generating sweep took 0.0004208 seconds
+
+Loading configuration took 0.4032 ms
+
+Processing 48000 frames from 2 channel(s)
+96000 samples processed in 0.000140 seconds
+This is equivalent to 0.01% CPU load (one core) when processing in real time
+Max output level: 1.000000 (0.000000 dB)
+
+Writing output to C:/Users/ReaP/EqualizerAPO-Enhanced/build/baseline/null-pcm.wav
