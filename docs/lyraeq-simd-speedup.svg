@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="960" height="659" viewBox="0 0 960 659" role="img" aria-labelledby="chart-title chart-desc">
-  <title id="chart-title">Lyra EQ SIMD performance improvement</title>
+  <title id="chart-title">Equalizer APO SIMD performance gains</title>
   <desc id="chart-desc">Horizontal bar chart of measured CPU-load speedup versus baseline for 15 Equalizer APO workloads at 48 kHz. Speedups range from 1.78 times to 7.78 times.</desc>
   <defs>
     <linearGradient id="bar" x1="0" y1="0" x2="1" y2="0">
@@ -12,7 +12,7 @@
     </linearGradient>
   </defs>
   <rect x="1" y="1" width="958" height="657" rx="16" fill="url(#card)" stroke="#417DAF"/>
-  <text x="28" y="42" fill="#F2F7FF" font-family="Segoe UI, Arial, sans-serif" font-size="24" font-weight="700">LyraEQ SIMD performance improvement</text>
+  <text x="28" y="42" fill="#F2F7FF" font-family="Segoe UI, Arial, sans-serif" font-size="24" font-weight="700">Equalizer APO SIMD performance gains</text>
   <text x="28" y="66" fill="#A9C4DD" font-family="Segoe UI, Arial, sans-serif" font-size="13">Measured CPU-load speedup vs. baseline · 48 kHz · median of 3 runs (higher is better)</text>
   <text x="304" y="96" fill="#3882F6" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Speedup (×)</text>
   <line x1="304.0" y1="104" x2="304.0" y2="601" stroke="#417DAF" stroke-width="1"/>

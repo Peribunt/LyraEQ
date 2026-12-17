@@ -60,7 +60,7 @@ Dispatch can be capped for testing with `EAPO_SIMD_LEVEL=scalar|sse2|avx2|avx512
 
 ### Measured results (one-core equivalent CPU, 48 kHz, 3 repeats)
 
-![LyraEQ SIMD performance speedup by workload](docs/lyraeq-simd-speedup.svg)
+![Equalizer APO SIMD performance gains](docs/lyraeq-simd-speedup.svg)
 
 All 17 baseline-vs-optimized float null tests passed (worst max absolute difference `4.47e-8`; PK/IIR bit-exact) and all 12 forced-ISA dispatch checks passed. Full table and details: `docs/measurements.md`.
 
