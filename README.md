@@ -56,17 +56,6 @@ Dispatch can be capped for testing with `EAPO_SIMD_LEVEL=scalar|sse2|avx2|avx512
 
 ### Measured results (one-core equivalent CPU, 48 kHz, 3 repeats)
 
-| Case | Baseline | Optimized | Speedup |
-| --- | ---: | ---: | ---: |
-| Default installed config, stereo 480 | 0.160% | 0.090% | 1.78× |
-| 1000 PK bands, stereo 480 | 10.840% | 5.860% | 1.85× |
-| Graphic EQ 64 points, stereo 480 | 0.140% | 0.070% | 2.00× |
-| 0.25 s room IR, stereo 480 | 0.120% | 0.060% | 2.00× |
-| 3 s room IR, stereo 480 | 0.890% | 0.140% | 6.36× |
-| 5 s room IR, stereo 480 | 1.390% | 0.180% | 7.72× |
-| 3 s room IR, 8 channels, 480 | 6.300% | 0.810% | 7.78× |
-| IIR cascade, 8 channels, 480 | 0.350% | 0.120% | 2.92× |
-
 ![SIMD performance speedup by workload](docs/simd-speedup.svg)
 
 All 17 baseline-vs-optimized float null tests passed (worst max absolute difference `4.47e-8`; PK/IIR bit-exact) and all 12 forced-ISA dispatch checks passed. Full table and details: `docs/measurements.md`.
