@@ -4,7 +4,8 @@
 
 # LyraEQ
 
-Self-contained workspace with a SIMD-optimized EqualizerAPO 1.4.2 source tree, measured Release x64 builds, and a real-time unlimited-band EQ UI.
+A SIMD-optimized EqualizerAPO 1.4.2, real-time lightning fast unlimited-band EQ tool.
+With highly detailed directional audio, and speaker simulation.
 
 ## Features
 
