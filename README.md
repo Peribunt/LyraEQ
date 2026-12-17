@@ -38,6 +38,17 @@ With highly detailed directional audio, and speaker simulation.
 | `docs/room-simulation.md` | Room Simulator physics model, native implementation, workflow, persistence, and limits |
 | `deps/` | Self-contained build dependencies (FFTW, libsndfile, muParserX 3.0.1, TCLAP) |
 
+## SIMD implementation summary
+
+All sample-processing math paths now have runtime-dispatched SIMD fast paths with scalar fallbacks:
+
+- AVX2+FMA / AVX-512F complex frequency-domain MAC and split/gather/clear for partitioned convolution, plus repaired tail-bin coverage.
+- Adaptive `HConvDual` hybrid partitioning for long room impulse responses (3 s / 5 s room IRs): long block `M * S` is chosen from `M = sqrt(H / (2S))`, while short IRs and the 16384-tap Graphic EQ FIR use the single-stage SIMD path. Full blocks run directly in place; staging is only used for a trailing partial block.
+- Cross-channel double-precision SIMD for biquads and arbitrary-order IIR; shared loudness-filter shelves with safe buffer-boundary coefficient updates.
+- SIMD planar float kernels for Preamp, Copy mixes, stereo interleave/deinterleave, configuration crossfades, and silence detection.
+
+Dispatch can be capped for testing with `EAPO_SIMD_LEVEL=scalar|sse2|avx2|avx512` (or `0..3`).
+
 ## Lyra EQ (native Rust)
 
 ```bat
@@ -59,17 +70,6 @@ Capabilities:
 - **Room simulator:** model a rectangular room (dimensions, temperature, wall/floor/ceiling materials, reflection order/time), drag room edges/corners directly or use the 3D perspective viewport (orbit/zoom camera, rigid yaw/pitch/roll room orientation, W/D/H resize handles, and view-frustum inset) plus top-down speaker/listener dragging, inspect Sabine/Eyring RT60, absorption, reflection counts and a simplified ear-resonance curve, synthesize a stereo BRIR for native preview/WAV export (light base ear resonance plus directional front/back pinna cue, head shadow, ITD, and frequency-dependent RT60 echo tail), copy the BRIR convolution circuit snippet, or tick **Apply room circuit to all Equalizer APO audio devices** to write 4-channel per-speaker BRIR convolution (44.1/48/96/192 kHz sample-rate branches) into the active Studio config (EQ edits preserve it, room edits regenerate it, Studio bypass mutes it). State persists in `ui/data/room-state.json` and `ui/data/room-applied.json`; the applied BRIR WAVs live beside the active config (`C:\Program Files\EqualizerAPO\config\room-brir-<rate>.wav`) and are referenced relatively so audiodg/LocalService can read them. Details and limits: `docs/room-simulation.md`.
 
 The UI's preview math mirrors `BiQuad.cpp` / `BiQuadFilterFactory.cpp`; shelf filters are emitted as `LSC`/`HSC` so the preview and the APO use identical Q semantics. Native Rust tests: `cd studio && cargo test`.
-
-## SIMD implementation summary
-
-All sample-processing math paths now have runtime-dispatched SIMD fast paths with scalar fallbacks:
-
-- AVX2+FMA / AVX-512F complex frequency-domain MAC and split/gather/clear for partitioned convolution, plus repaired tail-bin coverage.
-- Adaptive `HConvDual` hybrid partitioning for long room impulse responses (3 s / 5 s room IRs): long block `M * S` is chosen from `M = sqrt(H / (2S))`, while short IRs and the 16384-tap Graphic EQ FIR use the single-stage SIMD path. Full blocks run directly in place; staging is only used for a trailing partial block.
-- Cross-channel double-precision SIMD for biquads and arbitrary-order IIR; shared loudness-filter shelves with safe buffer-boundary coefficient updates.
-- SIMD planar float kernels for Preamp, Copy mixes, stereo interleave/deinterleave, configuration crossfades, and silence detection.
-
-Dispatch can be capped for testing with `EAPO_SIMD_LEVEL=scalar|sse2|avx2|avx512` (or `0..3`).
 
 ### Equalizer APO SIMD performance gains
 
