@@ -15,3 +15,8 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 panic = "abort"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "0.31.1", default-features = false, features = ["wayland", "x11"] }
+rustfft = "6.4"
+tempfile = "3"

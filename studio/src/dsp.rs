@@ -393,7 +393,7 @@ pub fn generate_config(state: &EqState) -> String {
     format!("{}\r\n", lines.join("\r\n"))
 }
 
-fn clamped_nodes(state: &EqState) -> Vec<(f64, f64)> {
+pub(crate) fn clamped_nodes(state: &EqState) -> Vec<(f64, f64)> {
     let mut points: Vec<(f64, f64)> = state
         .bands
         .iter()
@@ -423,7 +423,7 @@ fn clamped_nodes(state: &EqState) -> Vec<(f64, f64)> {
     merged
 }
 
-fn clamped_gain_at(nodes: &[(f64, f64)], frequency: f64) -> f64 {
+pub(crate) fn clamped_gain_at(nodes: &[(f64, f64)], frequency: f64) -> f64 {
     if nodes.is_empty() {
         return 0.0;
     }

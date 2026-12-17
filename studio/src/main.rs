@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+#[cfg(target_os = "linux")]
+mod linux;
 mod dsp;
 mod room_acoustics;
 mod room_audio;
@@ -26,7 +28,7 @@ fn main() -> eframe::Result<()> {
         println!("{}", studio::usage());
         return Ok(());
     }
-    let auto_update = !cli.no_update;
+    let auto_update = cfg!(windows) && !cli.no_update;
     let studio = match Studio::new(cli.config_path, cli.data_dir, cli.no_sync) {
         Ok(studio) => studio,
         Err(error) => {

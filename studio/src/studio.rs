@@ -109,6 +109,8 @@ fn load_saved_rooms(path: &Path) -> Vec<SavedRoom> {
 }
 
 pub struct Studio {
+    #[cfg(target_os = "linux")]
+    pub audio: crate::linux::Audio,
     pub target_path: PathBuf,
     pub backup_path: PathBuf,
     pub data_dir: PathBuf,
@@ -183,6 +185,12 @@ fn write_text_atomic(path: &Path, text: &str) -> Result<(), String> {
 }
 
 pub fn format_local_time() -> String {
+    #[cfg(target_os = "linux")]
+    if let Ok(output) = std::process::Command::new("date").arg("+%F %T").output() {
+        if output.status.success() {
+            return String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        }
+    }
     #[cfg(target_os = "windows")]
     {
         #[repr(C)]
@@ -260,9 +268,18 @@ pub fn resolve_config_path(explicit: Option<PathBuf>) -> PathBuf {
             }
         }
     }
+    #[cfg(target_os = "linux")]
+    return crate::linux::user_dir("XDG_CONFIG_HOME", ".config").join("config.txt");
+    #[cfg(not(target_os = "linux"))]
     PathBuf::from("C:\\Program Files\\EqualizerAPO\\config\\config.txt")
 }
 
+#[cfg(target_os = "linux")]
+fn default_user_data_dir() -> PathBuf {
+    crate::linux::user_dir("XDG_DATA_HOME", ".local/share")
+}
+
+#[cfg(not(target_os = "linux"))]
 fn default_user_data_dir() -> PathBuf {
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
         if !local.is_empty() {
@@ -280,6 +297,7 @@ fn default_user_data_dir() -> PathBuf {
         .join("data")
 }
 
+#[cfg(not(target_os = "linux"))]
 fn find_repo_data_dir() -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
@@ -311,6 +329,7 @@ fn find_repo_data_dir() -> Option<PathBuf> {
     None
 }
 
+#[cfg(not(target_os = "linux"))]
 fn copy_has_existing_data(data_dir: &Path) -> bool {
     data_dir.join("state.json").exists()
         || data_dir.join("room-state.json").exists()
@@ -348,15 +367,23 @@ pub fn parse_cli() -> CliOptions {
 }
 
 pub fn usage() -> &'static str {
+    #[cfg(target_os = "linux")]
+    return "Lyra EQ (Linux)
+Usage: lyra-eq [--config <file>] [--data-dir <dir>] [--no-sync]
+  --config     APO export (default: $XDG_CONFIG_HOME/lyra-eq/config.txt)
+  --data-dir   State and presets (default: $XDG_DATA_HOME/lyra-eq)
+  --no-sync    Skip config sync on startup
+Use Start PipeWire EQ, then route apps to Lyra EQ in your sound settings.";
+    #[cfg(not(target_os = "linux"))]
     "Lyra EQ (native Rust)\n\nUsage: lyra-eq [--config <config.txt>] [--data-dir <dir>] [--no-sync] [--no-update]\n\n  --config     Target Equalizer APO config file (default: registry ConfigPath\\config.txt)\n  --data-dir   Directory for state.json, room-state.json, room-applied.json (default: <repo>\\ui\\data)\n  --no-sync    Do not overwrite the target config on startup\n  --no-update  Skip the automatic update check at startup\n"
 }
 
 impl Studio {
     pub fn new(config_path: Option<PathBuf>, data_dir: Option<PathBuf>, no_sync: bool) -> Result<Studio, String> {
         let target_path = resolve_config_path(config_path);
-        let data_dir = data_dir
-            .or_else(find_repo_data_dir)
-            .unwrap_or_else(default_user_data_dir);
+        #[cfg(not(target_os = "linux"))]
+        let data_dir = data_dir.or_else(find_repo_data_dir);
+        let data_dir = data_dir.unwrap_or_else(default_user_data_dir);
         fs::create_dir_all(&data_dir).map_err(|e| format!("create data dir: {}", e))?;
         let state_path = data_dir.join("state.json");
         let room_state_path = data_dir.join("room-state.json");
@@ -411,6 +438,8 @@ impl Studio {
             room_applied,
             original_mix_enabled,
             original_mix_db,
+            #[cfg(target_os = "linux")]
+            audio: Default::default(),
             brir_files: Vec::new(),
             brir_room_key: None,
             dirty: false,
@@ -528,6 +557,10 @@ impl Studio {
                 &response.speakers[1].left,
                 &response.speakers[1].right,
             ];
+            #[cfg(target_os = "linux")]
+            if rate == 48000 {
+                self.audio.set_room(channels);
+            }
             let bytes = encode_float32_wav(&channels, rate);
             let filename = format!("room-brir-{}.wav", rate);
             let path = target_dir.join(&filename);
@@ -560,7 +593,7 @@ impl Studio {
                 return false;
             }
         }
-        let _ = self.flush_now();
+        self.try_flush();
         true
     }
 
@@ -601,6 +634,8 @@ impl Studio {
         write_text_atomic(&self.state_path, &self.eq.to_json_pretty())?;
         write_text_atomic(&self.room_state_path, &self.room.to_json_pretty())?;
         self.write_room_applied_file()?;
+        #[cfg(target_os = "linux")]
+        self.audio.update(&self.eq, self.room_applied, self.original_mix_db());
         self.last_write = Some(format_local_time());
         self.last_error = None;
         self.dirty = false;
@@ -631,8 +666,7 @@ impl Studio {
         let _ = self.write_room_applied_file();
         self.mark_dirty();
         self.dirty_since = Some(Instant::now() - Duration::from_secs(3600));
-        let _ = self.flush_now();
-        Ok(())
+        self.flush_now()
     }
 
     pub fn set_original_mix(&mut self, enabled: bool, db: f64) {
@@ -768,6 +802,8 @@ impl Studio {
         self.dirty_since = None;
         write_text_atomic(&self.state_path, &self.eq.to_json_pretty())?;
         let _ = self.write_room_applied_file();
+        #[cfg(target_os = "linux")]
+        self.audio.update(&self.eq, self.room_applied, self.original_mix_db());
         self.last_write = Some(format_local_time());
         self.last_error = None;
         self.backup_exists = self.backup_path.exists();
@@ -826,7 +862,9 @@ mod playback {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
+use crate::linux::playback;
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 mod playback {
     use std::path::Path;
     pub fn play_file(_path: &Path) -> Result<(), String> {
@@ -835,7 +873,10 @@ mod playback {
     pub fn stop() {}
 }
 
-pub fn play_preview_wav(path: &Path) -> Result<(), String> {
+pub fn play_preview_wav(path: &Path, _studio: &Studio) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    return playback::play_file(path, _studio.audio.output());
+    #[cfg(not(target_os = "linux"))]
     playback::play_file(path)
 }
 

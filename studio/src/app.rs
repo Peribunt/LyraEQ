@@ -92,6 +92,8 @@ fn expand_eq_includes(
         if include_name.is_empty() {
             continue;
         }
+        #[cfg(target_os = "linux")]
+        let include_name = include_name.replace('\\', "/");
         let include_path = path
             .parent()
             .unwrap_or_else(|| std::path::Path::new("."))
@@ -799,6 +801,9 @@ impl eframe::App for StudioApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        #[cfg(target_os = "linux")]
+        self.studio.audio.stop();
+        crate::studio::stop_preview();
         let _ = self.studio.flush_now();
     }
 }
@@ -820,6 +825,30 @@ impl StudioApp {
             )
             .show(ctx, |ui| {
                 egui::menu::bar(ui, |ui| {
+                    #[cfg(target_os = "linux")]
+                    {
+                        let studio = &mut self.studio;
+                        let mut error = studio.audio.poll_error();
+                        let running = studio.audio.running();
+                        if running {
+                            ctx.request_repaint_after(Duration::from_millis(500));
+                        }
+                        let label = if running { "Stop PipeWire EQ" } else { "Start PipeWire EQ" };
+                        if ui.button(label).on_hover_text("Route apps to Lyra EQ in sound settings. Processed audio goes to the output selected at startup.").clicked() {
+                            if running {
+                                studio.audio.stop();
+                            } else {
+                                let mix = studio.original_mix_db();
+                                match studio.audio.start(&studio.eq, studio.room_applied, mix) {
+                                    Ok(()) => self.notify("Choose Lyra EQ as the output for your apps in sound settings.", false),
+                                    Err(e) => error = Some(e),
+                                }
+                            }
+                        }
+                        if let Some(e) = error {
+                            self.notify(e, true);
+                        }
+                    }
                     ui.menu_button("Import/Export", |ui| {
                         if ui.button("Import Equalizer APO / Peace curve file").clicked() {
                             do_import_curve = true;
