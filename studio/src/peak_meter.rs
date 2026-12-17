@@ -38,6 +38,7 @@ const CAPTURE_BUFFER_HNS: i64 = 1_000_000;
 const CAPTURE_EVENT_TIMEOUT_MS: u32 = 100;
 const METER_FLOOR_DB: f32 = -60.0;
 const METER_DECAY_DB_PER_SEC: f32 = 24.0;
+const METER_HOLD_MS: u64 = 500;
 const CLIP_THRESHOLD: f32 = 0.999;
 const REPAINT_INTERVAL_MS: u64 = 50;
 const METER_WIDTH: f32 = 246.0;
@@ -275,6 +276,7 @@ pub struct PeakMeter {
     joins: Vec<JoinHandle<()>>,
     display_peak: [f32; 2],
     peak_hold: [f32; 2],
+    hold_updated: [Instant; 2],
     clip_hold: [bool; 2],
     error: Option<String>,
     last_update: Instant,
@@ -294,14 +296,16 @@ impl PeakMeter {
         let loopback_join = thread::spawn(move || capture_thread(loopback_shared));
         let apo_shared = Arc::clone(&shared);
         let apo_join = thread::spawn(move || apo_meter_thread(apo_shared));
+        let now = Instant::now();
         Self {
             shared,
             joins: vec![loopback_join, apo_join],
             display_peak: [0.0, 0.0],
             peak_hold: [0.0, 0.0],
+            hold_updated: [now; 2],
             clip_hold: [false, false],
             error: None,
-            last_update: Instant::now(),
+            last_update: now,
             split: false,
             source_is_apo: false,
         }
@@ -332,6 +336,7 @@ impl PeakMeter {
 
     fn reset_hold(&mut self) {
         self.peak_hold = [0.0, 0.0];
+        self.hold_updated = [Instant::now(); 2];
         self.clip_hold = [false, false];
         self.shared.request_reset();
     }
@@ -360,9 +365,15 @@ impl PeakMeter {
                 self.display_peak[channel] * decay
             };
             self.display_peak[channel] = decayed.max(pending[channel]);
-            if pending[channel] > self.peak_hold[channel] {
-                self.peak_hold[channel] = pending[channel];
-            }
+            let (hold, updated) = update_peak_hold(
+                self.peak_hold[channel],
+                pending[channel],
+                self.hold_updated[channel],
+                now,
+                decay,
+            );
+            self.peak_hold[channel] = hold;
+            self.hold_updated[channel] = updated;
             if clip[channel] {
                 self.clip_hold[channel] = true;
             }
@@ -493,7 +504,7 @@ impl PeakMeter {
             "Default-output peak via WASAPI loopback (post-Equalizer APO fallback)."
         };
         let mut tooltip = format!(
-            "{} Current: {}. Max since reset: {}{}. Click to reset peak hold and clip.",
+            "{} Current: {}. Held peak: {}{}. Click to reset peak hold and clip.",
             source_text, current_text, hold_text, clip_text
         );
         if let Some(error) = &self.error {
@@ -556,6 +567,27 @@ impl Drop for PeakMeter {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+fn update_peak_hold(
+    hold: f32,
+    pending: f32,
+    last_peak: Instant,
+    now: Instant,
+    decay: f32,
+) -> (f32, Instant) {
+    if pending > 0.0 && pending >= hold {
+        return (pending, now);
+    }
+    if now.saturating_duration_since(last_peak) >= Duration::from_millis(METER_HOLD_MS) {
+        let decayed = if linear_to_db(hold) <= METER_FLOOR_DB {
+            0.0
+        } else {
+            hold * decay
+        };
+        return (decayed, last_peak);
+    }
+    (hold, last_peak)
 }
 
 fn linear_to_db(linear: f32) -> f32 {
@@ -930,6 +962,56 @@ mod tests {
         assert_eq!(std::mem::size_of::<ApoPeakSlot>(), 148);
         assert_eq!(std::mem::size_of::<ApoPeakShared>(), 2384);
         assert_eq!(normalize_guid("{ABC-123}"), "ABC-123");
+    }
+
+    #[test]
+    fn peak_hold_decays_after_retention_time() {
+        let now = Instant::now();
+        let decay = 10.0f32.powf((-METER_DECAY_DB_PER_SEC * 0.05) / 20.0);
+        let (hold, updated) = update_peak_hold(0.0, 0.8, now, now, decay);
+        assert!((hold - 0.8).abs() < 1e-6);
+        assert_eq!(updated, now);
+        let at_400 = now + Duration::from_millis(400);
+        let (held, same_updated) = update_peak_hold(hold, 0.1, updated, at_400, decay);
+        assert_eq!(held, hold);
+        assert_eq!(same_updated, now);
+        let (refreshed, refreshed_at) = update_peak_hold(hold, 0.8, updated, at_400, decay);
+        assert_eq!(refreshed, 0.8);
+        assert_eq!(refreshed_at, at_400);
+        let at_500 = now + Duration::from_millis(500);
+        let (dropped, _) = update_peak_hold(hold, 0.1, same_updated, at_500, decay);
+        assert!(dropped < hold && dropped > 0.1);
+        let (floor, _) = update_peak_hold(0.0005, 0.0, now, now + Duration::from_millis(500), decay);
+        assert_eq!(floor, 0.0);
+    }
+
+    #[test]
+    fn meter_hold_drops_after_half_second() {
+        let shared = Arc::new(Shared {
+            state: Mutex::new(CaptureState::default()),
+            stop: AtomicBool::new(false),
+            apo_active: AtomicBool::new(false),
+            reset_requested: AtomicBool::new(false),
+        });
+        let now = Instant::now();
+        let mut meter = PeakMeter {
+            shared: Arc::clone(&shared),
+            joins: Vec::new(),
+            display_peak: [0.0; 2],
+            peak_hold: [0.0; 2],
+            hold_updated: [now; 2],
+            clip_hold: [false; 2],
+            error: None,
+            last_update: now,
+            split: false,
+            source_is_apo: false,
+        };
+        shared.report(0.8, 0.8);
+        meter.update();
+        assert!(meter.peak_hold[0] > 0.7);
+        thread::sleep(Duration::from_millis(600));
+        meter.update();
+        assert!(meter.peak_hold[0] > 0.0 && meter.peak_hold[0] < 0.7);
     }
 
     #[test]
