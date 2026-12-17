@@ -6,6 +6,18 @@
 
 Self-contained workspace with a SIMD-optimized EqualizerAPO 1.4.2 source tree, measured Release x64 builds, and a real-time unlimited-band EQ UI.
 
+## Features
+
+### Lightning fast equalizer with saveable configurations
+
+![Lightning fast equalizer with frequency response graph and saveable configurations](assets/features/equalizer.png)
+
+### Room simulator with virtual speakers, custom dimensions, custom simulated floors, walls, ceiling (wood, concrete, etc)
+
+![Room simulator with virtual speakers, custom dimensions and material controls, and room plan view](assets/features/room-simulator.png)
+
+![Room simulator 3D view with virtual speakers, resize handles and room orientation](assets/features/room-simulator-3d.png)
+
 ## Deliverables
 
 | Path | Contents |
