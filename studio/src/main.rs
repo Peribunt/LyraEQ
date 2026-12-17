@@ -2,6 +2,7 @@
 
 mod app;
 mod dsp;
+mod peak_meter;
 mod room_acoustics;
 mod room_audio;
 mod room_config;

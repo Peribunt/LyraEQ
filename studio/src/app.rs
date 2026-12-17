@@ -6,6 +6,7 @@ use crate::dsp::{
     import_eq_curve, preset_bands, response_curve, Band, CurveMode, EqState, FILTER_TYPES,
     MAX_FREQUENCY, MAX_GAIN, MAX_Q, MIN_FREQUENCY, MIN_Q,
 };
+use crate::peak_meter::PeakMeter;
 use crate::room_ui::RoomUi;
 use crate::studio::Studio;
 use crate::ui_theme::*;
@@ -167,6 +168,7 @@ pub struct StudioApp {
     curve_paste_text: String,
     update_receiver: Option<std::sync::mpsc::Receiver<crate::update::UpdateEvent>>,
     pending_update: Option<(String, std::path::PathBuf)>,
+    peak_meter: PeakMeter,
 }
 
 #[derive(Clone, Copy)]
@@ -204,6 +206,7 @@ impl StudioApp {
         } else {
             None
         };
+        let peak_meter = PeakMeter::start();
         let mut app = StudioApp {
             studio,
             tab: initial_tab,
@@ -228,6 +231,7 @@ impl StudioApp {
             curve_paste_text: String::new(),
             update_receiver,
             pending_update: None,
+            peak_meter,
         };
         app.ensure_curve();
         app
@@ -799,6 +803,7 @@ impl eframe::App for StudioApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.peak_meter.shutdown();
         let _ = self.studio.flush_now();
     }
 }
@@ -963,7 +968,7 @@ impl StudioApp {
                     |ui| {
                         ui.label(body_text("TARGET", 9.5, text_faint()));
                         let target = self.studio.target_path.display().to_string();
-                        let target_width = (ui.available_width() - 430.0).max(140.0);
+                        let target_width = (ui.available_width() - 730.0).max(140.0);
                         ui.allocate_ui_with_layout(
                             Vec2::new(target_width, 18.0),
                             Layout::left_to_right(Align::Center),
@@ -984,6 +989,8 @@ impl StudioApp {
                             status_dot(ui, color);
                             ui.label(body_text(&status, 11.5, color));
                             ui.label(body_text("CONFIG", 9.5, text_faint()));
+                            ui.add_space(14.0);
+                            self.peak_meter.ui(ui);
                         });
                     },
                 );
