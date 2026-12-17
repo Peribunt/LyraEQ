@@ -819,11 +819,192 @@ pub fn nav_tab(ui: &mut Ui, selected: bool, text: &str) -> egui::Response {
     )
 }
 
-pub fn brand_mark(ui: &mut Ui) {
-    const LOGO_FILL: Color32 = Color32::from_rgb(21, 35, 51);
-    const LOGO_BORDER: Color32 = Color32::from_rgb(65, 125, 175);
-    const LOGO_BLUE: Color32 = Color32::from_rgb(56, 130, 246);
+fn brand_colors_for(p: &Palette) -> (Color32, Color32, Color32) {
+    (
+        blend(p.surface, p.accent, 0.10),
+        blend(p.border_strong, p.accent, 0.55),
+        p.accent_strong,
+    )
+}
 
+fn brand_colors() -> (Color32, Color32, Color32) {
+    brand_colors_for(&palette())
+}
+
+fn inside_rounded_rect(
+    x: f32,
+    y: f32,
+    min_x: f32,
+    min_y: f32,
+    max_x: f32,
+    max_y: f32,
+    radius: f32,
+) -> bool {
+    let radius = radius
+        .min((max_x - min_x) * 0.5)
+        .min((max_y - min_y) * 0.5)
+        .max(0.0);
+    let center_x = x.clamp(min_x + radius, max_x - radius);
+    let center_y = y.clamp(min_y + radius, max_y - radius);
+    let dx = x - center_x;
+    let dy = y - center_y;
+    dx * dx + dy * dy <= radius * radius
+}
+
+fn inside_polygon(x: f32, y: f32, points: &[(f32, f32)]) -> bool {
+    let mut inside = false;
+    let mut previous = points.len() - 1;
+    for (index, &(xi, yi)) in points.iter().enumerate() {
+        let (xj, yj) = points[previous];
+        if (yi > y) != (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi {
+            inside = !inside;
+        }
+        previous = index;
+    }
+    inside
+}
+
+fn logo_mark_contains(x: f32, y: f32) -> bool {
+    let top_serif = [
+        (302.0, 389.0),
+        (412.0, 389.0),
+        (412.0, 397.0),
+        (389.0, 416.0),
+        (325.0, 416.0),
+        (302.0, 398.0),
+    ];
+    if inside_polygon(x, y, &top_serif) {
+        return true;
+    }
+    if (326.0..=388.0).contains(&x) && (400.0..=691.0).contains(&y) {
+        return true;
+    }
+    if (302.0..=514.0).contains(&x) && (678.0..=691.0).contains(&y) {
+        return true;
+    }
+    if inside_polygon(x, y, &[(326.0, 658.0), (326.0, 678.0), (310.0, 678.0)]) {
+        return true;
+    }
+    if inside_polygon(
+        x,
+        y,
+        &[
+            (507.0, 615.0),
+            (518.0, 615.0),
+            (515.0, 678.0),
+            (469.0, 678.0),
+        ],
+    ) {
+        return true;
+    }
+    let bars = [
+        (473.5f32, 153.0f32),
+        (557.5, 293.0),
+        (641.5, 389.0),
+        (726.0, 243.0),
+        (810.0, 119.0),
+    ];
+    for &(center_x, height) in &bars {
+        if inside_rounded_rect(
+            x,
+            y,
+            center_x - 25.0,
+            422.0 - height * 0.5,
+            center_x + 25.0,
+            422.0 + height * 0.5,
+            25.0,
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+fn render_logo_icon(colors: (Color32, Color32, Color32)) -> egui::IconData {
+    const ICON_SIZE: u32 = 64;
+    const SUPERSAMPLE: u32 = 4;
+    let (logo_fill, logo_border, logo_blue) = colors;
+    let total_samples = (SUPERSAMPLE * SUPERSAMPLE) as u32;
+    let mut rgba = Vec::with_capacity((ICON_SIZE * ICON_SIZE * 4) as usize);
+    for pixel_y in 0..ICON_SIZE {
+        for pixel_x in 0..ICON_SIZE {
+            let mut red = 0u32;
+            let mut green = 0u32;
+            let mut blue = 0u32;
+            let mut covered = 0u32;
+            for sub_y in 0..SUPERSAMPLE {
+                for sub_x in 0..SUPERSAMPLE {
+                    let u = (pixel_x as f32 + (sub_x as f32 + 0.5) / SUPERSAMPLE as f32)
+                        / ICON_SIZE as f32;
+                    let v = (pixel_y as f32 + (sub_y as f32 + 0.5) / SUPERSAMPLE as f32)
+                        / ICON_SIZE as f32;
+                    let x = 165.0 + u * 823.0;
+                    let y = 48.0 + v * 823.0;
+                    if !inside_rounded_rect(x, y, 165.0, 48.0, 988.0, 871.0, 155.0) {
+                        continue;
+                    }
+                    let color = if logo_mark_contains(x, y) {
+                        logo_blue
+                    } else if !inside_rounded_rect(
+                        x,
+                        y,
+                        180.0,
+                        63.0,
+                        973.0,
+                        856.0,
+                        140.0,
+                    ) {
+                        logo_border
+                    } else {
+                        logo_fill
+                    };
+                    red += color.r() as u32;
+                    green += color.g() as u32;
+                    blue += color.b() as u32;
+                    covered += 1;
+                }
+            }
+            if covered == 0 {
+                rgba.extend_from_slice(&[0, 0, 0, 0]);
+            } else {
+                rgba.push((red / covered) as u8);
+                rgba.push((green / covered) as u8);
+                rgba.push((blue / covered) as u8);
+                rgba.push(((covered * 255) / total_samples) as u8);
+            }
+        }
+    }
+    egui::IconData {
+        rgba,
+        width: ICON_SIZE,
+        height: ICON_SIZE,
+    }
+}
+
+pub fn logo_icon_data() -> egui::IconData {
+    render_logo_icon(brand_colors())
+}
+
+pub fn sync_window_icon(ctx: &egui::Context) {
+    static LAST_THEME: AtomicU8 = AtomicU8::new(255);
+    static PENDING_FRAMES: AtomicU8 = AtomicU8::new(0);
+    let theme = current_theme() as u8;
+    if LAST_THEME.load(Ordering::Relaxed) != theme {
+        LAST_THEME.store(theme, Ordering::Relaxed);
+        PENDING_FRAMES.store(2, Ordering::Relaxed);
+    }
+    if PENDING_FRAMES.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    PENDING_FRAMES.fetch_sub(1, Ordering::Relaxed);
+    ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(std::sync::Arc::new(
+        logo_icon_data(),
+    ))));
+    ctx.request_repaint();
+}
+
+pub fn brand_mark(ui: &mut Ui) {
+    let (logo_fill, logo_border, logo_blue) = brand_colors();
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(43.0), Sense::hover());
     let painter = ui.painter();
     let scale = rect.width() / 823.0;
@@ -834,12 +1015,12 @@ pub fn brand_mark(ui: &mut Ui) {
         )
     };
     let corner = CornerRadius::same((rect.width() * 0.19).round().clamp(0.0, 255.0) as u8);
-    painter.rect_filled(rect, corner, LOGO_FILL);
+    painter.rect_filled(rect, corner, logo_fill);
 
     let polygon = |points: &[(f32, f32)]| {
         painter.add(egui::Shape::convex_polygon(
             points.iter().map(|&(x, y)| point(x, y)).collect(),
-            LOGO_BLUE,
+            logo_blue,
             Stroke::NONE,
         ));
     };
@@ -859,12 +1040,12 @@ pub fn brand_mark(ui: &mut Ui) {
     painter.rect_filled(
         Rect::from_min_max(point(326.0, 400.0), point(388.0, 691.0)),
         CornerRadius::same(0),
-        LOGO_BLUE,
+        logo_blue,
     );
     painter.rect_filled(
         Rect::from_min_max(point(302.0, 678.0), point(514.0, 691.0)),
         CornerRadius::same(0),
-        LOGO_BLUE,
+        logo_blue,
     );
     polygon(&[(326.0, 658.0), (326.0, 678.0), (310.0, 678.0)]);
     polygon(&[
@@ -892,13 +1073,13 @@ pub fn brand_mark(ui: &mut Ui) {
             point(center_x - 25.0, center_y - height / 2.0),
             point(center_x + 25.0, center_y + height / 2.0),
         );
-        painter.rect_filled(bar, bar_corner, LOGO_BLUE);
+        painter.rect_filled(bar, bar_corner, logo_blue);
     }
 
     painter.rect_stroke(
         rect,
         corner,
-        Stroke::new((rect.width() * 0.019).max(1.0), LOGO_BORDER),
+        Stroke::new((rect.width() * 0.019).max(1.0), logo_border),
         StrokeKind::Inside,
     );
 }
@@ -1041,11 +1222,19 @@ mod tests {
             assert_eq!(ThemeId::from_id(theme.id()), Some(theme));
         }
         let mut previews: Vec<[Color32; 5]> = Vec::new();
+        let mut logo_colors: Vec<(Color32, Color32, Color32)> = Vec::new();
         for theme in ThemeId::ALL {
+            let palette = theme.palette();
             let preview = theme.palette_preview();
-            assert_eq!(preview[2], theme.palette().accent_strong);
+            assert_eq!(preview[2], palette.accent_strong);
             assert!(!previews.contains(&preview), "each theme needs a distinct palette preview");
             previews.push(preview);
+            let colors = brand_colors_for(&palette);
+            assert_eq!(colors.2, palette.accent_strong);
+            assert_ne!(colors.0, colors.1);
+            assert_ne!(colors.1, colors.2);
+            assert!(!logo_colors.contains(&colors), "each theme needs a distinct logo palette");
+            logo_colors.push(colors);
         }
         assert_eq!(ThemeId::Crimson.palette_preview()[2], Color32::from_rgb(239, 68, 68));
         assert_eq!(ThemeId::Cyan.palette_preview()[2], Color32::from_rgb(34, 211, 238));

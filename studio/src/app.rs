@@ -627,6 +627,7 @@ impl eframe::App for StudioApp {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         apply_dark_titlebar();
+        crate::ui_theme::sync_window_icon(ctx);
         // Never write config/state/BRIR files mid-drag; wait until the pointer
         // interaction ends and the debounce window has been idle.
         if !self.room_ui.is_dragging() && self.graph_drag.is_none() {

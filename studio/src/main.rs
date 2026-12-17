@@ -16,11 +16,7 @@ use app::StudioApp;
 use studio::Studio;
 
 fn window_icon() -> eframe::egui::IconData {
-    eframe::egui::IconData {
-        rgba: include_bytes!("../../assets/lyra-eq-64.rgba").to_vec(),
-        width: 64,
-        height: 64,
-    }
+    ui_theme::logo_icon_data()
 }
 
 fn main() -> eframe::Result<()> {
