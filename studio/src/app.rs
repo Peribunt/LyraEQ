@@ -914,7 +914,7 @@ impl StudioApp {
                             let processing = status_badge(
                                 ui,
                                 "Processing",
-                                if bypass { "Bypassed" } else { "Active" },
+                                if bypass { "Inactive" } else { "Active" },
                                 if bypass { warning() } else { success() },
                             );
                             if processing.hovered() {
