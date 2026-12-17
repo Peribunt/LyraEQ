@@ -1084,11 +1084,18 @@ pub fn brand_mark(ui: &mut Ui) {
     );
 }
 
-pub fn status_badge(ui: &mut Ui, label: &str, value: &str, value_color: Color32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(116.0, 48.0), Sense::hover());
+pub fn status_badge(ui: &mut Ui, label: &str, value: &str, value_color: Color32) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(116.0, 48.0), Sense::click());
+    let hovered = response.hovered();
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(8), surface_soft());
-    painter.rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0, border()), StrokeKind::Inside);
+    let fill = if hovered {
+        blend(surface_soft(), accent(), 0.08)
+    } else {
+        surface_soft()
+    };
+    let stroke = if hovered { border_strong() } else { border() };
+    painter.rect_filled(rect, CornerRadius::same(8), fill);
+    painter.rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0, stroke), StrokeKind::Inside);
     painter.text(
         Pos2::new(rect.left() + 12.0, rect.top() + 8.0),
         egui::Align2::LEFT_TOP,
@@ -1103,6 +1110,7 @@ pub fn status_badge(ui: &mut Ui, label: &str, value: &str, value_color: Color32)
         heading_font(13.0),
         value_color,
     );
+    response
 }
 
 pub fn status_dot(ui: &mut Ui, color: Color32) {

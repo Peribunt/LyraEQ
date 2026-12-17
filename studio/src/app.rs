@@ -911,15 +911,32 @@ impl StudioApp {
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let bypass = self.studio.eq.bypass;
-                            status_badge(
+                            let processing = status_badge(
                                 ui,
                                 "Processing",
                                 if bypass { "Bypassed" } else { "Active" },
                                 if bypass { warning() } else { success() },
                             );
+                            if processing.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            let processing = processing.on_hover_text(
+                                "Click to toggle all EQ and room-simulation processing (bypass).",
+                            );
+                            if processing.clicked() {
+                                let next = !bypass;
+                                self.record_undo(None);
+                                self.studio.eq.bypass = next;
+                                self.studio.mark_dirty();
+                                self.ensure_curve();
+                                if let Err(error) = self.studio.flush_now() {
+                                    self.notify(format!("Could not update processing switch: {error}"), true);
+                                }
+                                ui.ctx().request_repaint();
+                            }
                             ui.add_space(4.0);
                             let bands = self.studio.eq.bands.len();
-                            status_badge(
+                            let _ = status_badge(
                                 ui,
                                 "Bands",
                                 &format!("{} {}", bands, if bands == 1 { "band" } else { "bands" }),
