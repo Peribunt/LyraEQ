@@ -350,8 +350,6 @@ fn button_danger_active() -> Color32 { blend(surface_raised(), danger(), 0.30) }
 fn button_danger_stroke() -> Color32 { blend(border_strong(), danger(), 0.25) }
 fn button_danger_hover_stroke() -> Color32 { blend(border_strong(), danger(), 0.50) }
 fn button_danger_fg() -> Color32 { blend(text(), danger(), 0.20) }
-fn brand_fill() -> Color32 { blend(surface(), accent(), 0.18) }
-fn brand_stroke() -> Color32 { blend(border(), accent(), 0.48) }
 fn info_fill() -> Color32 { blend(surface(), accent(), 0.10) }
 fn info_stroke() -> Color32 { blend(border(), accent(), 0.48) }
 pub fn info_text() -> Color32 { blend(text(), accent(), 0.18) }
@@ -822,30 +820,87 @@ pub fn nav_tab(ui: &mut Ui, selected: bool, text: &str) -> egui::Response {
 }
 
 pub fn brand_mark(ui: &mut Ui) {
+    const LOGO_FILL: Color32 = Color32::from_rgb(21, 35, 51);
+    const LOGO_BORDER: Color32 = Color32::from_rgb(65, 125, 175);
+    const LOGO_BLUE: Color32 = Color32::from_rgb(56, 130, 246);
+
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(43.0), Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(9), brand_fill());
+    let scale = rect.width() / 823.0;
+    let point = |x: f32, y: f32| {
+        Pos2::new(
+            rect.left() + (x - 165.0) * scale,
+            rect.top() + (y - 48.0) * scale,
+        )
+    };
+    let corner = CornerRadius::same((rect.width() * 0.19).round().clamp(0.0, 255.0) as u8);
+    painter.rect_filled(rect, corner, LOGO_FILL);
+
+    let polygon = |points: &[(f32, f32)]| {
+        painter.add(egui::Shape::convex_polygon(
+            points.iter().map(|&(x, y)| point(x, y)).collect(),
+            LOGO_BLUE,
+            Stroke::NONE,
+        ));
+    };
+
+    //
+    // Serif capital L: flared top serif, straight stem, flat foot and the
+    // raised terminals at both ends of the foot.
+    //
+    polygon(&[
+        (302.0, 389.0),
+        (412.0, 389.0),
+        (412.0, 397.0),
+        (389.0, 416.0),
+        (325.0, 416.0),
+        (302.0, 398.0),
+    ]);
+    painter.rect_filled(
+        Rect::from_min_max(point(326.0, 400.0), point(388.0, 691.0)),
+        CornerRadius::same(0),
+        LOGO_BLUE,
+    );
+    painter.rect_filled(
+        Rect::from_min_max(point(302.0, 678.0), point(514.0, 691.0)),
+        CornerRadius::same(0),
+        LOGO_BLUE,
+    );
+    polygon(&[(326.0, 658.0), (326.0, 678.0), (310.0, 678.0)]);
+    polygon(&[
+        (507.0, 615.0),
+        (518.0, 615.0),
+        (515.0, 678.0),
+        (469.0, 678.0),
+    ]);
+
+    //
+    // Five capsule waveform bars on a shared centerline; heights match the
+    // supplied Lyra EQ mark (middle bar tallest, outer bars shorter).
+    //
+    let bars = [
+        (473.5f32, 153.0f32),
+        (557.5, 293.0),
+        (641.5, 389.0),
+        (726.0, 243.0),
+        (810.0, 119.0),
+    ];
+    let center_y = 422.0;
+    let bar_corner = CornerRadius::same(((25.0 * scale).round() as u8).max(1));
+    for (center_x, height) in bars {
+        let bar = Rect::from_min_max(
+            point(center_x - 25.0, center_y - height / 2.0),
+            point(center_x + 25.0, center_y + height / 2.0),
+        );
+        painter.rect_filled(bar, bar_corner, LOGO_BLUE);
+    }
+
     painter.rect_stroke(
         rect,
-        CornerRadius::same(9),
-        Stroke::new(1.0, brand_stroke()),
+        corner,
+        Stroke::new((rect.width() * 0.019).max(1.0), LOGO_BORDER),
         StrokeKind::Inside,
     );
-    let heights = [11.0f32, 23.0, 30.0, 18.0, 8.0];
-    let bar_width = 3.0f32;
-    let gap = 3.0f32;
-    let total = heights.len() as f32 * bar_width + (heights.len() - 1) as f32 * gap;
-    let start_x = rect.center().x - total / 2.0 + bar_width / 2.0;
-    for (index, height) in heights.iter().enumerate() {
-        let cx = start_x + index as f32 * (bar_width + gap);
-        let bar = Rect::from_center_size(Pos2::new(cx, rect.center().y), Vec2::new(bar_width, *height));
-        painter.rect_filled(
-            Rect::from_center_size(bar.center(), Vec2::new(bar_width + 2.0, height + 2.0)),
-            CornerRadius::same(3),
-            accent_strong_alpha(30),
-        );
-        painter.rect_filled(bar, CornerRadius::same(2), accent_strong());
-    }
 }
 
 pub fn status_badge(ui: &mut Ui, label: &str, value: &str, value_color: Color32) {
