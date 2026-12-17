@@ -8,6 +8,7 @@ use crate::room_data::{
     absorption_at_frequency, compute_room_metrics, ear_resonance_curve, speed_of_sound, EarCurve,
     RoomMetrics, RoomState, EAR_HEIGHT_M,
 };
+use crate::room_simd::{self, TailBand};
 use std::collections::HashMap;
 use std::f64::consts::PI;
 
@@ -311,57 +312,26 @@ fn add_path_to_channel(
     kernel: &Kernel,
     sinc_kernel: &[f64],
 ) {
-    let kh = kernel.half as isize;
-    let k_data = &kernel.data;
-    let k_len = k_data.len() as isize;
-    for ki in -SINC_HALF..=SINC_HALF {
-        let sv = sinc_kernel[(ki + SINC_HALF) as usize];
-        if sv == 0.0 {
-            continue;
-        }
-        let weighted = base_gain * sv;
-        let base = n0 as isize + ki as isize - kh;
-        let mut j_start = 0isize;
-        let mut j_end = k_len;
-        if base < 0 {
-            j_start = -base;
-        }
-        if base + j_end > length_samples as isize {
-            j_end = length_samples as isize - base;
-        }
-        for j in j_start..j_end {
-            let index = base + j;
-            if index >= 0 && (index as usize) < target.len() {
-                target[index as usize] += weighted * k_data[j as usize];
-            }
-        }
-    }
-}
-
-struct TailState {
-    b0: f64,
-    b2: f64,
-    a1: f64,
-    a2: f64,
-    x1: f64,
-    x2: f64,
-    y1: f64,
-    y2: f64,
-    env: f64,
-    decay: f64,
-    weight: f64,
+    room_simd::add_path_to_channel(
+        target,
+        length_samples,
+        n0,
+        base_gain,
+        kernel.half,
+        &kernel.data,
+        sinc_kernel,
+    );
 }
 
 fn make_tail_ear(tail_len: usize, sample_rate: f64, metrics: &RoomMetrics, seed: u32) -> Vec<f64> {
-    let mut out = vec![0.0; tail_len];
     if tail_len == 0 || metrics.bands.is_empty() {
-        return out;
+        return vec![0.0; tail_len];
     }
     let mut max_rt = 1e-9f64;
     for band in &metrics.bands {
         max_rt = max_rt.max(clamp(finite_or(band.rt60_sabine, 0.1), 0.02, 30.0));
     }
-    let mut states: Vec<TailState> = Vec::with_capacity(metrics.bands.len());
+    let mut bands: Vec<TailBand> = Vec::with_capacity(metrics.bands.len());
     for band in &metrics.bands {
         let freq = clamp(band.frequency_hz, 20.0, sample_rate * 0.45);
         let w0 = (2.0 * PI * freq) / sample_rate;
@@ -371,36 +341,22 @@ fn make_tail_ear(tail_len: usize, sample_rate: f64, metrics: &RoomMetrics, seed:
         let rt = clamp(finite_or(band.rt60_sabine, 0.1), 0.02, 30.0);
         let reflection = clamp(finite_or(band.reflection_coefficient, 0.5), 0.05, 1.0);
         let weight = reflection * (rt / max_rt).sqrt() / (freq.max(100.0) / 1000.0).sqrt();
-        states.push(TailState {
+        bands.push(TailBand {
             b0: alpha / a0,
             b2: -alpha / a0,
             a1: (-2.0 * w0.cos()) / a0,
             a2: (1.0 - alpha) / a0,
-            x1: 0.0,
-            x2: 0.0,
-            y1: 0.0,
-            y2: 0.0,
-            env: 1.0,
             decay: (-6.9078 / (rt * sample_rate)).exp(),
             weight,
         });
     }
     let mut rng = Mulberry32::new(seed);
-    let fade_samples = ((sample_rate * 0.01).round() as usize).min((tail_len / 4).max(1)).max(1);
-    for n in 0..tail_len {
-        let white = rng.next_f64() * 2.0 - 1.0;
-        let mut sum = 0.0;
-        for state in &mut states {
-            let y = state.b0 * white + state.b2 * state.x2 - state.a1 * state.y1 - state.a2 * state.y2;
-            sum += y * state.env * state.weight;
-            state.env *= state.decay;
-            state.x2 = state.x1;
-            state.x1 = white;
-            state.y2 = state.y1;
-            state.y1 = y;
-        }
-        out[n] = sum;
+    let mut white = Vec::with_capacity(tail_len);
+    for _ in 0..tail_len {
+        white.push(rng.next_f64() * 2.0 - 1.0);
     }
+    let mut out = room_simd::tail_bank_filter(&white, &bands);
+    let fade_samples = ((sample_rate * 0.01).round() as usize).min((tail_len / 4).max(1)).max(1);
     if fade_samples > 0 {
         let fade = fade_samples.min(tail_len);
         for n in 0..fade {
@@ -414,28 +370,7 @@ fn make_tail_ear(tail_len: usize, sample_rate: f64, metrics: &RoomMetrics, seed:
 }
 
 fn apply_zero_phase_kernel(input: &[f64], kernel: &Kernel) -> Vec<f64> {
-    let length = input.len();
-    let mut output = vec![0.0; length];
-    if kernel.half == 0 {
-        let scalar = kernel.data[0];
-        for n in 0..length {
-            output[n] = input[n] * scalar;
-        }
-        return output;
-    }
-    let half = kernel.half as isize;
-    let data = &kernel.data;
-    for n in 0..length {
-        let n_i = n as isize;
-        let o_lo = (-half).max(n_i - (length as isize - 1));
-        let o_hi = half.min(n_i);
-        let mut acc = 0.0;
-        for o in o_lo..=o_hi {
-            acc += data[(kernel.half as isize + o) as usize] * input[(n_i - o) as usize];
-        }
-        output[n] = acc;
-    }
-    output
+    room_simd::zero_phase_fir(input, kernel.half, &kernel.data)
 }
 
 fn pick_default_duration(max_time_sec: f64, metrics: &RoomMetrics, include_late_tail: bool) -> f64 {
@@ -770,59 +705,23 @@ fn next_power_of_two(mut value: usize) -> usize {
     result
 }
 
-fn frequency_magnitude_spectrum(samples: &[f32]) -> (Vec<f64>, usize) {
-    let size = next_power_of_two(samples.len().max(1));
-    let mut real = vec![0.0f64; size];
-    let mut imag = vec![0.0f64; size];
-    for (n, value) in samples.iter().enumerate() {
-        let v = *value as f64;
+fn forward_magnitudes(
+    samples: &[f32],
+    size: usize,
+    real: &mut [f64],
+    imag: &mut [f64],
+) -> Vec<f64> {
+    let count = samples.len().min(size);
+    imag.fill(0.0);
+    for n in 0..count {
+        let v = samples[n] as f64;
         real[n] = if v.is_finite() { v } else { 0.0 };
     }
-    let mut j = 0usize;
-    for i in 1..size {
-        let mut bit = size >> 1;
-        while j & bit != 0 {
-            j ^= bit;
-            bit >>= 1;
-        }
-        j ^= bit;
-        if i < j {
-            real.swap(i, j);
-        }
+    if count < size {
+        real[count..].fill(0.0);
     }
-    let mut length = 2usize;
-    while length <= size {
-        let half = length >> 1;
-        let angle = (-2.0 * PI) / length as f64;
-        let step_real = angle.cos();
-        let step_imag = angle.sin();
-        let mut start = 0usize;
-        while start < size {
-            let mut cur_real = 1.0;
-            let mut cur_imag = 0.0;
-            for offset in 0..half {
-                let u_real = real[start + offset];
-                let u_imag = imag[start + offset];
-                let v_real = real[start + offset + half] * cur_real - imag[start + offset + half] * cur_imag;
-                let v_imag = real[start + offset + half] * cur_imag + imag[start + offset + half] * cur_real;
-                real[start + offset] = u_real + v_real;
-                imag[start + offset] = u_imag + v_imag;
-                real[start + offset + half] = u_real - v_real;
-                imag[start + offset + half] = u_imag - v_imag;
-                let next_real = cur_real * step_real - cur_imag * step_imag;
-                cur_imag = cur_real * step_imag + cur_imag * step_real;
-                cur_real = next_real;
-            }
-            start += length;
-        }
-        length <<= 1;
-    }
-    let half = (size >> 1) + 1;
-    let mut magnitudes = vec![0.0; half];
-    for bin in 0..half {
-        magnitudes[bin] = real[bin].hypot(imag[bin]);
-    }
-    (magnitudes, size)
+    room_simd::fft_forward(real, imag);
+    room_simd::magnitudes_dif_order(real, imag)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -905,34 +804,53 @@ pub fn synthesize_room_speaker_responses(
     }
     if normalization == Normalization::Response && !raw_speakers.is_empty() {
         let sample_rate = raw_speakers[0].sample_rate as f64;
-        let spectra: Vec<(Vec<f64>, Vec<f64>, usize)> = raw_speakers
-            .iter()
-            .map(|response| {
-                let (left_mag, size) = frequency_magnitude_spectrum(&response.left);
-                let (right_mag, _) = frequency_magnitude_spectrum(&response.right);
-                (left_mag, right_mag, size)
-            })
-            .collect();
-        let size = spectra[0].2;
+        let size = next_power_of_two(raw_speakers[0].left.len().max(1));
         let min_bin = ((20.0 * size as f64) / sample_rate).ceil().max(1.0) as usize;
         let max_bin = (((20000.0f64.min(sample_rate * 0.45) * size as f64) / sample_rate).floor() as usize)
             .min(size >> 1);
-        for ear_index in 0..2 {
-            for bin in min_bin..=max_bin {
-                let mut combined = 0.0;
-                let mut valid = true;
-                for spectrum in &spectra {
-                    let mags = if ear_index == 0 { &spectrum.0 } else { &spectrum.1 };
-                    if bin >= mags.len() {
-                        valid = false;
-                        break;
-                    }
-                    combined += mags[bin];
+        if min_bin <= max_bin {
+            let half = size >> 1;
+            let bits = half.trailing_zeros();
+            let mut scratch_real = vec![0.0; size];
+            let mut scratch_imag = vec![0.0; size];
+            let mut left_sum = vec![0.0; half + 1];
+            let mut right_sum = vec![0.0; half + 1];
+            for response in &raw_speakers {
+                let left = forward_magnitudes(&response.left, size, &mut scratch_real, &mut scratch_imag);
+                for (sum, value) in left_sum.iter_mut().zip(left.iter()) {
+                    *sum += *value;
                 }
-                if valid && combined > max_response {
-                    max_response = combined;
+                let right = forward_magnitudes(&response.right, size, &mut scratch_real, &mut scratch_imag);
+                for (sum, value) in right_sum.iter_mut().zip(right.iter()) {
+                    *sum += *value;
                 }
             }
+            let mut best_left = 0.0f64;
+            let mut best_right = 0.0f64;
+            for q in 0..half {
+                let k = if bits == 0 {
+                    0
+                } else {
+                    ((q as u32).reverse_bits() >> (32 - bits)) as usize
+                };
+                if k >= min_bin && k <= max_bin {
+                    if left_sum[q] > best_left {
+                        best_left = left_sum[q];
+                    }
+                    if right_sum[q] > best_right {
+                        best_right = right_sum[q];
+                    }
+                }
+            }
+            if min_bin <= half && half <= max_bin {
+                if left_sum[half] > best_left {
+                    best_left = left_sum[half];
+                }
+                if right_sum[half] > best_right {
+                    best_right = right_sum[half];
+                }
+            }
+            max_response = best_left.max(best_right);
         }
     }
     let mut scale = 0.0;
@@ -1165,59 +1083,6 @@ pub fn render_test_stimulus(kind: &str, sample_rate: u32) -> Vec<f32> {
     }
 }
 
-fn fft_complex(real: &mut [f64], imag: &mut [f64], inverse: bool) {
-    let size = real.len();
-    let mut j = 0usize;
-    for i in 1..size {
-        let mut bit = size >> 1;
-        while j & bit != 0 {
-            j ^= bit;
-            bit >>= 1;
-        }
-        j ^= bit;
-        if i < j {
-            real.swap(i, j);
-            imag.swap(i, j);
-        }
-    }
-    let mut length = 2usize;
-    while length <= size {
-        let half = length >> 1;
-        let angle = (if inverse { 2.0 } else { -2.0 }) * PI / length as f64;
-        let step_real = angle.cos();
-        let step_imag = angle.sin();
-        let mut start = 0usize;
-        while start < size {
-            let mut cur_real = 1.0;
-            let mut cur_imag = 0.0;
-            for offset in 0..half {
-                let u_real = real[start + offset];
-                let u_imag = imag[start + offset];
-                let v_real = real[start + offset + half] * cur_real
-                    - imag[start + offset + half] * cur_imag;
-                let v_imag = real[start + offset + half] * cur_imag
-                    + imag[start + offset + half] * cur_real;
-                real[start + offset] = u_real + v_real;
-                imag[start + offset] = u_imag + v_imag;
-                real[start + offset + half] = u_real - v_real;
-                imag[start + offset + half] = u_imag - v_imag;
-                let next_real = cur_real * step_real - cur_imag * step_imag;
-                cur_imag = cur_real * step_imag + cur_imag * step_real;
-                cur_real = next_real;
-            }
-            start += length;
-        }
-        length <<= 1;
-    }
-    if inverse && size > 0 {
-        let scale = 1.0 / size as f64;
-        for index in 0..size {
-            real[index] *= scale;
-            imag[index] *= scale;
-        }
-    }
-}
-
 /// Mix the unedited mono stimulus into both stereo preview channels at the given linear gain.
 pub fn mix_dry_into_stereo(left: &mut [f32], right: &mut [f32], dry: &[f32], dry_gain: f32) {
     if !dry_gain.is_finite() || dry_gain == 0.0 {
@@ -1251,15 +1116,10 @@ pub fn convolve_fft(signal: &[f32], impulse: &[f32]) -> Vec<f32> {
     for (i, value) in impulse.iter().enumerate() {
         ir_real[i] = *value as f64;
     }
-    fft_complex(&mut sig_real, &mut sig_imag, false);
-    fft_complex(&mut ir_real, &mut ir_imag, false);
-    for i in 0..size {
-        let re = sig_real[i] * ir_real[i] - sig_imag[i] * ir_imag[i];
-        let im = sig_real[i] * ir_imag[i] + sig_imag[i] * ir_real[i];
-        sig_real[i] = re;
-        sig_imag[i] = im;
-    }
-    fft_complex(&mut sig_real, &mut sig_imag, true);
+    room_simd::fft_forward(&mut sig_real, &mut sig_imag);
+    room_simd::fft_forward(&mut ir_real, &mut ir_imag);
+    room_simd::complex_multiply_in_place(&mut sig_real, &mut sig_imag, &ir_real, &ir_imag);
+    room_simd::fft_inverse(&mut sig_real, &mut sig_imag);
     sig_real[..out_len].iter().map(|v| if v.is_finite() { *v as f32 } else { 0.0 }).collect()
 }
 

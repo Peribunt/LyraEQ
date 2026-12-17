@@ -7,6 +7,7 @@ mod room_acoustics;
 mod room_audio;
 mod room_config;
 mod room_data;
+mod room_simd;
 mod room_topdown;
 mod room_ui;
 mod room_view3d;
