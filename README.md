@@ -58,9 +58,9 @@ All sample-processing math paths now have runtime-dispatched SIMD fast paths wit
 
 Dispatch can be capped for testing with `EAPO_SIMD_LEVEL=scalar|sse2|avx2|avx512` (or `0..3`).
 
-### Measured results (one-core equivalent CPU, 48 kHz, 3 repeats)
+### Equalizer APO SIMD performance gains
 
-![Equalizer APO SIMD performance gains](docs/lyraeq-simd-speedup.svg)
+![Equalizer APO SIMD performance gains](docs/equalizer-apo-simd-performance-gains.svg)
 
 All 17 baseline-vs-optimized float null tests passed (worst max absolute difference `4.47e-8`; PK/IIR bit-exact) and all 12 forced-ISA dispatch checks passed. Full table and details: `docs/measurements.md`.
 
