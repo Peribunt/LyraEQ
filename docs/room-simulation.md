@@ -14,6 +14,7 @@ snippets. No audio, image, web, or network assets are used.
 | `studio/src/room_data.rs` | Constants, material data, room state normalization, speed of sound, ear curve, Sabine/Eyring metrics |
 | `studio/src/room_acoustics.rs` | Rectangular-room 3D image-source enumeration, reflection counts, ear geometry |
 | `studio/src/room_audio.rs` | Discrete multi-channel BRIR synthesis, float32 WAV encoding, test stimuli, native playback |
+| `studio/src/room_simd.rs` | Runtime-dispatched AVX-512/AVX2/scalar f64 kernels for FIR, path accumulation, tail bank and FFTs |
 | `studio/src/room_config.rs` | Equalizer APO BRIR convolution config generator |
 | `studio/src/room_topdown.rs` | Top-down room layout transforms and drag hit-testing |
 | `studio/src/room_view3d.rs` | 3D perspective projection, view-frustum math, dimension handles and hit-testing |
@@ -75,6 +76,9 @@ light base ear resonance, directional pinna cue, head shadow, and a
 deterministic diffuse late tail shaped by RT60. The synthesis is normalized to
 avoid clipping. `synthesizeRoomSpeakerResponses()` produces one stereo ear pair
 per speaker for 4-channel convolution with energy/response normalization.
+Synthesis stays in f64 and uses runtime-dispatched AVX-512/AVX2/scalar kernels
+in `room_simd.rs` (FIR shaping, path accumulation, tail biquads, DIF/DIT FFTs,
+complex multiply and magnitude extraction); all ISA paths are bit-identical.
 `renderTestStimulus()` provides click, noise, and logarithmic sweep preview
 signals. Float32 RIFF/WAVE encoding writes stereo BRIR downloads and 4-channel
 BRIRs for Equalizer APO.

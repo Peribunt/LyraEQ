@@ -46,6 +46,7 @@ Requires the stable Rust MSVC toolchain (`x86_64-pc-windows-msvc`). Release outp
 | `src/room_data.rs` | Room model, materials, ear resonance, Sabine/Eyring metrics, default source placement |
 | `src/room_acoustics.rs` | 3D shoebox image-source enumeration and reflection summaries |
 | `src/room_audio.rs` | Deterministic BRIR synthesis, per-speaker responses, FFT convolution, WAV encoding, test stimuli |
+| `src/room_simd.rs` | Runtime-dispatched AVX-512/AVX2/scalar f64 kernels for BRIR synthesis and FFTs |
 | `src/room_config.rs` | Equalizer APO BRIR convolution circuit snippet |
 | `src/room_topdown.rs` | Top-down plan layout and edge/corner/icon hit testing |
 | `src/room_view3d.rs` | Perspective camera/view-frustum projection, 3D handles and hit testing |
