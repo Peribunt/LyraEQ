@@ -8,9 +8,9 @@ use lyra_eq_backend::audio_devices::{
     apply_device_updates_elevated, enumerate_devices, AudioDevice, DeviceUpdate,
 };
 use lyra_eq_backend::dsp::{
-    distributed_frequencies, effective_q, format_frequency, generate_config, generate_curve_config,
-    import_eq_curve, preset_bands, response_curve, Band, CurveMode, QMode, FILTER_TYPES,
-    MAX_FREQUENCY, MAX_GAIN, MAX_Q, MIN_FREQUENCY, MIN_Q,
+    effective_q, format_frequency, generate_config, generate_curve_config, import_eq_curve,
+    preset_bands, response_curve, Band, CurveMode, QMode, FILTER_TYPES, MAX_FREQUENCY, MAX_GAIN,
+    MAX_Q, MIN_FREQUENCY, MIN_Q,
 };
 use lyra_eq_backend::peak_meter::PeakMeter;
 use lyra_eq_backend::studio::Studio;
@@ -192,6 +192,47 @@ struct GraphMetrics {
     right: f64,
     top: f64,
     bottom: f64,
+}
+
+const SAFE_BAND_FREQUENCIES: [f64; 18] = [
+    1000.0, 2000.0, 500.0, 4000.0, 250.0, 8000.0, 125.0, 63.0, 16000.0, 3000.0, 6000.0,
+    100.0, 300.0, 30.0, 12500.0, 50.0, 10000.0, 20.0,
+];
+
+fn next_safe_band_frequency(bands: &[Band]) -> f64 {
+    let occupied: Vec<f64> = bands
+        .iter()
+        .map(|band| band.frequency)
+        .filter(|frequency| frequency.is_finite())
+        .collect();
+    if occupied.is_empty() {
+        return 1000.0;
+    }
+    let separation = |candidate: f64| -> f64 {
+        occupied
+            .iter()
+            .map(|frequency| (candidate / *frequency).max(*frequency / candidate))
+            .fold(f64::INFINITY, f64::min)
+    };
+    for candidate in SAFE_BAND_FREQUENCIES {
+        if separation(candidate) >= 1.12 {
+            return candidate;
+        }
+    }
+    SAFE_BAND_FREQUENCIES
+        .iter()
+        .copied()
+        .max_by(|left, right| separation(*left).total_cmp(&separation(*right)))
+        .unwrap_or(1000.0)
+}
+
+fn append_band(bands: &mut Vec<Band>, frequency: Option<f64>, gain: Option<f64>) -> String {
+    let band_frequency = frequency.unwrap_or_else(|| next_safe_band_frequency(bands));
+    let mut band = Band::new("PK", band_frequency, gain.unwrap_or(0.0), 1.0);
+    band.id = lyra_eq_backend::dsp::generate_id();
+    let id = band.id.clone();
+    bands.push(band);
+    id
 }
 
 fn filter_type_label(kind: &str) -> &'static str {
@@ -501,20 +542,8 @@ impl StudioApp {
             return;
         }
         self.record_undo(None);
-        let distribute = frequency.is_none() && gain.is_none();
-        let mut band = Band::new("PK", frequency.unwrap_or(1000.0), gain.unwrap_or(0.0), 1.0);
-        band.id = lyra_eq_backend::dsp::generate_id();
-        if distribute {
-            self.studio.eq.bands.push(band);
-            let freqs = distributed_frequencies(self.studio.eq.bands.len());
-            for (item, freq) in self.studio.eq.bands.iter_mut().zip(freqs) {
-                item.frequency = freq;
-            }
-            self.selected_band = self.studio.eq.bands.last().map(|b| b.id.clone());
-        } else {
-            self.selected_band = Some(band.id.clone());
-            self.studio.eq.bands.push(band);
-        }
+        let id = append_band(&mut self.studio.eq.bands, frequency, gain);
+        self.selected_band = Some(id);
         self.studio.eq = self.studio.eq.normalized();
         self.studio.mark_dirty();
         self.ensure_curve();
@@ -2238,6 +2267,36 @@ mod tests {
         std::fs::write(theme_preference_path(&dir), "{\"theme\":\"bogus\"}").unwrap();
         assert_eq!(load_theme_preference(&dir), ThemeId::Crimson);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn adding_band_preserves_existing_bands_and_places_point_safely() {
+        let existing = vec![
+            Band::new("PK", 120.0, 4.0, 1.2),
+            Band::new("PK", 1000.0, -3.0, 2.0),
+        ];
+        let mut bands = existing.clone();
+        let id = append_band(&mut bands, None, None);
+        assert_eq!(&bands[..existing.len()], existing.as_slice());
+        let added = bands.last().unwrap();
+        assert_eq!(added.id, id);
+        assert_eq!(added.gain, 0.0);
+        assert!(added.frequency >= MIN_FREQUENCY && added.frequency <= MAX_FREQUENCY);
+        for band in &existing {
+            let separation = (added.frequency / band.frequency).max(band.frequency / added.frequency);
+            assert!(separation >= 1.12, "new band too close to {} Hz", band.frequency);
+        }
+        let before_state = lyra_eq_backend::dsp::EqState {
+            bands: existing,
+            ..lyra_eq_backend::dsp::EqState::default()
+        };
+        let after_state = lyra_eq_backend::dsp::EqState {
+            bands,
+            ..lyra_eq_backend::dsp::EqState::default()
+        };
+        let before = response_curve(&before_state, 48000.0, 600);
+        let after = response_curve(&after_state, 48000.0, 600);
+        assert!(before.iter().zip(after.iter()).all(|(a, b)| (a - b).abs() < 1e-9));
     }
 
     #[test]
