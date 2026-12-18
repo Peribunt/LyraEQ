@@ -202,6 +202,30 @@ impl Default for CurveMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum QMode {
+    Constant,
+    Proportional,
+    Asymmetric,
+}
+
+impl Default for QMode {
+    fn default() -> Self {
+        QMode::Constant
+    }
+}
+
+impl QMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            QMode::Constant => "Constant",
+            QMode::Proportional => "Proportional",
+            QMode::Asymmetric => "Asymmetric",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct EqState {
     pub version: u32,
@@ -211,6 +235,8 @@ pub struct EqState {
     pub bands: Vec<Band>,
     #[serde(default)]
     pub curve_mode: CurveMode,
+    #[serde(default)]
+    pub q_mode: QMode,
 }
 
 impl Default for EqState {
@@ -222,6 +248,7 @@ impl Default for EqState {
             range: 12,
             bands: Vec::new(),
             curve_mode: CurveMode::Biquad,
+            q_mode: QMode::Constant,
         }
     }
 }
@@ -255,6 +282,16 @@ impl EqState {
             Some(mode) if mode == "clamped" || mode == "graphic" => CurveMode::Clamped,
             _ => CurveMode::Biquad,
         };
+        let q_mode = match source
+            .get("qMode")
+            .or_else(|| source.get("q_mode"))
+            .and_then(|value| value.as_str())
+            .map(|text| text.to_ascii_lowercase())
+        {
+            Some(mode) if mode == "proportional" || mode == "prop" => QMode::Proportional,
+            Some(mode) if mode == "asymmetric" || mode == "asym" => QMode::Asymmetric,
+            _ => QMode::Constant,
+        };
         EqState {
             version: 1,
             preamp: clamp(value_f64(source.get("preamp"), 0.0), -MAX_GAIN, MAX_GAIN),
@@ -262,6 +299,7 @@ impl EqState {
             range,
             bands,
             curve_mode,
+            q_mode,
         }
     }
 
@@ -348,7 +386,7 @@ fn append_curve_lines(state: &EqState, lines: &mut Vec<String>) {
         }
         filter_index += 1;
         let frequency = format_trimmed(band.frequency, 2);
-        let q = format_trimmed(band.q, 3);
+        let q = format_trimmed(effective_q(band, state.q_mode), 3);
         let has_gain = matches!(band.kind.as_str(), "PK" | "LSC" | "HSC");
         if has_gain {
             lines.push(format!(
@@ -475,7 +513,52 @@ pub struct Biquad {
     pub a2: f64,
 }
 
+const Q_MODE_PROPORTIONAL_REFERENCE_DB: f64 = 6.0;
+const Q_MODE_ASYMMETRIC_CUT_REFERENCE_DB: f64 = 3.0;
+const Q_MODE_MIN_SCALE: f64 = 0.25;
+
+/// Effective Q after applying the selected band Q mode.
+///
+/// Constant: use the entered Q at every gain setting.
+/// Proportional: Q scales with `|gain| / 6 dB` (wider at low gain, narrower at
+/// high boost/cut), clamped to the normal Q range.
+/// Asymmetric: boosts keep the entered Q; cuts below -3 dB widen at low cut
+/// depths and narrow beyond -3 dB (`|gain| / 3 dB`).
+pub fn effective_q(band: &Band, q_mode: QMode) -> f64 {
+    let base = clamp(band.q, MIN_Q, MAX_Q);
+    if !matches!(band.kind.as_str(), "PK" | "LSC" | "HSC") {
+        return base;
+    }
+    let gain = finite_or(band.gain, 0.0);
+    let magnitude = gain.abs();
+    if magnitude < 0.001 || q_mode == QMode::Constant {
+        return base;
+    }
+    let scale = match q_mode {
+        QMode::Constant => 1.0,
+        QMode::Proportional => {
+            (magnitude / Q_MODE_PROPORTIONAL_REFERENCE_DB).max(Q_MODE_MIN_SCALE)
+        }
+        QMode::Asymmetric => {
+            if gain < 0.0 {
+                (magnitude / Q_MODE_ASYMMETRIC_CUT_REFERENCE_DB).max(Q_MODE_MIN_SCALE)
+            } else {
+                1.0
+            }
+        }
+    };
+    clamp(base * scale, MIN_Q, MAX_Q)
+}
+
 pub fn biquad_coefficients(band: &Band, sample_rate: f64) -> Biquad {
+    biquad_coefficients_with_q_mode(band, QMode::Constant, sample_rate)
+}
+
+pub fn biquad_coefficients_with_q_mode(
+    band: &Band,
+    q_mode: QMode,
+    sample_rate: f64,
+) -> Biquad {
     let kind = match band.kind.as_str() {
         "PK" => "PEAKING",
         "LSC" => "LOW_SHELF",
@@ -493,7 +576,8 @@ pub fn biquad_coefficients(band: &Band, sample_rate: f64) -> Biquad {
     let omega = 2.0 * std::f64::consts::PI * band.frequency / sample_rate.max(1.0);
     let sn = omega.sin();
     let cs = omega.cos();
-    let alpha = sn / (2.0 * band.q.max(1e-9));
+    let q = effective_q(band, q_mode);
+    let alpha = sn / (2.0 * q.max(1e-9));
     let beta = 2.0 * a.sqrt() * alpha;
     let (b0, b1, b2, a0, a1, a2) = match kind {
         "LOW_PASS" => ((1.0 - cs) / 2.0, 1.0 - cs, (1.0 - cs) / 2.0, 1.0 + alpha, -2.0 * cs, 1.0 - alpha),
@@ -566,7 +650,7 @@ pub fn response_curve(state: &EqState, sample_rate: f64, points: usize) -> Vec<f
         .bands
         .iter()
         .filter(|band| band.enabled)
-        .map(|band| biquad_coefficients(band, sample_rate))
+        .map(|band| biquad_coefficients_with_q_mode(band, state.q_mode, sample_rate))
         .collect();
     let ratio = MAX_FREQUENCY / MIN_FREQUENCY;
     for index in 0..points {
@@ -952,6 +1036,7 @@ fn parse_apo_text(text: &str) -> Result<EqImportResult, String> {
         range: 12,
         bands,
         curve_mode,
+        q_mode: QMode::Constant,
     };
     if state.bands.is_empty() && state.preamp.abs() < 1e-9 {
         return Err("No Equalizer APO filter, GraphicEQ, or Preamp data was found in the file.".to_string());
@@ -1088,6 +1173,7 @@ fn parse_peace_text(text: &str) -> Result<EqImportResult, String> {
         range: 12,
         bands,
         curve_mode,
+        q_mode: QMode::Constant,
     };
     if state.bands.is_empty() && state.preamp.abs() < 1e-9 {
         return Err("No Peace Equalizer bands were found in the file.".to_string());
@@ -1117,6 +1203,7 @@ mod tests {
             range: 12,
             bands: vec![Band::new("PK", 1234.567, -4.25, 2.345)],
             curve_mode: CurveMode::Biquad,
+            q_mode: QMode::Constant,
         };
         let config = generate_config(&state);
         assert!(config.contains("Preamp: -3\r\n"));
@@ -1126,6 +1213,73 @@ mod tests {
         assert!(!generate_config(&bypass).contains("Filter:"));
         assert_eq!(preset_bands("flat").len(), 0);
         assert_eq!(preset_bands("bass").len(), 2);
+    }
+
+    #[test]
+    fn q_modes_transform_effective_q_and_persist() {
+        let boost = Band::new("PK", 1000.0, 12.0, 2.0);
+        assert_eq!(effective_q(&boost, QMode::Constant), 2.0);
+        assert_eq!(effective_q(&boost, QMode::Proportional), 4.0);
+        assert_eq!(effective_q(&boost, QMode::Asymmetric), 2.0);
+
+        let cut = Band::new("PK", 1000.0, -12.0, 2.0);
+        assert_eq!(effective_q(&cut, QMode::Constant), 2.0);
+        assert_eq!(effective_q(&cut, QMode::Proportional), 4.0);
+        assert_eq!(effective_q(&cut, QMode::Asymmetric), 8.0);
+
+        let shallow_cut = Band::new("PK", 1000.0, -1.0, 2.0);
+        assert!((effective_q(&shallow_cut, QMode::Asymmetric) - 2.0 / 3.0).abs() < 1e-9);
+        let low_gain = Band::new("PK", 1000.0, 1.0, 2.0);
+        assert_eq!(effective_q(&low_gain, QMode::Proportional), 0.5);
+
+        let lowpass = Band::new("LPQ", 1000.0, 12.0, 2.0);
+        assert_eq!(effective_q(&lowpass, QMode::Proportional), 2.0);
+
+        let state = EqState::normalize_from_value(&serde_json::json!({"qMode": "asymmetric"}));
+        assert_eq!(state.q_mode, QMode::Asymmetric);
+        let serialized = serde_json::to_string(&state).unwrap();
+        assert!(serialized.contains("asymmetric"));
+        assert_eq!(EqState::from_json_str(&serialized).q_mode, QMode::Asymmetric);
+        let defaulted = EqState::normalize_from_value(&serde_json::json!({"bands": []}));
+        assert_eq!(defaulted.q_mode, QMode::Constant);
+    }
+
+    #[test]
+    fn q_mode_changes_exported_filter_q_and_response() {
+        let constant = EqState {
+            version: 1,
+            preamp: 0.0,
+            bypass: false,
+            range: 12,
+            bands: vec![Band::new("PK", 1000.0, 12.0, 2.0)],
+            curve_mode: CurveMode::Biquad,
+            q_mode: QMode::Constant,
+        };
+        let proportional = EqState {
+            q_mode: QMode::Proportional,
+            ..constant.clone()
+        };
+        let asymmetric = EqState {
+            q_mode: QMode::Asymmetric,
+            ..constant.clone()
+        };
+        assert!(generate_config(&constant).contains("Filter 1: ON PK Fc 1000 Hz Gain 12 dB Q 2\r\n"));
+        assert!(generate_config(&proportional).contains("Filter 1: ON PK Fc 1000 Hz Gain 12 dB Q 4\r\n"));
+        assert!(generate_config(&asymmetric).contains("Filter 1: ON PK Fc 1000 Hz Gain 12 dB Q 2\r\n"));
+        let cut = EqState {
+            bands: vec![Band::new("PK", 1000.0, -12.0, 2.0)],
+            ..asymmetric
+        };
+        assert!(generate_config(&cut).contains("Filter 1: ON PK Fc 1000 Hz Gain -12 dB Q 8\r\n"));
+
+        let constant_curve = response_curve(&constant, 48000.0, 512);
+        let proportional_curve = response_curve(&proportional, 48000.0, 512);
+        let difference = constant_curve
+            .iter()
+            .zip(proportional_curve.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f64::max);
+        assert!(difference > 0.05, "expected Q mode to change response, got {difference}");
     }
 
     #[test]
@@ -1237,6 +1391,7 @@ mod tests {
             bypass: false,
             range: 12,
             curve_mode: CurveMode::Clamped,
+            q_mode: QMode::Constant,
             bands: vec![
                 Band::new("PK", 1000.0, 6.0, 1.0),
                 Band::new("PK", 100.0, 2.0, 1.0),

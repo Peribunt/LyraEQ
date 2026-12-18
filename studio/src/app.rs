@@ -2,8 +2,8 @@
 //! The app directly renders the EQ graph/table, controls and Room Simulator.
 
 use crate::dsp::{
-    distributed_frequencies, format_frequency, generate_config, generate_curve_config,
-    import_eq_curve, preset_bands, response_curve, Band, CurveMode, EqState, FILTER_TYPES,
+    distributed_frequencies, effective_q, format_frequency, generate_config, generate_curve_config,
+    import_eq_curve, preset_bands, response_curve, Band, CurveMode, EqState, QMode, FILTER_TYPES,
     MAX_FREQUENCY, MAX_GAIN, MAX_Q, MIN_FREQUENCY, MIN_Q,
 };
 use crate::peak_meter::PeakMeter;
@@ -113,6 +113,7 @@ struct EqSnapshot {
     preamp: f64,
     bypass: bool,
     curve_mode: CurveMode,
+    q_mode: QMode,
     selected: Option<String>,
 }
 
@@ -396,6 +397,7 @@ impl StudioApp {
             preamp: self.studio.eq.preamp,
             bypass: self.studio.eq.bypass,
             curve_mode: self.studio.eq.curve_mode,
+            q_mode: self.studio.eq.q_mode,
             selected: self.selected_band.clone(),
         }
     }
@@ -459,6 +461,7 @@ impl StudioApp {
         self.studio.eq.preamp = snapshot.preamp;
         self.studio.eq.bypass = snapshot.bypass;
         self.studio.eq.curve_mode = snapshot.curve_mode;
+        self.studio.eq.q_mode = snapshot.q_mode;
         self.studio.eq = self.studio.eq.normalized();
         self.selected_band = match snapshot.selected {
             Some(id) if self.studio.eq.bands.iter().any(|band| band.id == id) => Some(id),
@@ -1228,6 +1231,20 @@ impl StudioApp {
                         styled_drag_value(ui, &mut edited.q, MIN_Q..=MAX_Q, 0.01, 3, half);
                     });
                 });
+                let effective = effective_q(&edited, self.studio.eq.q_mode);
+                if matches!(edited.kind.as_str(), "PK" | "LSC" | "HSC")
+                    && (effective - edited.q).abs() > 1e-6
+                {
+                    ui.label(body_text(
+                        format!(
+                            "Effective Q with {} mode: {:.3}",
+                            self.studio.eq.q_mode.label(),
+                            effective
+                        ),
+                        10.0,
+                        text_faint(),
+                    ));
+                }
                 if edited != before {
                     let key = if edited.enabled != before.enabled || edited.kind != before.kind {
                         None
@@ -1334,6 +1351,28 @@ impl StudioApp {
             }
             ui.label(body_text(
                 "GEQ disabled (PEQ): every band has its own filter type (PK/LSC/HSC/LP/HP/BP/NO/AP) and Q, exported as Filter lines. GEQ enabled: filter points join linearly in log-frequency, each segment clamped to the next point, exported as GraphicEQ.",
+                10.5,
+                text_faint(),
+            ));
+            ui.add_space(8.0);
+            field_label(ui, "Band Q mode");
+            let mut q_mode = self.studio.eq.q_mode;
+            egui::ComboBox::from_id_salt("eq_q_mode")
+                .selected_text(q_mode.label())
+                .width(full_width)
+                .show_ui(ui, |ui| {
+                    for mode in [QMode::Constant, QMode::Proportional, QMode::Asymmetric] {
+                        ui.selectable_value(&mut q_mode, mode, mode.label());
+                    }
+                });
+            if q_mode != self.studio.eq.q_mode {
+                self.record_undo(None);
+                self.studio.eq.q_mode = q_mode;
+                self.studio.mark_dirty();
+                self.ensure_curve();
+            }
+            ui.label(body_text(
+                "Constant keeps the entered Q at every gain. Proportional scales Q with |gain| / 6 dB (wider at low gain, narrower at high boost/cut). Asymmetric keeps boost Q constant; cuts widen below -3 dB and narrow beyond -3 dB.",
                 10.5,
                 text_faint(),
             ));

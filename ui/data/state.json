@@ -61,5 +61,6 @@
       "enabled": true
     }
   ],
-  "curve_mode": "clamped"
+  "curve_mode": "clamped",
+  "q_mode": "constant"
 }
