@@ -424,6 +424,50 @@ fn config_header_lines() -> Vec<String> {
     ]
 }
 
+/// Header-only configuration text for custom routing blocks.
+pub fn generate_config_header() -> String {
+    format!("{}\r\n", config_header_lines().join("\r\n"))
+}
+
+/// Process stereo samples through an EqState (preamp plus enabled biquad bands).
+/// Used by the Room Simulator preview to apply the main EQ curve to original/dry
+/// channels while bypassing it on the room simulation path.
+pub fn apply_state_to_stereo(left: &mut [f32], right: &mut [f32], sample_rate: f64, state: &EqState) {
+    if state.bypass {
+        return;
+    }
+    let sr = if sample_rate.is_finite() && sample_rate > 0.0 {
+        sample_rate
+    } else {
+        DEFAULT_SAMPLE_RATE
+    };
+    let preamp = 10.0f64.powf(state.preamp / 20.0);
+    let filters: Vec<Biquad> = state
+        .bands
+        .iter()
+        .filter(|band| band.enabled)
+        .map(|band| biquad_coefficients_with_q_mode(band, state.q_mode, sr))
+        .collect();
+    if filters.is_empty() && (preamp - 1.0).abs() < 1e-12 {
+        return;
+    }
+    for channel in [left, right] {
+        let mut states = vec![(0.0f64, 0.0f64); filters.len()];
+        for sample in channel.iter_mut() {
+            let mut value = *sample as f64 * preamp;
+            for (index, biquad) in filters.iter().enumerate() {
+                let (z1, z2) = states[index];
+                let output = biquad.b0 * value + z1;
+                let next_z1 = biquad.b1 * value - biquad.a1 * output + z2;
+                let next_z2 = biquad.b2 * value - biquad.a2 * output;
+                states[index] = (next_z1, next_z2);
+                value = output;
+            }
+            *sample = value as f32;
+        }
+    }
+}
+
 /// Generate the Equalizer APO configuration for an EQ state (without room block).
 pub fn generate_config(state: &EqState) -> String {
     let mut lines = config_header_lines();

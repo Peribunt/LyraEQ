@@ -121,8 +121,8 @@ LYRA_BACKEND_API void lyra_studio_destroy(LyraStudio* studio);
  *  room.set_applied             payload: true | {"applied":true}
  *  room.set_original_mix        payload: {"enabled":false,"db":-6.0}
  *  room.set_preamp              payload: -6.0 | {"db":-6.0}
- *  room.set_bypass_eq           payload: true | {"enabled":true}
- *  room.add_woofer              append a movable WF woofer source (max 4)
+ *  room.set_bypass_eq           payload: true | {"enabled":true} (bypass EQ only on room-simulation input; original-channel mix keeps EQ)
+ *  room.add_woofer              append a movable bass-only WF woofer source (max 4; 24 dB/oct low-pass at RoomState.wooferLowpassHz)
  *  room.remove_woofer           payload: 0 | {"index":0}
  *  config.compose               full Equalizer APO config
  *  config.preview               EQ plus room circuit preview

@@ -3,7 +3,10 @@
 //! JSON, room state, room-applied flag and compact room-parameter snapshot
 //! directly.
 
-use crate::dsp::{generate_config, generate_config_without_curve, generate_curve_config, EqState};
+use crate::dsp::{
+    generate_config, generate_config_header, generate_config_without_curve, generate_curve_config,
+    EqState,
+};
 use crate::head_tracking::HeadTrackingConfig;
 use crate::headphone_eq::{correction_eq_state, HeadphoneCorrection};
 use crate::room_config::generate_room_brir_apo_config;
@@ -549,11 +552,47 @@ impl Studio {
     }
 
     pub fn room_preview_config(&self) -> String {
-        let mut base = if self.room_applied && self.room_bypass_eq && !self.eq.bypass {
-            generate_config_without_curve(&self.eq)
-        } else {
-            generate_config(&self.eq)
-        };
+        if self.room_applied && self.room_bypass_eq && !self.eq.bypass {
+            let mut base = if let Some(db) = self.original_mix_db() {
+                let mut config = generate_config_header();
+                config.push_str(
+                    "# Room Simulator EQ bypass is ON: room simulation uses un-EQed input; original-channel mix uses the main EQ curve.\r\n",
+                );
+                config.push_str("Copy: LROOM=L RROOM=R\r\n");
+                config.push_str("Channel: LROOM RROOM\r\n");
+                let block = generate_room_brir_apo_config(None);
+                config.push_str(
+                    "# Room simulation circuit (Room Simulator applied to Equalizer APO devices)\r\n",
+                );
+                config.push_str(&block);
+                config.push_str("Channel: L R\r\n");
+                config.push_str("# Main EQ curve applied to original/dry channels only.\r\n");
+                config.push_str(&generate_curve_config(&self.eq));
+                let gain = 10.0f64.powf(db.clamp(-60.0, 6.0) / 20.0);
+                config.push_str(&format!(
+                    "# Original-channel mix: EQ-processed dry L/R mixed at {:+.1} dB\r\n",
+                    db
+                ));
+                config.push_str(&format!(
+                    "Copy: L=LROOM+{:.6}*L R=RROOM+{:.6}*R\r\n",
+                    gain, gain
+                ));
+                config.push_str("Channel: L R\r\n");
+                config
+            } else {
+                let mut config = generate_config_without_curve(&self.eq);
+                let block = generate_room_brir_apo_config(None);
+                config.push_str(
+                    "# Room simulation circuit (Room Simulator applied to Equalizer APO devices)\r\n",
+                );
+                config.push_str(&block);
+                config.push_str("Channel: L R\r\n");
+                config
+            };
+            self.append_headphone_correction(&mut base);
+            return base;
+        }
+        let mut base = generate_config(&self.eq);
         if self.room_applied && !self.eq.bypass {
             let block = generate_room_brir_apo_config(self.original_mix_db());
             base.push_str("# Room simulation circuit (Room Simulator applied to Equalizer APO devices)\r\n");
@@ -1066,6 +1105,57 @@ mod tests {
         let restored = studio.compose_config();
         assert!(restored.contains("Fc 777 Hz"));
         assert!(!restored.contains("# Room Simulator EQ bypass is ON"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn room_bypass_eq_applies_eq_to_original_mix_channels() {
+        let _lock = lock_shared_tests();
+        let _public = SharedPublicGuard::new("room-bypass-eq-mix");
+        let root = std::env::temp_dir().join(format!("lyra-studio-bypass-mix-{}", unique_suffix()));
+        let config = root.join("config.txt");
+        let data = root.join("data");
+        let mut studio = Studio::new(Some(config.clone()), Some(data.clone()), true).expect("studio init");
+        studio.eq = EqState::normalize_from_value(&serde_json::json!({
+            "preamp": -2.0,
+            "curveMode": "biquad",
+            "bands": [{"type": "PK", "frequency": 777.0, "gain": 3.0, "q": 1.5, "enabled": true}]
+        }));
+        studio.set_headphone_correction(Some(HeadphoneCorrection {
+            id: "test".to_string(),
+            name: "Test".to_string(),
+            source: "Test".to_string(),
+            preamp_db: -1.0,
+            bands: vec![crate::dsp::Band::new("PK", 1234.0, -2.0, 1.0)],
+            kind: "autoeq".to_string(),
+            target: String::new(),
+            target_id: String::new(),
+            room_signature: String::new(),
+            woofer: None,
+        }));
+        studio.set_room_applied(true).expect("apply room");
+        studio.set_original_mix(true, -6.0);
+        studio.set_room_bypass_eq(true);
+        let cfg = studio.compose_config();
+        assert!(cfg.contains("Copy: LROOM=L RROOM=R"));
+        assert!(cfg.contains("Channel: LROOM RROOM"));
+        assert!(cfg.contains("DynamicConvolution: LyraEQRoom"));
+        assert!(!cfg.contains("DynamicConvolution: LyraEQRoom -6.0"));
+        assert!(cfg.contains("0.501187"));
+        assert!(cfg.contains("# Original-channel mix: EQ-processed dry L/R mixed at -6.0 dB"));
+        let copy_room = cfg.find("Copy: LROOM=L RROOM=R").unwrap();
+        let room_filter = cfg.find("DynamicConvolution: LyraEQRoom").unwrap();
+        let select_dry = cfg.find("Channel: L R").unwrap();
+        let eq_band = cfg.find("Fc 777 Hz").unwrap();
+        let mix_copy = cfg.find("Copy: L=LROOM+").unwrap();
+        let correction = cfg.find("# Headphone correction: Test (Test)").unwrap();
+        let correction_band = cfg.find("Fc 1234 Hz").unwrap();
+        assert!(copy_room < room_filter, "room copy must precede room filter");
+        assert!(room_filter < select_dry, "room filter must finish before dry selection");
+        assert!(select_dry < eq_band, "main EQ must only follow dry selection");
+        assert!(eq_band < mix_copy, "dry EQ must precede the final mix");
+        assert!(mix_copy < correction, "headphone correction must follow the final mix");
+        assert!(correction < correction_band);
         let _ = fs::remove_dir_all(&root);
     }
 

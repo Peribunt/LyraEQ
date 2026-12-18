@@ -60,8 +60,11 @@ Up to four movable woofers (`woofers`, displayed as **WF**, **WF2**, ...) can be
 added alongside A/B. Each woofer has x/y/z, gain and polarity like a main
 speaker, appears as a draggable source in the top-down plan and 3D view, and is
 merged with A/B in BRIR synthesis, reflection summaries, room-aware headphone
-correction targets, and the live room engine. In live stereo processing woofers
-receive the mono `(L+R)/2` sum while A/B continue to receive left/right.
+correction targets, and the live room engine. WF sources are bass-only: offline
+synthesis and the live C++ engine apply a 24 dB/oct low-pass at
+`wooferLowpassHz` (40..200 Hz, default 80 Hz) so higher frequencies do not pass
+through them. In live stereo processing woofers receive the low-passed mono
+`(L+R)/2` sum while A/B continue to receive left/right.
 
 ### Anthropometry and ear resonance
 
@@ -117,9 +120,12 @@ the C++ `DynamicConvolutionFilter` is a direct real-time room renderer rather
 than a BRIR-convolution player. It takes stereo `L`/`R` (A/B drive left/right,
 WF woofers receive the mono sum), renders binaural output internally for all
 active sources, and reduces the filter chain to stereo `L`/`R`. The generated
-config can optionally bypass the main EQ curve while the room circuit is
-applied (`bypassEq` in `room-applied.json`), keeping room simulation and
-headphone correction filters active.
+config can optionally bypass the main EQ curve only on the room-simulation
+input while the room circuit is applied (`bypassEq` in `room-applied.json`).
+When original-channel mix is enabled, generated routing uses `Copy:`/`Channel:`
+to apply the main EQ curve and preamp to the dry/original channels only, mixes
+them with the un-EQed room output, and keeps headphone correction active after
+the mix; with original-channel mix disabled the main EQ curve is omitted.
 
 Room changes no longer synthesize BRIRs or rewrite config. Whenever the room
 state changes, Studio publishes a compact 512-byte snapshot to

@@ -86,12 +86,16 @@ Speaker-target headphone matching is exposed through `speakers.catalog`
 measurements), `speakers.curve` (downloads/caches the selected on-axis FR
 curve), and `speakers.match` (combines the headphone FR, the measured speaker
 on-axis curve, and the current Room Simulator pair's binaural response at the
-listener; optionally applies the resulting correction). Room `RoomState` now supports up to four movable `woofers` (labelled `WF`,
-`WF2`, ... in the UI) alongside main speakers A/B. Woofers participate in
-offline BRIR synthesis, reflection summaries, the published 512-byte live room
-snapshot and the C++ `DynamicConvolution` room engine (where they receive the
-mono L/R sum and merge with the room output). `room.add_woofer` and
-`room.remove_woofer` manage them, and `RoomState.woofers` round-trips through
+listener; optionally applies the resulting correction). Room `RoomState` supports up to four movable `woofers` (labelled `WF`,
+`WF2`, ... in the UI) alongside main speakers A/B. WF sources are bass-only:
+they are low-pass filtered through a 24 dB/oct filter at the room's
+`wooferLowpassHz` setting (40..200 Hz, default 80 Hz), so higher frequencies
+are attenuated in both offline BRIR synthesis and the live C++ room engine.
+Woofers participate in offline BRIR synthesis, reflection summaries, the
+published 512-byte live room snapshot and the C++ `DynamicConvolution` room
+engine (where they receive the low-passed mono L/R sum and merge with the room
+output). `room.add_woofer` and `room.remove_woofer` manage them, and
+`RoomState.woofers` / `RoomState.wooferLowpassHz` round-trip through
 `room.set`/`room.get` and saved rooms.
 Speaker matching uses the actual room woofers when present (`addWoofer`,
 `crossoverHz` 40..300 Hz, `wooferGainDb` -18..+12 dB): the main group is
@@ -102,9 +106,13 @@ to a virtual front-center floor woofer for API compatibility.
 
 Room simulation includes a persisted **Bypass EQ curve for room simulation**
 option (`room.set_bypass_eq`; stored as `bypassEq` in `room-applied.json`).
-When enabled and the room circuit is applied, the generated APO config omits
-the main EQ bands and preamp while keeping the room circuit and headphone
-correction filters active, so the correction is unaffected by the EQ curve.
+When enabled and the room circuit is applied, the room simulation path receives
+un-EQed input while headphone correction remains active after the room/mix. If
+the original-channel mix is enabled, the generated config routes copies through
+`Copy:`/`Channel:` commands so the main EQ curve and preamp apply normally to
+the dry/original channels only, then mixes the EQ-processed dry channels with
+the room output. With original-channel mix disabled, the main EQ curve is
+omitted entirely.
 Speaker data is cached under `<data-dir>/speaker-curves/`. The resulting
 correction persists through the same `headphone-correction.json` file and
 carries `kind: "speaker"`, the target speaker ID/name, woofer settings and a

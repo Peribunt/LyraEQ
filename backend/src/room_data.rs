@@ -329,9 +329,17 @@ pub struct RoomState {
     pub speakers: Vec<Speaker>,
     #[serde(default)]
     pub woofers: Vec<Speaker>,
+    #[serde(default = "default_woofer_lowpass_hz")]
+    pub woofer_lowpass_hz: f64,
 }
 
 pub const MAX_WOOFERS: usize = 4;
+pub const MIN_WOOFER_LOWPASS_HZ: f64 = 40.0;
+pub const MAX_WOOFER_LOWPASS_HZ: f64 = 200.0;
+
+fn default_woofer_lowpass_hz() -> f64 {
+    80.0
+}
 
 /// Display label for a room source: main speakers are A and B; movable
 /// woofers are WF, WF2, WF3, WF4.
@@ -374,6 +382,7 @@ impl Default for RoomState {
                 Speaker { x: 3.75, y: 1.0, z: SPEAKER_HEIGHT_M, gain_db: 0.0, polarity: 1 },
             ],
             woofers: Vec::new(),
+            woofer_lowpass_hz: default_woofer_lowpass_hz(),
         }
     }
 }
@@ -500,6 +509,12 @@ pub fn normalize_room_value(raw: &Value) -> RoomState {
             woofers.push(normalize_woofer(Some(raw_woofer), index, width, depth, height));
         }
     }
+    let woofer_lowpass_hz = clamp_value(
+        value_f64(source.get("wooferLowpassHz"), default_woofer_lowpass_hz()),
+        MIN_WOOFER_LOWPASS_HZ,
+        MAX_WOOFER_LOWPASS_HZ,
+        default_woofer_lowpass_hz(),
+    );
     let _ = default_speakers;
     RoomState {
         version: 1,
@@ -519,6 +534,7 @@ pub fn normalize_room_value(raw: &Value) -> RoomState {
         listener,
         speakers,
         woofers,
+        woofer_lowpass_hz,
     }
 }
 
@@ -864,6 +880,7 @@ mod tests {
             "speakers": [{"x": 1, "y": 1}, {"x": 4, "y": 1}]
         }));
         assert!(legacy.woofers.is_empty());
+        assert_eq!(legacy.woofer_lowpass_hz, 80.0);
 
         let mut room = RoomState::default();
         assert_eq!(room.add_woofer(), true);
@@ -896,6 +913,7 @@ mod tests {
 
         let raw = serde_json::json!({
             "width": 5, "depth": 4, "height": 2.7,
+            "wooferLowpassHz": 999,
             "woofers": [
                 {"x": 99, "y": -5, "z": 99, "gainDb": 99, "polarity": -1},
                 {"x": 1, "y": 2, "z": 0.5, "gainDb": -99, "polarity": 0},
@@ -903,6 +921,7 @@ mod tests {
             ]
         });
         let clamped = normalize_room_value(&raw);
+        assert_eq!(clamped.woofer_lowpass_hz, MAX_WOOFER_LOWPASS_HZ);
         assert_eq!(clamped.woofers.len(), MAX_WOOFERS);
         assert_eq!(clamped.woofers[0].x, 5.0);
         assert_eq!(clamped.woofers[0].y, 0.0);

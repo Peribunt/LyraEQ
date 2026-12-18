@@ -44,10 +44,11 @@ const EXTRA_SPEAKER_CAPACITY: usize = 4;
 const EXTRA_SPEAKER_BYTES: usize = 20;
 const OFF_EXTRA_SPEAKERS: usize = 260;
 const OFF_EXTRA_SPEAKER_COUNT: usize = OFF_EXTRA_SPEAKERS + EXTRA_SPEAKER_CAPACITY * EXTRA_SPEAKER_BYTES;
-const OFF_RESERVED: usize = OFF_EXTRA_SPEAKER_COUNT + 4;
+const OFF_WOOFER_LOWPASS_HZ: usize = OFF_EXTRA_SPEAKER_COUNT + 4;
+const OFF_RESERVED: usize = OFF_WOOFER_LOWPASS_HZ + 4;
 
 const _: [(); ROOM_PARAMS_TOTAL_BYTES] = [(); 512];
-const _: [(); 42] = [(); (ROOM_PARAMS_TOTAL_BYTES - OFF_RESERVED) / 4];
+const _: [(); 41] = [(); (ROOM_PARAMS_TOTAL_BYTES - OFF_RESERVED) / 4];
 
 #[cfg(test)]
 pub(crate) static SHARED_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -120,6 +121,7 @@ pub struct PublishedRoomParams {
     pub room_preamp_db: f32,
     pub extra_speakers: [PublishedSpeaker; EXTRA_SPEAKER_CAPACITY],
     pub extra_speaker_count: i32,
+    pub woofer_lowpass_hz: f32,
 }
 
 fn finite_f32(value: f64) -> f32 {
@@ -204,6 +206,7 @@ fn snapshot_from_room(room: &RoomState, room_preamp_db: f64) -> PublishedRoomPar
         room_preamp_db: finite_f32(preamp_db),
         extra_speakers,
         extra_speaker_count: extra_speaker_count as i32,
+        woofer_lowpass_hz: finite_f32(room.woofer_lowpass_hz),
     }
 }
 
@@ -600,6 +603,7 @@ mod platform {
                     write_i32_at(base, offset + 16, speaker.polarity);
                 }
                 write_i32_at(base, OFF_EXTRA_SPEAKER_COUNT, params.extra_speaker_count);
+                write_f32_at(base, OFF_WOOFER_LOWPASS_HZ, params.woofer_lowpass_hz);
                 for offset in (OFF_RESERVED..ROOM_PARAMS_TOTAL_BYTES).step_by(4) {
                     write_i32_at(base, offset, 0);
                 }
@@ -748,6 +752,7 @@ mod platform {
                     }
                 }),
                 extra_speaker_count: read_i32_at(base, OFF_EXTRA_SPEAKER_COUNT),
+                woofer_lowpass_hz: read_f32_at(base, OFF_WOOFER_LOWPASS_HZ),
             };
             fence(Ordering::Acquire);
             let seq2 = load_atomic(base, OFF_SEQUENCE, Ordering::Acquire);
@@ -885,6 +890,7 @@ mod tests {
             crate::room_data::Speaker { x: 1.7, y: 1.0, z: 0.3, gain_db: -2.0, polarity: 1 },
             crate::room_data::Speaker { x: 0.9, y: 0.8, z: 0.35, gain_db: 1.0, polarity: -1 },
         ];
+        room.woofer_lowpass_hz = 110.0;
         room.wall_material = "glass".to_string();
         room.set_wall_material(WallSide::Left, "wood");
         room.set_wall_material(WallSide::Front, "concrete");
@@ -928,6 +934,7 @@ mod tests {
         assert_eq!(actual.floor_absorption, expected_absorption(&room.floor_material));
         assert_eq!(actual.ceiling_absorption, expected_absorption(&room.ceiling_material));
         assert_eq!(actual.extra_speaker_count, room.woofers.len() as i32);
+        assert!((actual.woofer_lowpass_hz - room.woofer_lowpass_hz as f32).abs() < 1e-4);
         for (index, woofer) in room.woofers.iter().enumerate() {
             let published = &actual.extra_speakers[index];
             assert!((published.x - woofer.x as f32).abs() < 1e-4);
@@ -960,7 +967,8 @@ mod tests {
         assert_eq!(OFF_BACK_WALL_ABSORPTION, 232);
         assert_eq!(OFF_EXTRA_SPEAKERS, 260);
         assert_eq!(OFF_EXTRA_SPEAKER_COUNT, 340);
-        assert_eq!(OFF_RESERVED, 344);
+        assert_eq!(OFF_WOOFER_LOWPASS_HZ, 344);
+        assert_eq!(OFF_RESERVED, 348);
     }
 
     #[test]

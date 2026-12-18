@@ -905,7 +905,7 @@ pub fn match_speaker_curves_in_room(
     let normalized_room = room.normalized();
     let has_room_woofers = !normalized_room.woofers.is_empty();
     let room_curve = if options.add_woofer && has_room_woofers {
-        room_audio::room_source_group_curve(&normalized_room, true, false, &frequencies)
+        room_audio::room_source_group_curve(&normalized_room, true, false, false, &frequencies)
     } else {
         room_audio::room_pair_response_curve(&normalized_room, &frequencies)
     };
@@ -914,7 +914,7 @@ pub fn match_speaker_curves_in_room(
     }
     let woofer_curve = if options.add_woofer {
         let curve = if has_room_woofers {
-            room_audio::room_source_group_curve(&normalized_room, false, true, &frequencies)
+            room_audio::room_source_group_curve(&normalized_room, false, true, false, &frequencies)
         } else {
             room_audio::virtual_woofer_room_curve(&normalized_room, &frequencies)
         };

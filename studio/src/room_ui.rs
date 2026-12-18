@@ -28,9 +28,9 @@ use lyra_eq_backend::room_audio::{
 use lyra_eq_backend::room_data::{
     compute_room_metrics, ear_resonance_curve, source_label, EarCurve, RoomMetrics, RoomState,
     UnitSystem, WallSide, EAR_TO_EAR_M, MAX_REFLECTION_ORDER, MAX_REFLECTION_TIME_MS,
-    MAX_ROOM_DIMENSION_M, MAX_ROOM_HEIGHT_M, MAX_TEMPERATURE_C, MAX_WOOFERS, MATERIALS,
-    MIN_REFLECTION_ORDER, MIN_REFLECTION_TIME_MS, MIN_ROOM_DIMENSION_M, MIN_ROOM_HEIGHT_M,
-    MIN_TEMPERATURE_C,
+    MAX_ROOM_DIMENSION_M, MAX_ROOM_HEIGHT_M, MAX_TEMPERATURE_C, MAX_WOOFER_LOWPASS_HZ,
+    MAX_WOOFERS, MATERIALS, MIN_REFLECTION_ORDER, MIN_REFLECTION_TIME_MS, MIN_ROOM_DIMENSION_M,
+    MIN_ROOM_HEIGHT_M, MIN_TEMPERATURE_C, MIN_WOOFER_LOWPASS_HZ,
 };
 use lyra_eq_backend::studio::{play_preview_wav, stop_preview, Studio};
 use eframe::egui;
@@ -175,7 +175,6 @@ pub struct RoomUi {
     sp_selected: Option<String>,
     sp_curve: Option<SpeakerCurve>,
     sp_match: Option<SpeakerMatchCurve>,
-    sp_woofer_crossover_hz: f64,
     sp_woofer_gain_db: f64,
     audio_status: String,
     playing: bool,
@@ -217,7 +216,6 @@ impl RoomUi {
             sp_selected: None,
             sp_curve: None,
             sp_match: None,
-            sp_woofer_crossover_hz: 80.0,
             sp_woofer_gain_db: 0.0,
             audio_status: "Idle".to_string(),
             playing: false,
@@ -363,6 +361,8 @@ impl RoomUi {
         original_mix_db: f64,
         room_preamp_db: f64,
         correction: Option<&HeadphoneCorrection>,
+        eq: &lyra_eq_backend::dsp::EqState,
+        room_bypass_eq: bool,
     ) {
         if self.playing {
             stop_preview();
@@ -396,7 +396,26 @@ impl RoomUi {
             0.0
         };
         if dry_mix {
-            mix_dry_into_stereo(&mut left, &mut right, &stimulus, dry_gain);
+            if room_bypass_eq && !eq.bypass {
+                let mut dry_left = stimulus.clone();
+                let mut dry_right = stimulus.clone();
+                lyra_eq_backend::dsp::apply_state_to_stereo(
+                    &mut dry_left,
+                    &mut dry_right,
+                    response.sample_rate as f64,
+                    eq,
+                );
+                for index in 0..stimulus.len() {
+                    if index < left.len() {
+                        left[index] += dry_left[index] * dry_gain;
+                    }
+                    if index < right.len() {
+                        right[index] += dry_right[index] * dry_gain;
+                    }
+                }
+            } else {
+                mix_dry_into_stereo(&mut left, &mut right, &stimulus, dry_gain);
+            }
         }
         if let Some(correction) = correction {
             headphone_eq::apply_correction_to_stereo(
@@ -1269,6 +1288,29 @@ impl RoomUi {
                 if add_woofer && studio.room.add_woofer() {
                     studio.mark_dirty();
                 }
+                let mut lowpass_display = studio.room.woofer_lowpass_hz;
+                ui.horizontal(|ui| {
+                    ui.label(body_text("WF low-pass", 10.5, text_soft()));
+                    ui.add(
+                        egui::Slider::new(
+                            &mut lowpass_display,
+                            MIN_WOOFER_LOWPASS_HZ..=MAX_WOOFER_LOWPASS_HZ,
+                        )
+                        .suffix(" Hz")
+                        .fixed_decimals(0),
+                    );
+                });
+                ui.label(body_text(
+                    "WF sources are bass-only: frequencies above this 24 dB/oct low-pass cutoff are attenuated in the room simulation.",
+                    10.0,
+                    text_faint(),
+                ));
+                if (lowpass_display - studio.room.woofer_lowpass_hz).abs() > 1e-9 {
+                    studio.room.woofer_lowpass_hz = lowpass_display
+                        .clamp(MIN_WOOFER_LOWPASS_HZ, MAX_WOOFER_LOWPASS_HZ);
+                    studio.room = studio.room.normalized();
+                    studio.mark_dirty();
+                }
                 if studio.room.woofers.is_empty() {
                     ui.label(body_text(
                         "No woofers. Added woofers become movable WF sources mixed with A/B in the room simulation.",
@@ -2117,7 +2159,7 @@ impl RoomUi {
     fn speaker_match_options(&self, room: &RoomState) -> SpeakerMatchOptions {
         SpeakerMatchOptions {
             add_woofer: !room.woofers.is_empty(),
-            crossover_hz: self.sp_woofer_crossover_hz,
+            crossover_hz: room.woofer_lowpass_hz,
             woofer_gain_db: self.sp_woofer_gain_db,
         }
         .normalized()
@@ -2163,7 +2205,6 @@ impl RoomUi {
                         self.sp_selected = Some(target_id);
                     }
                     if let Some(woofer) = &active.woofer {
-                        self.sp_woofer_crossover_hz = woofer.crossover_hz;
                         self.sp_woofer_gain_db = woofer.gain_db;
                     }
                 }
@@ -2214,6 +2255,7 @@ impl RoomUi {
         let mut sp_search_clear = false;
         let mut woofer_changed = false;
         let mut add_woofer_requested = false;
+        let mut room_lowpass_value = studio.room.woofer_lowpass_hz;
         card(ui, |ui| {
             ui.label(heading_text("Advanced", 15.0, text_header()));
             ui.label(body_text("Headphone correction", 11.0, text_faint()));
@@ -2716,17 +2758,17 @@ impl RoomUi {
                                         text_soft(),
                                     ));
                                     ui.label(body_text(
-                                        "Move or remove WF sources in Room setup. Crossover shapes the speaker-match target only.",
+                                        "WF sources are low-pass filtered in the room simulation; the same cutoff shapes the speaker-match crossover. Move or remove them in Room setup.",
                                         10.0,
                                         text_faint(),
                                     ));
                                     ui.add_space(4.0);
                                     ui.horizontal(|ui| {
-                                        ui.label(body_text("Target crossover", 10.5, text_soft()));
+                                        ui.label(body_text("WF low-pass", 10.5, text_soft()));
                                         let response = ui.add(
                                             egui::Slider::new(
-                                                &mut self.sp_woofer_crossover_hz,
-                                                40.0..=200.0,
+                                                &mut room_lowpass_value,
+                                                MIN_WOOFER_LOWPASS_HZ..=MAX_WOOFER_LOWPASS_HZ,
                                             )
                                             .suffix(" Hz")
                                             .fixed_decimals(0),
@@ -2908,6 +2950,12 @@ impl RoomUi {
                     });
             }
         });
+        if (room_lowpass_value - studio.room.woofer_lowpass_hz).abs() > 1e-9 {
+            studio.room.woofer_lowpass_hz = room_lowpass_value
+                .clamp(MIN_WOOFER_LOWPASS_HZ, MAX_WOOFER_LOWPASS_HZ);
+            studio.room = studio.room.normalized();
+            studio.mark_dirty();
+        }
         if hp_search_clear {
             self.hp_search.clear();
         }
@@ -3306,6 +3354,8 @@ impl RoomUi {
                         studio.original_mix_db,
                         studio.room_preamp_db,
                         correction,
+                        &studio.eq,
+                        studio.room_bypass_eq,
                     );
                 }
                 if do_stop {
@@ -3401,7 +3451,7 @@ impl RoomUi {
                         });
                         ui.add_space(4.0);
                         ui.label(body_text(
-                            "Bypass omits the main EQ bands and preamp from the generated config while the room circuit is applied; the room simulation and headphone correction remain active and unaffected by the EQ curve.",
+                            "Bypass applies only to the room simulation input. If original channels are mixed in, the main EQ bands and preamp apply to those dry channels as usual; the headphone correction remains active after the mix.",
                             10.5,
                             text_faint(),
                         ));

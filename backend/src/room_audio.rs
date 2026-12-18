@@ -449,8 +449,44 @@ pub struct RoomResponse {
     pub ear_curve: EarCurve,
 }
 
+fn woofer_lowpass_coefficients(cutoff_hz: f64, sample_rate: f64) -> (f64, f64, f64, f64, f64) {
+    let sample_rate = sample_rate.max(1.0);
+    let cutoff = clamp(cutoff_hz, 10.0, sample_rate * 0.45);
+    let omega = 2.0 * PI * cutoff / sample_rate;
+    let (sin, cos) = omega.sin_cos();
+    let q = std::f64::consts::FRAC_1_SQRT_2;
+    let alpha = sin / (2.0 * q);
+    let a0 = 1.0 + alpha;
+    (
+        (1.0 - cos) * 0.5 / a0,
+        (1.0 - cos) / a0,
+        (1.0 - cos) * 0.5 / a0,
+        -2.0 * cos / a0,
+        (1.0 - alpha) / a0,
+    )
+}
+
+fn apply_bass_lowpass(samples: &mut [f64], cutoff_hz: f64, sample_rate: f64) {
+    if samples.is_empty() {
+        return;
+    }
+    let (b0, b1, b2, a1, a2) = woofer_lowpass_coefficients(cutoff_hz, sample_rate);
+    // Two cascaded second-order sections give a 24 dB/oct bass-only roll-off.
+    for _ in 0..2 {
+        let mut z1 = 0.0f64;
+        let mut z2 = 0.0f64;
+        for sample in samples.iter_mut() {
+            let input = if sample.is_finite() { *sample } else { 0.0 };
+            let output = b0 * input + z1;
+            z1 = b1 * input - a1 * output + z2;
+            z2 = b2 * input - a2 * output;
+            *sample = if output.is_finite() { output } else { 0.0 };
+        }
+    }
+}
+
 pub fn synthesize_room_response(room_input: &RoomState, options: &SynthOptions) -> RoomResponse {
-    synthesize_room_response_subset(room_input, options, true, true)
+    synthesize_room_response_subset(room_input, options, true, true, true)
 }
 
 fn synthesize_room_response_subset(
@@ -458,14 +494,15 @@ fn synthesize_room_response_subset(
     options: &SynthOptions,
     include_main_speakers: bool,
     include_woofers: bool,
+    apply_woofer_lowpass: bool,
 ) -> RoomResponse {
     let room = room_input.normalized();
-    let mut sources: Vec<Speaker> = Vec::new();
+    let mut sources: Vec<(Speaker, bool)> = Vec::new();
     if include_main_speakers {
-        sources.extend(room.speakers.iter().cloned());
+        sources.extend(room.speakers.iter().cloned().map(|speaker| (speaker, false)));
     }
     if include_woofers {
-        sources.extend(room.woofers.iter().cloned());
+        sources.extend(room.woofers.iter().cloned().map(|speaker| (speaker, true)));
     }
     let metrics = compute_room_metrics(&room);
     let sound_speed = speed_of_sound(room.temperature_c);
@@ -503,6 +540,8 @@ fn synthesize_room_response_subset(
 
     let mut early_left = vec![0.0; length_samples];
     let mut early_right = vec![0.0; length_samples];
+    let mut woofer_left = vec![0.0; length_samples];
+    let mut woofer_right = vec![0.0; length_samples];
     let curve = ear_resonance_curve(96, room.temperature_c);
     let ears = ear_positions(&room);
     let listener_center = [room.listener.x, room.listener.y, EAR_HEIGHT_M];
@@ -523,14 +562,14 @@ fn synthesize_room_response_subset(
     };
     let speaker_gains: Vec<f64> = sources
         .iter()
-        .map(|speaker| {
+        .map(|(speaker, _)| {
             let gain_db = clamp(finite_or(speaker.gain_db, 0.0), -24.0, 24.0);
             let polarity = if speaker.polarity == -1 { -1.0 } else { 1.0 };
             10.0f64.powf(gain_db / 20.0) * polarity
         })
         .collect();
 
-    for (speaker_index, speaker) in sources.iter().enumerate() {
+    for (speaker_index, (speaker, is_woofer)) in sources.iter().enumerate() {
         if !sources.is_empty() {
             if let Some(only) = only_speaker {
                 if speaker_index != only {
@@ -636,9 +675,25 @@ fn synthesize_room_response_subset(
                 let n0 = delay_samples.floor() as usize;
                 let frac = delay_samples - n0 as f64;
                 let sinc_kernel = fractional_sinc_kernel(frac);
-                let target = if ear_index == 0 { &mut early_left } else { &mut early_right };
+                let target = if *is_woofer {
+                    if ear_index == 0 { &mut woofer_left } else { &mut woofer_right }
+                } else if ear_index == 0 {
+                    &mut early_left
+                } else {
+                    &mut early_right
+                };
                 add_path_to_channel(target, length_samples, n0, base_gain, &kernel, &sinc_kernel);
             }
+        }
+    }
+    if include_woofers {
+        if apply_woofer_lowpass {
+            apply_bass_lowpass(&mut woofer_left, room.woofer_lowpass_hz, sr);
+            apply_bass_lowpass(&mut woofer_right, room.woofer_lowpass_hz, sr);
+        }
+        for index in 0..length_samples {
+            early_left[index] += woofer_left[index];
+            early_right[index] += woofer_right[index];
         }
     }
 
@@ -873,6 +928,7 @@ pub fn room_source_group_curve(
     room_input: &RoomState,
     include_main_speakers: bool,
     include_woofers: bool,
+    apply_woofer_lowpass: bool,
     frequencies: &[f64],
 ) -> Vec<f64> {
     if frequencies.is_empty() {
@@ -889,6 +945,7 @@ pub fn room_source_group_curve(
         &SynthOptions::default(),
         include_main_speakers,
         include_woofers,
+        apply_woofer_lowpass,
     );
     room_response_curve(&response, frequencies)
 }
@@ -1397,6 +1454,38 @@ mod tests {
     }
 
     #[test]
+    fn woofer_lowpass_is_bass_only() {
+        let sample_rate = 48000.0;
+        let mut signal: Vec<f64> = (0..4800)
+            .map(|index| {
+                let t = index as f64 / sample_rate;
+                (2.0 * PI * 40.0 * t).sin() * 0.5 + (2.0 * PI * 1000.0 * t).sin() * 0.5
+            })
+            .collect();
+        apply_bass_lowpass(&mut signal, 80.0, sample_rate);
+        let tail = &signal[2400..];
+        let magnitude = |frequency: f64| -> f64 {
+            let mut real = 0.0;
+            let mut imag = 0.0;
+            for (index, value) in tail.iter().enumerate() {
+                let angle = 2.0 * PI * frequency * index as f64 / sample_rate;
+                real += value * angle.cos();
+                imag -= value * angle.sin();
+            }
+            (real * real + imag * imag).sqrt()
+        };
+        let bass = magnitude(40.0);
+        let treble = magnitude(1000.0);
+        assert!(bass > 500.0, "bass DFT magnitude was {}", bass);
+        assert!(
+            treble < bass * 0.05,
+            "1 kHz should be strongly attenuated by the WF low-pass: 40 Hz {} vs 1 kHz {}",
+            bass,
+            treble
+        );
+    }
+
+    #[test]
     fn woofer_sources_join_room_synthesis_and_group_curves() {
         let mut room = RoomState::default();
         let frequencies = [63.0, 125.0, 500.0, 2000.0, 8000.0];
@@ -1404,8 +1493,10 @@ mod tests {
         assert!(room.add_woofer());
         let with_woofer = room_pair_response_curve(&room, &frequencies);
         assert_ne!(baseline, with_woofer);
-        let main_only = room_source_group_curve(&room, true, false, &frequencies);
-        let woofers_only = room_source_group_curve(&room, false, true, &frequencies);
+        let main_only = room_source_group_curve(&room, true, false, true, &frequencies);
+        let woofers_only = room_source_group_curve(&room, false, true, true, &frequencies);
+        let woofers_raw = room_source_group_curve(&room, false, true, false, &frequencies);
+        assert_ne!(woofers_only, woofers_raw);
         assert!(main_only.iter().all(|value| value.is_finite()));
         assert!(woofers_only.iter().all(|value| value.is_finite()));
         assert_ne!(main_only, woofers_only);
