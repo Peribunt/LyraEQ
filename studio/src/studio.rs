@@ -4,6 +4,7 @@
 //! directly.
 
 use crate::dsp::{generate_config, EqState};
+use crate::head_tracking::HeadTrackingConfig;
 use crate::room_config::generate_room_brir_apo_config;
 use crate::room_data::{normalize_room_value, RoomState};
 use crate::room_shared::RoomParamsPublisher;
@@ -121,6 +122,8 @@ pub struct Studio {
     pub room_applied: bool,
     pub original_mix_enabled: bool,
     pub original_mix_db: f64,
+    pub head_tracking: HeadTrackingConfig,
+    head_tracking_path: PathBuf,
     room_params_publisher: RoomParamsPublisher,
     published_room_key: Option<String>,
     pub dirty: bool,
@@ -357,6 +360,12 @@ impl Studio {
         fs::create_dir_all(&data_dir).map_err(|e| format!("create data dir: {}", e))?;
         let state_path = data_dir.join("state.json");
         let room_state_path = data_dir.join("room-state.json");
+        let head_tracking_path = data_dir.join("head-tracking.json");
+        let head_tracking = fs::read_to_string(&head_tracking_path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<HeadTrackingConfig>(&text).ok())
+            .unwrap_or_default()
+            .normalized();
         let room_applied_path = data_dir.join("room-applied.json");
         let saved_rooms_path = data_dir.join("saved-rooms.json");
         let saved_rooms = load_saved_rooms(&saved_rooms_path);
@@ -408,6 +417,8 @@ impl Studio {
             room_applied,
             original_mix_enabled,
             original_mix_db,
+            head_tracking,
+            head_tracking_path,
             room_params_publisher: RoomParamsPublisher::new(),
             published_room_key: None,
             dirty: false,
@@ -574,6 +585,9 @@ impl Studio {
         write_text_atomic(&self.state_path, &self.eq.to_json_pretty())?;
         write_text_atomic(&self.room_state_path, &self.room.to_json_pretty())?;
         self.write_room_applied_file()?;
+        let head_tracking_json = serde_json::to_string_pretty(&self.head_tracking.normalized())
+            .unwrap_or_else(|_| "{}".to_string());
+        write_text_atomic(&self.head_tracking_path, &head_tracking_json)?;
         self.last_write = Some(format_local_time());
         self.last_error = None;
         self.dirty = false;

@@ -46,6 +46,16 @@ pub const PAYLOAD: &[PayloadFile] = &[
         overwrite: true,
     },
     PayloadFile {
+        relative_path: "Models/argus_face_detector.agn",
+        bytes: include_bytes!("../../studio/Models/argus_face_detector.agn"),
+        overwrite: true,
+    },
+    PayloadFile {
+        relative_path: "Models/argus_face_mesh.agn",
+        bytes: include_bytes!("../../studio/Models/argus_face_mesh.agn"),
+        overwrite: true,
+    },
+    PayloadFile {
         relative_path: "config/example.txt",
         bytes: include_bytes!("../../src/EqualizerAPO/Setup/config/example.txt"),
         overwrite: false,
@@ -93,6 +103,8 @@ mod tests {
             assert!(!file.bytes.is_empty(), "empty payload {}", required);
         }
         assert!(PAYLOAD.iter().any(|entry| entry.relative_path == "config/example.txt"));
+        assert!(PAYLOAD.iter().any(|entry| entry.relative_path == "Models/argus_face_detector.agn"));
+        assert!(PAYLOAD.iter().any(|entry| entry.relative_path == "Models/argus_face_mesh.agn"));
         assert!(!LICENSE_TEXT.is_empty());
     }
 }

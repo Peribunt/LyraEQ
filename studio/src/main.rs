@@ -3,6 +3,7 @@
 mod app;
 mod audio_endpoint;
 mod dsp;
+mod head_tracking;
 mod peak_meter;
 mod room_acoustics;
 mod room_audio;

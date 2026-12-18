@@ -746,6 +746,7 @@ impl eframe::App for StudioApp {
         apply_dark_titlebar();
         crate::ui_theme::sync_window_icon(ctx);
         self.poll_update(ctx);
+        let head_tracking_active = self.room_ui.poll_head_tracking(&mut self.studio);
         let live_busy = self.studio.poll_live_room(Instant::now());
         // Room BRIR updates are background-driven while editing; the 350 ms
         // debounce here applies only to state persistence off-drag.
@@ -755,7 +756,7 @@ impl eframe::App for StudioApp {
         if self.studio.dirty {
             ctx.request_repaint_after(Duration::from_millis(80));
         }
-        if live_busy {
+        if live_busy || head_tracking_active {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
         self.handle_shortcuts(ctx);
@@ -812,6 +813,7 @@ impl eframe::App for StudioApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.room_ui.shutdown_head_tracking();
         self.peak_meter.shutdown();
         let _ = self.studio.flush_now();
     }

@@ -15,6 +15,7 @@ assets are used.
 | --- | --- |
 | `studio/src/audio_endpoint.rs` | Default output endpoint WASAPI sample-rate detection and rate prioritization |
 | `studio/src/room_shared.rs` | Compact shared-memory room parameter publisher (`%PUBLIC%\LyraEQ\room-params-v1.bin`) for the direct APO room engine |
+| `studio/src/head_tracking.rs` | Argus webcam head-pose worker and yaw→listener-facing mapping for live Room Simulator tracking |
 | `studio/src/room_data.rs` | Constants, material data, room state normalization, speed of sound, ear curve, Sabine/Eyring metrics |
 | `studio/src/room_acoustics.rs` | Rectangular-room 3D image-source enumeration, reflection counts, ear geometry |
 | `studio/src/room_audio.rs` | Discrete multi-channel BRIR synthesis, float32 WAV encoding, test stimuli, native playback |
@@ -159,6 +160,13 @@ Open the **Room Simulator** tab in Lyra EQ:
   output; download the stereo BRIR WAV; copy the generated Equalizer APO
   snippet.
 - Save/load/delete named rooms in the Saved rooms card.
+- Enable **Head tracking (Argus)** to drive listener facing from webcam head
+  yaw: select the camera index and horizontal FOV (default 60°), use **Recentre**
+  to capture the current room facing as the neutral pose, or invert yaw for an
+  alternate camera mounting. The first valid pose after enabling auto-centres,
+  and listener facing is held when no face is visible or pose RMS exceeds
+  15 px. Turning the head left decreases listener facing by default. The
+  listener facing field is locked while tracking is active.
 - Toggle **Apply room circuit to all Equalizer APO audio devices** and the
   original-channel mix option; applied room changes publish compact room
   parameters live through shared memory without rewriting the config.
@@ -171,8 +179,15 @@ Open the **Room Simulator** tab in Lyra EQ:
   applied-circuit, original-mix, and preview settings.
 - `ui/data/saved-rooms.json` or `%LOCALAPPDATA%\Lyra EQ\saved-rooms.json` —
   named saved rooms.
+- `ui/data/head-tracking.json` or `%LOCALAPPDATA%\Lyra EQ\head-tracking.json` —
+  head tracking enabled flag, camera index, horizontal FOV, yaw inversion, and
+  calibrated reference listener facing.
 - `%PUBLIC%\LyraEQ\room-params-v1.bin` — compact live room parameter snapshot
   read by Equalizer APO's direct room simulation filter.
+- `Models/argus_face_detector.agn` and `Models/argus_face_mesh.agn` — Argus
+  face detector and face-mesh models deployed beside the executable (bundled
+  copies live in `studio/Models`; `ARGUS_ROOT` selects the `Argus.lib` link
+  directory at build time).
 
 ## Tests
 

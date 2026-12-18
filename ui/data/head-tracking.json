@@ -1,0 +1,7 @@
+{
+  "enabled": false,
+  "cameraIndex": 0,
+  "horizontalFovDeg": 60.0,
+  "invertYaw": false,
+  "baseFacingDeg": 0.0
+}

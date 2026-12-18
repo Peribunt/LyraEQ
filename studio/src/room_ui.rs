@@ -1,6 +1,11 @@
 //! Native Room Simulator tab: top-down direct resize, 3D viewport with view
 //! frustum, physics readouts/charts, BRIR synthesis preview and APO circuit.
 
+use crate::head_tracking::{
+    apply_tracking_pose, base_facing_for_calibration, facing_from_yaw, normalize_facing, HeadTracker,
+    HeadTrackingConfig, HeadTrackingState, HeadTrackingStatus, MAX_FOV_DEGREES,
+    MAX_POSE_RMS_PIXELS, MIN_FOV_DEGREES,
+};
 use crate::room_acoustics::{compute_reflection_summary, EnumerateOptions, ReflectionSummary};
 use crate::room_audio::{
     encode_stereo_float32_wav, encode_pcm16_wav, convolve_fft, mix_dry_into_stereo,
@@ -101,6 +106,7 @@ pub struct RoomUi {
     audio_status: String,
     playing: bool,
     preview_config_copy: Option<&'static str>,
+    head_tracker: HeadTracker,
 }
 
 impl RoomUi {
@@ -121,7 +127,43 @@ impl RoomUi {
             audio_status: "Idle".to_string(),
             playing: false,
             preview_config_copy: None,
+            head_tracker: HeadTracker::new(),
         }
+    }
+
+    /// Poll the Argus worker and drive the Room Simulator listener facing from
+    /// the current head yaw. Returns true while head tracking is enabled so the
+    /// app keeps repainting for live pose updates.
+    pub fn poll_head_tracking(&mut self, studio: &mut Studio) -> bool {
+        let mut config = studio.head_tracking.normalized();
+        if studio.head_tracking != config {
+            studio.head_tracking = config.clone();
+        }
+        self.head_tracker.sync(&config);
+        let status = self.head_tracker.poll_status();
+        if config.enabled && status.state == HeadTrackingState::Tracking {
+            if let Some(pose) = status.pose {
+                let mut needs_calibration = self.head_tracker.needs_calibration();
+                let mut facing = studio.room.listener.facing_deg;
+                let (config_changed, facing_changed) =
+                    apply_tracking_pose(&mut config, pose, &mut needs_calibration, &mut facing);
+                if config_changed {
+                    studio.head_tracking = config.clone();
+                    studio.mark_dirty();
+                }
+                if facing_changed {
+                    studio.room.listener.facing_deg = normalize_facing(facing);
+                }
+                if !needs_calibration {
+                    self.head_tracker.clear_calibration();
+                }
+            }
+        }
+        config.enabled
+    }
+
+    pub fn shutdown_head_tracking(&mut self) {
+        self.head_tracker.stop();
     }
 
     pub fn is_dragging(&self) -> bool {
@@ -364,6 +406,159 @@ impl RoomUi {
         });
     }
 
+    fn head_tracking_status_line(
+        status: &HeadTrackingStatus,
+        config: &HeadTrackingConfig,
+    ) -> (String, Color32) {
+        match &status.state {
+            HeadTrackingState::Disabled => ("Head tracking stopped.".to_string(), text_faint()),
+            HeadTrackingState::Starting => (
+                "Starting camera and loading Argus models...".to_string(),
+                warning(),
+            ),
+            HeadTrackingState::WaitingForFace => (
+                "Waiting for a face (holding the last listener facing).".to_string(),
+                warning(),
+            ),
+            HeadTrackingState::Tracking => {
+                if let Some(pose) = status.pose {
+                    let mapped = facing_from_yaw(config, pose.yaw);
+                    (
+                        format!(
+                            "Tracking · yaw {:+.1}° · pitch {:+.1}° · roll {:+.1}° · RMS {:.1} px · listener facing {:.1}°",
+                            pose.yaw, pose.pitch, pose.roll, pose.pose_rms, mapped
+                        ),
+                        success(),
+                    )
+                } else {
+                    ("Tracking · pose unavailable".to_string(), warning())
+                }
+            }
+            HeadTrackingState::LowConfidence => {
+                if let Some(pose) = status.pose {
+                    (
+                        format!(
+                            "Low confidence (RMS {:.1} > {:.0} px) — holding listener facing",
+                            pose.pose_rms, MAX_POSE_RMS_PIXELS
+                        ),
+                        warning(),
+                    )
+                } else {
+                    ("Low confidence — holding listener facing".to_string(), warning())
+                }
+            }
+            HeadTrackingState::NoCamera => (
+                "No webcam found (check the camera is connected and not in use by another app)."
+                    .to_string(),
+                warning(),
+            ),
+            HeadTrackingState::Error(message) => (message.clone(), danger()),
+        }
+    }
+
+    fn ui_head_tracking(&mut self, ui: &mut egui::Ui, studio: &mut Studio) {
+        let status = self.head_tracker.status_snapshot();
+        let last_pose = self.head_tracker.last_pose();
+        let mut config = studio.head_tracking.normalized();
+        let original = config.clone();
+        let current_facing = studio.room.listener.facing_deg;
+        let mut recenter = false;
+        let mut retry_camera = false;
+        card(ui, |ui| {
+            ui.label(heading_text("Head tracking (Argus)", 15.0, text_header()));
+            ui.label(body_text(
+                "Uses the connected webcam for face detection and head-pose yaw. Listener facing follows head movement; the last facing is held when no face is visible.",
+                10.5,
+                text_faint(),
+            ));
+            ui.add_space(8.0);
+            ui.checkbox(
+                &mut config.enabled,
+                "Link webcam head orientation to the listener facing",
+            );
+            if config.enabled {
+                ui.add_space(8.0);
+                let column = ((ui.available_width() - 10.0) / 3.0).max(130.0);
+                let mut camera_index_value = config.camera_index as f64;
+                let mut fov_value = config.horizontal_fov_deg as f64;
+                ui.horizontal(|ui| {
+                    field_cell(ui, column, "Camera index", |ui| {
+                        styled_drag_value(ui, &mut camera_index_value, 0.0..=15.0, 1.0, 0, column - 4.0);
+                    });
+                    field_cell(ui, column, "Horizontal FOV (deg)", |ui| {
+                        styled_drag_value(
+                            ui,
+                            &mut fov_value,
+                            MIN_FOV_DEGREES as f64..=MAX_FOV_DEGREES as f64,
+                            1.0,
+                            1,
+                            column - 4.0,
+                        );
+                    });
+                    field_cell(ui, column, "Listener reference", |ui| {
+                        ui.add_enabled_ui(false, |ui| {
+                            let mut reference = config.base_facing_deg;
+                            styled_drag_value(ui, &mut reference, 0.0..=359.0, 1.0, 1, column - 4.0);
+                        });
+                    });
+                });
+                config.camera_index = camera_index_value.round().clamp(0.0, 15.0) as u32;
+                config.horizontal_fov_deg = fov_value.clamp(MIN_FOV_DEGREES as f64, MAX_FOV_DEGREES as f64) as f32;
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut config.invert_yaw, "Invert yaw direction");
+                    if styled_button(ui, "Recentre", ButtonKind::Normal, false).clicked() {
+                        recenter = true;
+                    }
+                });
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    let (status_text, status_color) = Self::head_tracking_status_line(&status, &config);
+                    ui.label(body_text(status_text, 11.0, status_color));
+                    if matches!(status.state, HeadTrackingState::NoCamera | HeadTrackingState::Error(_)) {
+                        if styled_button(ui, "Retry camera", ButtonKind::Normal, false).clicked() {
+                            retry_camera = true;
+                        }
+                    }
+                });
+                if let Some(pose) = status.pose.or(last_pose) {
+                    ui.label(body_text(
+                        format!(
+                            "Last pose · yaw {:+.1}° · pitch {:+.1}° · roll {:+.1}° · RMS {:.1} px",
+                            pose.yaw, pose.pitch, pose.roll, pose.pose_rms
+                        ),
+                        10.5,
+                        text_soft(),
+                    ));
+                }
+                if let Some(count) = status.camera_count {
+                    ui.label(body_text(format!("Cameras detected: {}", count), 10.5, text_faint()));
+                }
+                ui.add_space(4.0);
+                ui.label(body_text(
+                    "While tracking is enabled the listener facing field is driven by Argus. Recentre keeps the current room facing as the neutral head pose. Yaw direction: turning left decreases listener facing.",
+                    10.5,
+                    text_faint(),
+                ));
+            }
+        });
+        if retry_camera {
+            self.head_tracker.stop();
+        }
+        if recenter {
+            let yaw = last_pose.map(|pose| pose.yaw);
+            config.base_facing_deg = match yaw {
+                Some(yaw) => base_facing_for_calibration(&config, current_facing, yaw),
+                None => normalize_facing(current_facing),
+            };
+            self.head_tracker.clear_calibration();
+        }
+        if config != original {
+            studio.head_tracking = config.normalized();
+            studio.mark_dirty();
+        }
+    }
+
     pub fn ui_setup(&mut self, ui: &mut egui::Ui, studio: &mut Studio) {
         egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt("room_setup_scroll").show(ui, |ui| {
             self.ui_saved_rooms(ui, studio);
@@ -420,6 +615,7 @@ impl RoomUi {
                 let mut floor_material = studio.room.floor_material.clone();
                 let mut ceiling_material = studio.room.ceiling_material.clone();
                 let original_room = studio.room.clone();
+                let head_tracking_enabled = studio.head_tracking.enabled;
                 let cell_width = ((ui.available_width() - 20.0) / 3.0).max(112.0);
 
                 ui.horizontal(|ui| {
@@ -438,7 +634,9 @@ impl RoomUi {
                         styled_drag_value(ui, &mut temperature, MIN_TEMPERATURE_C..=MAX_TEMPERATURE_C, 0.5, 1, cell_width - 4.0);
                     });
                     field_cell(ui, cell_width, "Listener facing (deg)", |ui| {
-                        styled_drag_value(ui, &mut facing, 0.0..=359.0, 1.0, 1, cell_width - 4.0);
+                        ui.add_enabled_ui(!head_tracking_enabled, |ui| {
+                            styled_drag_value(ui, &mut facing, 0.0..=359.0, 1.0, 1, cell_width - 4.0);
+                        });
                     });
                     field_cell(ui, cell_width, "Reflection order", |ui| {
                         egui::ComboBox::from_id_salt("room_reflection_order")
@@ -596,6 +794,8 @@ impl RoomUi {
                     }
                 });
             });
+            ui.add_space(16.0);
+            self.ui_head_tracking(ui, studio);
             ui.add_space(16.0);
 
             card(ui, |ui| {
