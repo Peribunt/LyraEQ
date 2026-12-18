@@ -139,6 +139,14 @@ tag is a newer semantic version than the app's package version, Lyra EQ:
    exits so the installer can replace `LyraEQ.exe` safely. **Not now** dismisses
    the prompt until the next app start.
 
+The top bar **Help** dropdown (next to Import/Export) also provides manual
+checks: **Look for release updates** checks the latest stable release via
+`/releases/latest`; **Look for beta updates** checks the newest non-draft
+release including GitHub prereleases via `/releases?per_page=30` (stable
+releases are included when they are newer). Manual checks use the same
+download, verification and update prompt, and report an in-app notice when
+already up to date or when the check fails.
+
 `LyraEQ-Setup.exe --silent-update [--relaunch]` runs the normal install pipeline
 without wizard UI, preserving the existing install directory, Start Menu/desktop
 shortcut choices, audio-device registrations, and user configuration, then

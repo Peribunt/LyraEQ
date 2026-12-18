@@ -167,6 +167,7 @@ pub struct StudioApp {
     curve_paste_open: bool,
     curve_paste_text: String,
     update_receiver: Option<std::sync::mpsc::Receiver<crate::update::UpdateEvent>>,
+    manual_update_check: bool,
     pending_update: Option<(String, std::path::PathBuf)>,
     peak_meter: PeakMeter,
 }
@@ -202,7 +203,10 @@ impl StudioApp {
         let theme = load_theme_preference(&studio.data_dir);
         set_theme(theme);
         let update_receiver = if auto_update && crate::update::should_check_on_start() {
-            Some(crate::update::spawn_check(env!("CARGO_PKG_VERSION")))
+            Some(crate::update::spawn_check(
+                env!("CARGO_PKG_VERSION"),
+                crate::update::UpdateChannel::Release,
+            ))
         } else {
             None
         };
@@ -233,6 +237,7 @@ impl StudioApp {
             curve_paste_open: false,
             curve_paste_text: String::new(),
             update_receiver,
+            manual_update_check: false,
             pending_update: None,
             peak_meter,
         };
@@ -240,8 +245,20 @@ impl StudioApp {
         app
     }
 
+    fn start_update_check(&mut self, ctx: &egui::Context, channel: crate::update::UpdateChannel) {
+        self.update_receiver = Some(crate::update::spawn_check(env!("CARGO_PKG_VERSION"), channel));
+        self.manual_update_check = true;
+        self.notify(
+            format!("Checking for {} updates...", channel.label()),
+            false,
+        );
+        ctx.request_repaint();
+    }
+
     fn poll_update(&mut self, ctx: &egui::Context) {
         let mut ready: Option<(String, std::path::PathBuf)> = None;
+        let mut up_to_date: Option<crate::update::UpdateChannel> = None;
+        let mut failed: Option<(crate::update::UpdateChannel, String)> = None;
         let mut disconnected = false;
         if let Some(receiver) = &self.update_receiver {
             loop {
@@ -249,6 +266,12 @@ impl StudioApp {
                     Ok(crate::update::UpdateEvent::Ready { version, installer }) => {
                         ready = Some((version, installer));
                         break;
+                    }
+                    Ok(crate::update::UpdateEvent::UpToDate { channel }) => {
+                        up_to_date = Some(channel);
+                    }
+                    Ok(crate::update::UpdateEvent::Failed { channel, error }) => {
+                        failed = Some((channel, error));
                     }
                     Err(std::sync::mpsc::TryRecvError::Empty) => break,
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -258,11 +281,35 @@ impl StudioApp {
                 }
             }
         }
+        let manual = self.manual_update_check;
+        let finished = ready.is_some()
+            || up_to_date.is_some()
+            || failed.is_some()
+            || disconnected;
+        if finished {
+            self.update_receiver = None;
+            self.manual_update_check = false;
+        }
         if let Some((version, installer)) = ready {
-            self.update_receiver = None;
             self.pending_update = Some((version, installer));
+        } else if let Some(channel) = up_to_date {
+            if manual {
+                self.notify(
+                    format!("No {} update available — you are up to date.", channel.label()),
+                    false,
+                );
+            }
+        } else if let Some((channel, error)) = failed {
+            if manual {
+                self.notify(
+                    format!("Could not check for {} updates: {}", channel.label(), error),
+                    true,
+                );
+            }
         } else if disconnected {
-            self.update_receiver = None;
+            if manual {
+                self.notify("Update check failed unexpectedly.", true);
+            }
         } else if self.update_receiver.is_some() {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
@@ -827,6 +874,8 @@ impl StudioApp {
         let mut do_export_curve = false;
         let mut do_paste = false;
         let mut do_copy_config = false;
+        let mut do_check_release_updates = false;
+        let mut do_check_beta_updates = false;
         egui::TopBottomPanel::top("studio_menu_bar")
             .frame(
                 egui::Frame::new()
@@ -868,6 +917,16 @@ impl StudioApp {
                             ui.close_menu();
                         }
                     });
+                    ui.menu_button("Help", |ui| {
+                        if ui.button("Look for release updates").clicked() {
+                            do_check_release_updates = true;
+                            ui.close_menu();
+                        }
+                        if ui.button("Look for beta updates").clicked() {
+                            do_check_beta_updates = true;
+                            ui.close_menu();
+                        }
+                    });
                 });
             });
         if do_reset {
@@ -888,6 +947,12 @@ impl StudioApp {
         if do_copy_config {
             let ctx = ctx.clone();
             self.copy_config(&ctx);
+        }
+        if do_check_release_updates {
+            self.start_update_check(ctx, crate::update::UpdateChannel::Release);
+        }
+        if do_check_beta_updates {
+            self.start_update_check(ctx, crate::update::UpdateChannel::Beta);
         }
     }
 

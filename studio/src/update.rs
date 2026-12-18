@@ -13,11 +13,30 @@ use std::sync::mpsc::{self, Receiver};
 
 const RELEASE_API_URL: &str =
     "https://api.github.com/repos/Peribunt/LyraEQ/releases/latest";
+const RELEASES_API_URL: &str =
+    "https://api.github.com/repos/Peribunt/LyraEQ/releases?per_page=30";
 const ASSET_NAME: &str = "LyraEQ-Setup.exe";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpdateChannel {
+    Release,
+    Beta,
+}
+
+impl UpdateChannel {
+    pub fn label(self) -> &'static str {
+        match self {
+            UpdateChannel::Release => "release",
+            UpdateChannel::Beta => "beta",
+        }
+    }
+}
+
 pub enum UpdateEvent {
     Ready { version: String, installer: PathBuf },
+    UpToDate { channel: UpdateChannel },
+    Failed { channel: UpdateChannel, error: String },
 }
 
 pub fn should_check_on_start() -> bool {
@@ -42,14 +61,17 @@ fn installed_layout() -> bool {
         .unwrap_or(false)
 }
 
-pub fn spawn_check(current_version: &'static str) -> Receiver<UpdateEvent> {
+pub fn spawn_check(current_version: &'static str, channel: UpdateChannel) -> Receiver<UpdateEvent> {
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
         let current = std::env::var("LYRA_UPDATE_CURRENT_VERSION")
             .unwrap_or_else(|_| current_version.to_string());
-        if let Ok(Some((version, installer))) = check_and_download(&current) {
-            let _ = sender.send(UpdateEvent::Ready { version, installer });
-        }
+        let event = match check_and_download(&current, channel) {
+            Ok(Some((version, installer))) => UpdateEvent::Ready { version, installer },
+            Ok(None) => UpdateEvent::UpToDate { channel },
+            Err(error) => UpdateEvent::Failed { channel, error },
+        };
+        let _ = sender.send(event);
     });
     receiver
 }
@@ -89,27 +111,54 @@ fn normalize_version(tag: &str) -> Option<String> {
     Some(normalized.to_string())
 }
 
+fn is_prerelease_version(text: &str) -> bool {
+    let cleaned = text.trim().trim_start_matches(['v', 'V']);
+    let core = cleaned.split('+').next().unwrap_or(cleaned);
+    if core.contains('-') {
+        return true;
+    }
+    let patch_field = core.split('.').nth(2).unwrap_or("");
+    patch_field
+        .chars()
+        .skip_while(|character| character.is_ascii_digit())
+        .any(|character| character.is_ascii_alphabetic())
+}
+
+fn version_rank(text: &str) -> Option<(u64, u64, u64, bool)> {
+    parse_version(text).map(|(major, minor, patch)| {
+        (
+            major,
+            minor,
+            patch,
+            !is_prerelease_version(text),
+        )
+    })
+}
+
 fn is_newer(remote: &str, current: &str) -> bool {
-    match (parse_version(remote), parse_version(current)) {
+    match (version_rank(remote), version_rank(current)) {
         (Some(remote), Some(current)) => remote > current,
         _ => false,
     }
 }
 
-fn parse_release(json: &str) -> Result<Option<(String, String, Option<u64>)>, String> {
-    let value: Value = serde_json::from_str(json).map_err(|error| error.to_string())?;
-    if value.get("draft").and_then(Value::as_bool).unwrap_or(false)
-        || value.get("prerelease").and_then(Value::as_bool).unwrap_or(false)
-    {
-        return Ok(None);
+fn release_candidate(
+    value: &Value,
+    allow_prerelease: bool,
+) -> Option<(String, String, Option<u64>)> {
+    if value.get("draft").and_then(Value::as_bool).unwrap_or(false) {
+        return None;
     }
-    let Some(tag) = value.get("tag_name").and_then(Value::as_str) else {
-        return Ok(None);
-    };
-    let Some(version) = normalize_version(tag) else {
-        return Ok(None);
-    };
-    let Some(asset) = value
+    let prerelease = value
+        .get("prerelease")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if prerelease && !allow_prerelease {
+        return None;
+    }
+    let tag = value.get("tag_name").and_then(Value::as_str)?;
+    let version = normalize_version(tag)?;
+    let asset = value
         .get("assets")
         .and_then(Value::as_array)
         .and_then(|assets| {
@@ -120,15 +169,39 @@ fn parse_release(json: &str) -> Result<Option<(String, String, Option<u64>)>, St
                     .map(|name| name.eq_ignore_ascii_case(ASSET_NAME))
                     .unwrap_or(false)
             })
-        })
-    else {
-        return Ok(None);
-    };
-    let Some(url) = asset.get("browser_download_url").and_then(Value::as_str) else {
-        return Ok(None);
-    };
+        })?;
+    let url = asset.get("browser_download_url").and_then(Value::as_str)?;
     let size = asset.get("size").and_then(Value::as_u64);
-    Ok(Some((version, url.to_string(), size)))
+    Some((version, url.to_string(), size))
+}
+
+fn parse_release(json: &str) -> Result<Option<(String, String, Option<u64>)>, String> {
+    let value: Value = serde_json::from_str(json).map_err(|error| error.to_string())?;
+    Ok(release_candidate(&value, false))
+}
+
+fn parse_release_list(json: &str) -> Result<Option<(String, String, Option<u64>)>, String> {
+    let value: Value = serde_json::from_str(json).map_err(|error| error.to_string())?;
+    let Some(releases) = value.as_array() else {
+        return Ok(None);
+    };
+    let mut best: Option<((u64, u64, u64, bool), (String, String, Option<u64>))> = None;
+    for release in releases {
+        let Some(candidate) = release_candidate(release, true) else {
+            continue;
+        };
+        let Some(rank) = version_rank(&candidate.0) else {
+            continue;
+        };
+        if best
+            .as_ref()
+            .map(|(best_rank, _)| rank > *best_rank)
+            .unwrap_or(true)
+        {
+            best = Some((rank, candidate));
+        }
+    }
+    Ok(best.map(|(_, candidate)| candidate))
 }
 
 fn system32_tool(name: &str) -> PathBuf {
@@ -278,9 +351,17 @@ fn download_installer(
 
 pub fn check_and_download(
     current_version: &str,
+    channel: UpdateChannel,
 ) -> Result<Option<(String, PathBuf)>, String> {
-    let json = http_get_text(RELEASE_API_URL)?;
-    let Some((version, url, expected_size)) = parse_release(&json)? else {
+    let json = match channel {
+        UpdateChannel::Release => http_get_text(RELEASE_API_URL)?,
+        UpdateChannel::Beta => http_get_text(RELEASES_API_URL)?,
+    };
+    let release = match channel {
+        UpdateChannel::Release => parse_release(&json)?,
+        UpdateChannel::Beta => parse_release_list(&json)?,
+    };
+    let Some((version, url, expected_size)) = release else {
         return Ok(None);
     };
     if !is_newer(&version, current_version) {
@@ -365,6 +446,10 @@ mod tests {
         assert!(is_newer("v1.0.0", "0.9.9"));
         assert!(!is_newer("0.0.2", "0.0.2"));
         assert!(!is_newer("0.0.1", "0.0.2"));
+        assert!(is_newer("0.1.7", "0.1.7b"));
+        assert!(!is_newer("0.1.7b", "0.1.7"));
+        assert!(!is_newer("0.1.7b", "0.1.7b"));
+        assert!(is_newer("0.1.8b", "0.1.7b"));
     }
 
     #[test]
@@ -383,12 +468,24 @@ mod tests {
         assert_eq!(parsed.1, "https://example.test/setup.exe");
         assert_eq!(parsed.2, Some(12345678));
         assert!(parse_release(r#"{"tag_name":"v0.0.3","prerelease":true}"#).unwrap().is_none());
+
+        let list = r#"[
+            {"tag_name":"v0.2.0","draft":true,"prerelease":false,"assets":[{"name":"LyraEQ-Setup.exe","browser_download_url":"https://example.test/draft","size":1}]},
+            {"tag_name":"v0.1.8b","draft":false,"prerelease":true,"assets":[{"name":"LyraEQ-Setup.exe","browser_download_url":"https://example.test/beta","size":42}]},
+            {"tag_name":"v0.1.7b","draft":false,"prerelease":true,"assets":[{"name":"LyraEQ-Setup.exe","browser_download_url":"https://example.test/older-beta","size":41}]},
+            {"tag_name":"v0.0.8","draft":false,"prerelease":false,"assets":[{"name":"LyraEQ-Setup.exe","browser_download_url":"https://example.test/stable","size":40}]}
+        ]"#;
+        let beta = parse_release_list(list).unwrap().unwrap();
+        assert_eq!(beta.0, "0.1.8b");
+        assert_eq!(beta.1, "https://example.test/beta");
+        assert_eq!(beta.2, Some(42));
+        assert!(parse_release_list("[]").unwrap().is_none());
     }
 
     #[test]
     #[ignore]
     fn live_release_check_downloads_newer_installer() {
-        let result = check_and_download("0.0.1").unwrap();
+        let result = check_and_download("0.0.1", UpdateChannel::Release).unwrap();
         let (version, installer) = result.expect("expected a release newer than 0.0.1");
         assert!(parse_version(&version).is_some());
         assert!(valid_installer(&installer, None), "{}", installer.display());
