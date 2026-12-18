@@ -45,13 +45,16 @@ namespace
 	const int ROOM_BAND_COUNT = 7;
 	const int EARLY_MAX_ORDER = 4;
 	const int MAX_IMAGE_CELLS = 129;
-	const int MATERIAL_COMBOS = 210;
+	// One material combo per image cell (90 unique surface-bounce tuples for
+	// order <= 4); reserve room for every cell so lookup can never drop one.
+	const int MATERIAL_COMBOS = MAX_IMAGE_CELLS;
 	const int MATERIAL_KERNEL_BINS = 128;
 	const int MATERIAL_KERNEL_HALF_BASE = 12;
 	const int MATERIAL_MAX_HALF = 24;
 	const int MATERIAL_MAX_KERNEL_LEN = MATERIAL_MAX_HALF * 2 + 1;
-	const unsigned MATERIAL_HISTORY_SIZE = 64;
-	const unsigned MATERIAL_HISTORY_MASK = MATERIAL_HISTORY_SIZE - 1;
+	const unsigned CONTROL_BLOCK = 64;
+	const int MATERIAL_HISTORY_LEN = MATERIAL_MAX_KERNEL_LEN - 1;
+	const int MATERIAL_WINDOW_LEN = MATERIAL_HISTORY_LEN + CONTROL_BLOCK;
 	const double BAND_CENTERS_HZ[ROOM_BAND_COUNT] = { 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0 };
 	const int HEAD_KERNEL_BINS = 64;
 	const int HEAD_MAX_HALF = 16;
@@ -69,7 +72,6 @@ namespace
 	const int ROOM_SPEAKERS = 2;
 	const int ROOM_EARS = 2;
 	const int FDN_LINES = 8;
-	const unsigned CONTROL_BLOCK = 64;
 	const double ROOM_PI = 3.14159265358979323846;
 	const double EAR_HEIGHT_M = 1.2;
 	const double EAR_TO_EAR_M = 0.175;
@@ -702,8 +704,7 @@ struct DynamicConvolutionFilter::Engine
 	bool materialKernelsValid;
 	float materialKernel[MATERIAL_COMBOS][MATERIAL_MAX_KERNEL_LEN];
 	double materialCos[MATERIAL_KERNEL_BINS / 2 + 1][MATERIAL_MAX_HALF + 1];
-	float materialHistory[ROOM_EARS][MATERIAL_COMBOS][MATERIAL_HISTORY_SIZE];
-	unsigned materialHistoryPos[ROOM_EARS][MATERIAL_COMBOS];
+	float materialHistory[ROOM_EARS][MATERIAL_COMBOS][MATERIAL_HISTORY_LEN];
 	double materialKernelAbs[6][ROOM_BAND_COUNT];
 	float materialKernelEnergy[MATERIAL_COMBOS];
 
@@ -773,7 +774,6 @@ DynamicConvolutionFilter::Engine::Engine(float sampleRateInput, unsigned maxFram
 	memset(materialKernel, 0, sizeof(materialKernel));
 	memset(materialCos, 0, sizeof(materialCos));
 	memset(materialHistory, 0, sizeof(materialHistory));
-	memset(materialHistoryPos, 0, sizeof(materialHistoryPos));
 	memset(materialKernelAbs, 0, sizeof(materialKernelAbs));
 	memset(materialKernelEnergy, 0, sizeof(materialKernelEnergy));
 	memset(directKernelEnergy, 0, sizeof(directKernelEnergy));
@@ -787,34 +787,16 @@ DynamicConvolutionFilter::Engine::Engine(float sampleRateInput, unsigned maxFram
 	memset(directShadow, 0, sizeof(directShadow));
 	memset(directKernelValid, 0, sizeof(directKernelValid));
 
-	for (int left = 0; left <= EARLY_MAX_ORDER; left++)
-	{
-		for (int right = 0; left + right <= EARLY_MAX_ORDER; right++)
-		{
-			for (int front = 0; left + right + front <= EARLY_MAX_ORDER; front++)
-			{
-				for (int back = 0; left + right + front + back <= EARLY_MAX_ORDER; back++)
-				{
-					for (int floor = 0; left + right + front + back + floor <= EARLY_MAX_ORDER; floor++)
-					{
-						for (int ceiling = 0; left + right + front + back + floor + ceiling <= EARLY_MAX_ORDER; ceiling++)
-						{
-							if (materialComboCount >= MATERIAL_COMBOS)
-								continue;
-							MaterialCombo& combo = materialCombos[materialComboCount++];
-							combo.left = left;
-							combo.right = right;
-							combo.front = front;
-							combo.back = back;
-							combo.floor = floor;
-							combo.ceiling = ceiling;
-							combo.order = left + right + front + back + floor + ceiling;
-						}
-					}
-				}
-			}
-		}
-	}
+	// Combo 0 is the direct/no-reflection path. Other combos are created only
+	// for surface-bounce tuples that actually occur in the image-cell grid.
+	MaterialCombo& directCombo = materialCombos[materialComboCount++];
+	directCombo.left = 0;
+	directCombo.right = 0;
+	directCombo.front = 0;
+	directCombo.back = 0;
+	directCombo.floor = 0;
+	directCombo.ceiling = 0;
+	directCombo.order = 0;
 
 	// Enumerate the image-source cells for the early-reflection order cap.
 	for (int ix = -EARLY_MAX_ORDER; ix <= EARLY_MAX_ORDER; ix++)
@@ -896,7 +878,7 @@ DynamicConvolutionFilter::Engine::Engine(float sampleRateInput, unsigned maxFram
 					}
 				}
 				cell.comboIndex = 0;
-				for (int comboIndex = 0; comboIndex < materialComboCount; comboIndex++)
+				for (int comboIndex = 1; comboIndex < materialComboCount; comboIndex++)
 				{
 					const MaterialCombo& combo = materialCombos[comboIndex];
 					if (combo.left == cell.hitsLeft && combo.right == cell.hitsRight
@@ -906,6 +888,18 @@ DynamicConvolutionFilter::Engine::Engine(float sampleRateInput, unsigned maxFram
 						cell.comboIndex = comboIndex;
 						break;
 					}
+				}
+				if (cell.comboIndex == 0 && order > 0 && materialComboCount < MATERIAL_COMBOS)
+				{
+					MaterialCombo& combo = materialCombos[materialComboCount];
+					combo.left = cell.hitsLeft;
+					combo.right = cell.hitsRight;
+					combo.front = cell.hitsFront;
+					combo.back = cell.hitsBack;
+					combo.floor = cell.hitsFloor;
+					combo.ceiling = cell.hitsCeiling;
+					combo.order = order;
+					cell.comboIndex = materialComboCount++;
 				}
 			}
 		}
@@ -1829,6 +1823,11 @@ void DynamicConvolutionFilter::Engine::processChunk(
 	}
 
 	// Apply the material absorption FIR for each surface-bounce combination.
+	// Each combo uses a contiguous history window and runtime-dispatched SIMD
+	// accumulation across the chunk, replacing scalar ring-buffer tap loops
+	// that caused audio dropouts on non-AVX-512 machines.
+	float window[MATERIAL_WINDOW_LEN];
+	float filtered[CONTROL_BLOCK];
 	for (int ear = 0; ear < ROOM_EARS; ear++)
 	{
 		float* early = ear == 0 ? earlyLeft : earlyRight;
@@ -1836,32 +1835,22 @@ void DynamicConvolutionFilter::Engine::processChunk(
 		for (int comboIndex = 1; comboIndex < materialComboCount; comboIndex++)
 		{
 			float* history = materialHistory[ear][comboIndex];
-			unsigned historyPosition = materialHistoryPos[ear][comboIndex];
 			if (materialCombos[comboIndex].order > materialActiveMaxOrder)
 			{
-				for (unsigned i = 0; i < chunkFrames; i++)
-				{
-					history[historyPosition] = 0.0f;
-					historyPosition = (historyPosition + 1) & MATERIAL_HISTORY_MASK;
-				}
-				materialHistoryPos[ear][comboIndex] = historyPosition;
+				memset(history, 0, sizeof(float) * MATERIAL_HISTORY_LEN);
 				continue;
 			}
 			const float* kernel = materialKernel[comboIndex];
+			memcpy(window, history, sizeof(float) * MATERIAL_HISTORY_LEN);
 			for (unsigned i = 0; i < chunkFrames; i++)
-			{
-				history[historyPosition] = buses[comboIndex][i];
-				float sum = 0.0f;
-				unsigned tapIndex = historyPosition;
-				for (int tap = 0; tap < materialKernelLength; tap++)
-				{
-					sum += kernel[tap] * history[tapIndex];
-					tapIndex = (tapIndex - 1) & MATERIAL_HISTORY_MASK;
-				}
-				early[i] += sum;
-				historyPosition = (historyPosition + 1) & MATERIAL_HISTORY_MASK;
-			}
-			materialHistoryPos[ear][comboIndex] = historyPosition;
+				window[MATERIAL_HISTORY_LEN + i] = buses[comboIndex][i];
+			for (unsigned i = 0; i < chunkFrames; i++)
+				filtered[i] = 0.0f;
+			for (int tap = 0; tap < materialKernelLength; tap++)
+				addScaledFloat(filtered, window + (MATERIAL_HISTORY_LEN - tap), chunkFrames, kernel[tap]);
+			for (unsigned i = 0; i < chunkFrames; i++)
+				early[i] += filtered[i];
+			memcpy(history, window + chunkFrames, sizeof(float) * MATERIAL_HISTORY_LEN);
 		}
 	}
 
@@ -2032,7 +2021,6 @@ void DynamicConvolutionFilter::Engine::process(
 			memset(earHistoryRight.data(), 0, earHistoryRight.size() * sizeof(float));
 			earHistoryPosition = 0;
 			memset(materialHistory, 0, sizeof(materialHistory));
-			memset(materialHistoryPos, 0, sizeof(materialHistoryPos));
 		}
 
 		updateControl(chunk, firstBlock, inLeft + offset, inRight + offset);
