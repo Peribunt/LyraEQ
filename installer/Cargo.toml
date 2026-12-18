@@ -1,6 +1,6 @@
 [package]
 name = "lyra-eq-setup"
-version = "0.3.0"
+version = "0.3.5-b"
 edition = "2021"
 description = "Lyra EQ installation wizard (Equalizer APO engine + Lyra EQ desktop app)"
 

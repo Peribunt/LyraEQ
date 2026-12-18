@@ -1,6 +1,6 @@
 [package]
 name = "lyra-eq"
-version = "0.3.0"
+version = "0.3.5-b"
 edition = "2021"
 description = "Lyra EQ native Rust/egui audio configuration and room simulator"
 
