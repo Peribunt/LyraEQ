@@ -70,6 +70,10 @@ fn main() {
     let mut rc_script = format!("1 ICON \"{}\"\n", icon_escaped);
     if env::var("PROFILE").as_deref() == Ok("release") {
         let package_version = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".to_string());
+        let numeric_version = package_version
+            .split(['-', '+'])
+            .next()
+            .unwrap_or("0.0.0");
         let manifest_xml = format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
              <assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\">\n\
@@ -88,7 +92,7 @@ fn main() {
                  </application>\n\
                </compatibility>\n\
              </assembly>\n",
-            package_version
+            numeric_version
         );
         let manifest_path = out_dir.join("lyra-eq-setup.manifest");
         std::fs::write(&manifest_path, manifest_xml).expect("write setup manifest");

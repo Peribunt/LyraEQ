@@ -60,7 +60,19 @@ fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
     let mut parts = core.split('.');
     let major = parts.next()?.parse().ok()?;
     let minor = parts.next()?.parse().ok()?;
-    let patch = parts.next()?.parse().ok()?;
+    let patch_field = parts.next()?;
+    let patch_digits: String = patch_field
+        .chars()
+        .take_while(|character| character.is_ascii_digit())
+        .collect();
+    if patch_digits.is_empty() {
+        return None;
+    }
+    let patch = patch_digits.parse().ok()?;
+    let suffix = &patch_field[patch_digits.len()..];
+    if !suffix.is_empty() && !suffix.chars().all(|character| character.is_ascii_alphabetic()) {
+        return None;
+    }
     if parts.next().is_some() {
         return None;
     }
@@ -344,6 +356,10 @@ mod tests {
         assert_eq!(parse_version("v0.0.2"), Some((0, 0, 2)));
         assert_eq!(parse_version("1.2.3"), Some((1, 2, 3)));
         assert_eq!(parse_version("0.0.3-beta"), Some((0, 0, 3)));
+        assert_eq!(parse_version("0.1.0b"), Some((0, 1, 0)));
+        assert_eq!(parse_version("0.1.0-b"), Some((0, 1, 0)));
+        assert_eq!(parse_version("0.1.0beta"), Some((0, 1, 0)));
+        assert_eq!(parse_version("0.1.0b2"), None);
         assert_eq!(parse_version("bad"), None);
         assert!(is_newer("0.0.3", "0.0.2"));
         assert!(is_newer("v1.0.0", "0.9.9"));
