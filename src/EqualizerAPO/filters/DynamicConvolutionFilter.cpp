@@ -101,7 +101,7 @@ struct ROOM_PARAMS_SHARED
 	volatile LONG Version;
 	volatile LONG Sequence;
 	volatile LONG Ready;
-	volatile LONG Reserved0;
+	volatile FLOAT RoomPreampDb;
 	volatile FLOAT RoomWidth;
 	volatile FLOAT RoomDepth;
 	volatile FLOAT RoomHeight;
@@ -197,6 +197,7 @@ namespace
 		double wallAbsorption[ROOM_BAND_COUNT];
 		double floorAbsorption[ROOM_BAND_COUNT];
 		double ceilingAbsorption[ROOM_BAND_COUNT];
+		double roomPreampDb;
 	};
 
 	static RoomParams defaultRoomParams()
@@ -227,6 +228,7 @@ namespace
 			params.floorAbsorption[i] = 0.3;
 			params.ceilingAbsorption[i] = 0.1;
 		}
+		params.roomPreampDb = 0.0;
 		return params;
 	}
 
@@ -622,6 +624,7 @@ namespace
 			snapshot.floorAbsorption[band] = clampDouble(finiteFloat(sharedHeader->FloorAbsorption[band], 0.3f), 0.001, 0.99);
 			snapshot.ceilingAbsorption[band] = clampDouble(finiteFloat(sharedHeader->CeilingAbsorption[band], 0.1f), 0.001, 0.99);
 		}
+		snapshot.roomPreampDb = clampDouble(finiteFloat(sharedHeader->RoomPreampDb, 0.0f), -60.0, 0.0);
 	}
 }
 
@@ -1387,6 +1390,7 @@ void DynamicConvolutionFilter::Engine::updateControl(unsigned chunkFrames, bool 
 		smooth.temperatureC += (target.temperatureC - smooth.temperatureC) * geometryAlpha;
 		smooth.reflectionOrder += (target.reflectionOrder - smooth.reflectionOrder) * geometryAlpha;
 		smooth.maxReflectionTimeMs += (target.maxReflectionTimeMs - smooth.maxReflectionTimeMs) * geometryAlpha;
+		smooth.roomPreampDb += (target.roomPreampDb - smooth.roomPreampDb) * geometryAlpha;
 		smooth.listenerX += (target.listenerX - smooth.listenerX) * geometryAlpha;
 		smooth.listenerY += (target.listenerY - smooth.listenerY) * geometryAlpha;
 		double facingDelta = target.listenerFacingDeg - smooth.listenerFacingDeg;
@@ -1798,6 +1802,7 @@ void DynamicConvolutionFilter::Engine::processChunk(
 		earHistoryPosition = (earHistoryPosition + 1) & EAR_HISTORY_MASK;
 	}
 
+	const float preampGain = (float)pow(10.0, clampDouble(smoothParams.roomPreampDb, -60.0, 0.0) / 20.0);
 	for (unsigned i = 0; i < chunkFrames; i++)
 	{
 		if (roomFade < 1.0f)
@@ -1817,8 +1822,8 @@ void DynamicConvolutionFilter::Engine::processChunk(
 			dryLeft = dryGain * sampleHistoryLinear(historyLeft.data(), historyMask, currentIndex, dryDelay);
 			dryRight = dryGain * sampleHistoryLinear(historyRight.data(), historyMask, currentIndex, dryDelay);
 		}
-		const float wetLeft = softLimitRoom(roomLeft[i]) + dryLeft;
-		const float wetRight = softLimitRoom(roomRight[i]) + dryRight;
+		const float wetLeft = softLimitRoom(roomLeft[i] * preampGain) + dryLeft;
+		const float wetRight = softLimitRoom(roomRight[i] * preampGain) + dryRight;
 		float outputLeft = inputLeft[i] * (1.0f - fade) + wetLeft * fade;
 		float outputRight = inputRight[i] * (1.0f - fade) + wetRight * fade;
 		if (!isfinite(outputLeft))
@@ -2068,7 +2073,7 @@ vector<wstring> DynamicConvolutionFilter::initialize(float sampleRate, unsigned 
 		{
 			header->Sequence = 0;
 			header->Ready = 0;
-			header->Reserved0 = 0;
+			header->RoomPreampDb = 0.0f;
 			const RoomParams defaults = defaultRoomParams();
 			header->RoomWidth = (float)defaults.width;
 			header->RoomDepth = (float)defaults.depth;

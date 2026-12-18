@@ -226,7 +226,13 @@ impl RoomUi {
         }
     }
 
-    fn play_audio(&mut self, room: &RoomState, original_mix_enabled: bool, original_mix_db: f64) {
+    fn play_audio(
+        &mut self,
+        room: &RoomState,
+        original_mix_enabled: bool,
+        original_mix_db: f64,
+        room_preamp_db: f64,
+    ) {
         if self.playing {
             stop_preview();
             self.playing = false;
@@ -242,6 +248,15 @@ impl RoomUi {
         let stimulus = render_test_stimulus(kind, response.sample_rate);
         let mut left = convolve_fft(&stimulus, &response.left);
         let mut right = convolve_fft(&stimulus, &response.right);
+        let preamp_gain = 10.0f32.powf((room_preamp_db.clamp(-60.0, 0.0) / 20.0) as f32);
+        if (preamp_gain - 1.0).abs() > 1e-6 {
+            for sample in &mut left {
+                *sample *= preamp_gain;
+            }
+            for sample in &mut right {
+                *sample *= preamp_gain;
+            }
+        }
         let dry_mix = original_mix_enabled;
         let mix_db = original_mix_db.clamp(-60.0, 6.0);
         let dry_gain = if dry_mix {
@@ -1825,7 +1840,12 @@ impl RoomUi {
                     self.ensure_synth(&room);
                 }
                 if do_play {
-                    self.play_audio(&room, studio.original_mix_enabled, studio.original_mix_db);
+                    self.play_audio(
+                        &room,
+                        studio.original_mix_enabled,
+                        studio.original_mix_db,
+                        studio.room_preamp_db,
+                    );
                 }
                 if do_stop {
                     self.stop_audio();
@@ -1926,6 +1946,40 @@ impl RoomUi {
                             self.notify(format!("Apply failed: {}", error), true);
                         }
                     }
+                }
+                ui.add_space(10.0);
+                let stored_preamp_db = studio.room_preamp_db;
+                let mut room_preamp_db = stored_preamp_db;
+                egui::Frame::new()
+                    .fill(accent_alpha(10))
+                    .stroke(Stroke::new(1.0, border()))
+                    .corner_radius(8)
+                    .inner_margin(Margin::symmetric(12, 10))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(body_text("Room preamp", 10.5, text_faint()));
+                            ui.add_space(4.0);
+                            styled_drag_value(
+                                ui,
+                                &mut room_preamp_db,
+                                -60.0..=0.0,
+                                0.5,
+                                1,
+                                96.0,
+                            );
+                            ui.add_space(4.0);
+                            ui.label(body_text("dB", 10.5, text_faint()));
+                        });
+                        ui.add_space(4.0);
+                        ui.label(body_text(
+                            "Down-amplifies only the room-simulated output (early reflections and late tail). Original channels and the original-channel mix are unaffected; 0 dB is full room level.",
+                            10.5,
+                            text_faint(),
+                        ));
+                    });
+                if (room_preamp_db - stored_preamp_db).abs() > 1e-9 {
+                    studio.set_room_preamp(room_preamp_db);
                 }
                 ui.add_space(10.0);
                 let stored_mix_enabled = studio.original_mix_enabled;

@@ -182,14 +182,19 @@ Open the **Room Simulator** tab in Lyra EQ:
   while tracking is active.
 - Toggle **Apply room circuit to all Equalizer APO audio devices** and the
   original-channel mix option; applied room changes publish compact room
-  parameters live through shared memory without rewriting the config.
+  parameters live through shared memory without rewriting the config. Use
+  **Room preamp** (-60..0 dB, default 0 dB) to down-amplify only the room
+  simulation output (early reflections and late tail); the original channels
+  and original-channel dry mix are unaffected. The preamp is applied live via
+  shared memory and in the Play preview.
 
 ## Persistence
 
 - `ui/data/room-state.json` (repository) or
   `%LOCALAPPDATA%\Lyra EQ\room-state.json` (installed) — current room/layout.
 - `ui/data/room-applied.json` or `%LOCALAPPDATA%\Lyra EQ\room-applied.json` —
-  applied-circuit, original-mix, and preview settings.
+  applied-circuit, original-mix, room-preamp (`roomPreampDb`), and preview
+  settings.
 - `ui/data/saved-rooms.json` or `%LOCALAPPDATA%\Lyra EQ\saved-rooms.json` —
   named saved rooms.
 - `ui/data/head-tracking.json` or `%LOCALAPPDATA%\Lyra EQ\head-tracking.json` —

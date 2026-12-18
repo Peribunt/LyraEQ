@@ -122,6 +122,7 @@ pub struct Studio {
     pub room_applied: bool,
     pub original_mix_enabled: bool,
     pub original_mix_db: f64,
+    pub room_preamp_db: f64,
     pub head_tracking: HeadTrackingConfig,
     head_tracking_path: PathBuf,
     room_params_publisher: RoomParamsPublisher,
@@ -400,6 +401,11 @@ impl Studio {
             .and_then(|value| value.get("originalMixDb").and_then(|v| v.as_f64()))
             .unwrap_or(-6.0)
             .clamp(-60.0, 6.0);
+        let room_preamp_db = room_applied_value
+            .as_ref()
+            .and_then(|value| value.get("roomPreampDb").and_then(|v| v.as_f64()))
+            .unwrap_or(0.0)
+            .clamp(-60.0, 0.0);
         let backup_exists = backup_path.exists();
         let mut studio = Studio {
             target_path,
@@ -417,6 +423,7 @@ impl Studio {
             room_applied,
             original_mix_enabled,
             original_mix_db,
+            room_preamp_db,
             head_tracking,
             head_tracking_path,
             room_params_publisher: RoomParamsPublisher::new(),
@@ -444,11 +451,16 @@ impl Studio {
 
     pub fn publish_room_params(&mut self) -> Result<(), String> {
         let room = self.room.normalized();
-        let key = serde_json::to_string(&room).unwrap_or_default();
+        let key = format!(
+            "{}|{:.4}",
+            serde_json::to_string(&room).unwrap_or_default(),
+            self.room_preamp_db
+        );
         if self.published_room_key.as_deref() == Some(key.as_str()) {
             return Ok(());
         }
-        self.room_params_publisher.publish_room(&room)?;
+        self.room_params_publisher
+            .publish_room(&room, self.room_preamp_db)?;
         self.published_room_key = Some(key);
         Ok(())
     }
@@ -486,6 +498,7 @@ impl Studio {
             "applied": self.room_applied,
             "originalMixEnabled": self.original_mix_enabled,
             "originalMixDb": self.original_mix_db,
+            "roomPreampDb": self.room_preamp_db,
         })
         .to_string()
     }
@@ -620,6 +633,14 @@ impl Studio {
         if self.original_mix_enabled != enabled || (self.original_mix_db - db).abs() > 1e-9 {
             self.original_mix_enabled = enabled;
             self.original_mix_db = db;
+            self.mark_dirty();
+        }
+    }
+
+    pub fn set_room_preamp(&mut self, db: f64) {
+        let db = if db.is_finite() { db.clamp(-60.0, 0.0) } else { 0.0 };
+        if (self.room_preamp_db - db).abs() > 1e-9 {
+            self.room_preamp_db = db;
             self.mark_dirty();
         }
     }
@@ -892,13 +913,16 @@ mod tests {
         let data = root.join("data");
         let mut studio = Studio::new(Some(config.clone()), Some(data.clone()), true).expect("studio init");
         studio.set_original_mix(true, -12.5);
+        studio.set_room_preamp(-9.5);
         studio.flush_now().expect("flush");
         let saved: Value = serde_json::from_str(&fs::read_to_string(&studio.room_applied_path).unwrap()).unwrap();
         assert_eq!(saved.get("originalMixEnabled").and_then(|v| v.as_bool()), Some(true));
         assert!((saved.get("originalMixDb").and_then(|v| v.as_f64()).unwrap() + 12.5).abs() < 1e-6);
+        assert!((saved.get("roomPreampDb").and_then(|v| v.as_f64()).unwrap() + 9.5).abs() < 1e-6);
         let reloaded = Studio::new(Some(config), Some(data), true).expect("reload");
         assert!(reloaded.original_mix_enabled);
         assert!((reloaded.original_mix_db + 12.5).abs() < 1e-6);
+        assert!((reloaded.room_preamp_db + 9.5).abs() < 1e-6);
         let snippet = reloaded.room_snippet();
         assert!(snippet.contains("dry L/R passed through alongside the room simulation at -12.5 dB"));
         assert!(snippet.contains("DynamicConvolution: LyraEQRoom -12.5\r\n"));

@@ -14,7 +14,7 @@ pub const ROOM_PARAMS_TOTAL_BYTES: usize = 256;
 const OFF_VERSION: usize = 0;
 const OFF_SEQUENCE: usize = 4;
 const OFF_READY: usize = 8;
-const OFF_RESERVED0: usize = 12;
+const OFF_ROOM_PREAMP_DB: usize = 12;
 const OFF_WIDTH: usize = 16;
 const OFF_DEPTH: usize = 20;
 const OFF_HEIGHT: usize = 24;
@@ -86,6 +86,7 @@ pub struct PublishedRoomParams {
     pub wall_absorption: [f32; 7],
     pub floor_absorption: [f32; 7],
     pub ceiling_absorption: [f32; 7],
+    pub room_preamp_db: f32,
 }
 
 fn finite_f32(value: f64) -> f32 {
@@ -111,8 +112,13 @@ fn absorption_curve(material: &str) -> [f32; 7] {
     })
 }
 
-fn snapshot_from_room(room: &RoomState) -> PublishedRoomParams {
+fn snapshot_from_room(room: &RoomState, room_preamp_db: f64) -> PublishedRoomParams {
     let room = room.normalized();
+    let preamp_db = if room_preamp_db.is_finite() {
+        room_preamp_db.clamp(-60.0, 0.0)
+    } else {
+        0.0
+    };
     let (_, default_speakers) = default_room_positions(room.width, room.depth);
     let speaker0 = room
         .speakers
@@ -148,6 +154,7 @@ fn snapshot_from_room(room: &RoomState) -> PublishedRoomParams {
         wall_absorption: absorption_curve(&room.wall_material),
         floor_absorption: absorption_curve(&room.floor_material),
         ceiling_absorption: absorption_curve(&room.ceiling_material),
+        room_preamp_db: finite_f32(preamp_db),
     }
 }
 
@@ -162,8 +169,8 @@ impl RoomParamsPublisher {
         }
     }
 
-    pub fn publish_room(&mut self, room: &RoomState) -> Result<(), String> {
-        let params = snapshot_from_room(room);
+    pub fn publish_room(&mut self, room: &RoomState, room_preamp_db: f64) -> Result<(), String> {
+        let params = snapshot_from_room(room, room_preamp_db);
         let _guard = PUBLISH_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         self.inner.publish(&params)
     }
@@ -483,7 +490,7 @@ mod platform {
             unsafe {
                 store_atomic(base, OFF_SEQUENCE, updating, Ordering::SeqCst);
                 write_i32_at(base, OFF_READY, 1);
-                write_i32_at(base, OFF_RESERVED0, 0);
+                write_f32_at(base, OFF_ROOM_PREAMP_DB, params.room_preamp_db);
                 write_f32_at(base, OFF_WIDTH, params.width);
                 write_f32_at(base, OFF_DEPTH, params.depth);
                 write_f32_at(base, OFF_HEIGHT, params.height);
@@ -653,6 +660,7 @@ mod platform {
                 wall_absorption: read_f32_array(base, OFF_WALL_ABSORPTION),
                 floor_absorption: read_f32_array(base, OFF_FLOOR_ABSORPTION),
                 ceiling_absorption: read_f32_array(base, OFF_CEILING_ABSORPTION),
+                room_preamp_db: read_f32_at(base, OFF_ROOM_PREAMP_DB),
             };
             fence(Ordering::Acquire);
             let seq2 = load_atomic(base, OFF_SEQUENCE, Ordering::Acquire);
@@ -792,9 +800,15 @@ mod tests {
         room.normalized()
     }
 
-    fn assert_matches(actual: &PublishedRoomParams, room: &RoomState, sequence: i32) {
+    fn assert_matches(
+        actual: &PublishedRoomParams,
+        room: &RoomState,
+        room_preamp_db: f32,
+        sequence: i32,
+    ) {
         let room = room.normalized();
         assert_eq!(actual.sequence, sequence);
+        assert!((actual.room_preamp_db - room_preamp_db).abs() < 1e-4);
         assert!((actual.width - room.width as f32).abs() < 1e-4);
         assert!((actual.depth - room.depth as f32).abs() < 1e-4);
         assert!((actual.height - room.height as f32).abs() < 1e-4);
@@ -825,7 +839,7 @@ mod tests {
         assert_eq!(OFF_VERSION, 0);
         assert_eq!(OFF_SEQUENCE, 4);
         assert_eq!(OFF_READY, 8);
-        assert_eq!(OFF_RESERVED0, 12);
+        assert_eq!(OFF_ROOM_PREAMP_DB, 12);
         assert_eq!(OFF_WIDTH, 16);
         assert_eq!(OFF_REFLECTION_ORDER, 32);
         assert_eq!(OFF_LISTENER_X, 40);
@@ -845,9 +859,9 @@ mod tests {
         let _public = TestPublic::new("roundtrip");
         let mut publisher = RoomParamsPublisher::new();
         let first = sample_room();
-        publisher.publish_room(&first).expect("first publish");
+        publisher.publish_room(&first, -12.0).expect("first publish");
         let got = read_published_room().expect("published params should be readable");
-        assert_matches(&got, &first, 2);
+        assert_matches(&got, &first, -12.0, 2);
 
         let mut second = first.clone();
         second.width = 4.25;
@@ -855,9 +869,9 @@ mod tests {
         second.speakers[0].x = 1.5;
         second.wall_material = "acousticPanel".to_string();
         second = second.normalized();
-        publisher.publish_room(&second).expect("second publish");
+        publisher.publish_room(&second, -3.5).expect("second publish");
         let got_second = read_published_room().expect("updated params should be readable");
-        assert_matches(&got_second, &second, 4);
+        assert_matches(&got_second, &second, -3.5, 4);
         assert_ne!(got_second.wall_absorption, got.wall_absorption);
         assert_eq!(got_second.sequence, got.sequence + 2);
 
