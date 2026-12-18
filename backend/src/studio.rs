@@ -534,6 +534,10 @@ impl Studio {
             "# Headphone correction: {} ({})\r\n",
             name, source
         ));
+        if !correction.target.is_empty() {
+            let target = correction.target.replace(['\r', '\n'], " ");
+            base.push_str(&format!("# Headphone target: {}\r\n", target));
+        }
         base.push_str(&generate_curve_config(&correction_eq_state(correction)));
     }
 
@@ -958,6 +962,38 @@ mod tests {
         assert!(snippet.contains("DynamicConvolution: LyraEQRoom -12.5\r\n"));
         assert!(!snippet.contains("Copy:"));
         assert!(!snippet.contains("Channel:"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn speaker_target_correction_persists_and_emits_target_comment() {
+        let _lock = lock_shared_tests();
+        let _public = SharedPublicGuard::new("speaker-target");
+        let root = std::env::temp_dir().join(format!("lyra-studio-speaker-{}", unique_suffix()));
+        let config = root.join("config.txt");
+        let data = root.join("data");
+        let mut studio = Studio::new(Some(config.clone()), Some(data.clone()), true).expect("studio init");
+        let correction = HeadphoneCorrection {
+            id: "test/over-ear/Test Headphone".to_string(),
+            name: "Test Headphone → Test Speaker".to_string(),
+            source: "Test + ASR · room speaker match".to_string(),
+            preamp_db: -2.0,
+            bands: vec![crate::dsp::Band::new("PK", 1000.0, -1.5, 4.3)],
+            kind: "speaker".to_string(),
+            target: "Test Speaker — ASR (asr)".to_string(),
+            target_id: "Test Speaker|asr".to_string(),
+            room_signature: "0123456789abcdef".to_string(),
+        };
+        studio.set_headphone_correction(Some(correction));
+        studio.flush_now().expect("flush");
+        let reloaded = Studio::new(Some(config), Some(data), true).expect("reload");
+        let active = reloaded.headphone_correction.as_ref().expect("active correction");
+        assert_eq!(active.kind, "speaker");
+        assert_eq!(active.target_id, "Test Speaker|asr");
+        assert_eq!(active.room_signature, "0123456789abcdef");
+        let output = reloaded.compose_config();
+        assert!(output.contains("# Headphone target: Test Speaker — ASR (asr)\r\n"));
+        assert!(output.contains("Filter 1: ON PK Fc 1000 Hz Gain -1.5 dB Q 4.3"));
         let _ = fs::remove_dir_all(&root);
     }
 

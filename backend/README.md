@@ -79,8 +79,18 @@ selected FR CSV and AutoEq parametric correction), `headphones.apply`,
 `headphones.get` and `headphones.clear`. Downloaded data is cached under
 `<data-dir>/headphone-curves/`; applying a correction persists it to
 `headphone-correction.json`, appends its filters to the generated APO config,
-and filters Room Simulator preview/WAV output. Network downloads use Windows
-`curl.exe`.
+and filters Room Simulator preview/WAV output.
+
+Speaker-target headphone matching is exposed through `speakers.catalog`
+(downloads/caches the Spinorama metadata and lists speakers with high-quality
+measurements), `speakers.curve` (downloads/caches the selected on-axis FR
+curve), and `speakers.match` (combines the headphone FR, the measured speaker
+on-axis curve, and the current Room Simulator pair's binaural response at the
+listener; optionally applies the resulting correction). Speaker data is cached
+under `<data-dir>/speaker-curves/`. The resulting correction persists through
+the same `headphone-correction.json` file and carries `kind: "speaker"`, the
+target speaker ID/name and a room signature so the UI can flag stale room
+matches after room edits. Network downloads use Windows `curl.exe`.
 
 Audio-device processing management is exposed through `devices.list`,
 `devices.is_elevated`, `devices.apply` and `devices.set_enabled`. Changing

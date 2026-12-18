@@ -1,0 +1,1085 @@
+//! Measured speaker catalog and room-aware headphone target matching.
+//!
+//! Speaker frequency responses come from the accurate (quality=high)
+//! measurements published by Spinorama (ASR, Erin's Audio Corner and vendor
+//! anechoic measurements). Selected curves are cached under the active data
+//! directory. A speaker target combines the measured on-axis response with the
+//! current Room Simulator pair's binaural response at the listener so the
+//! correction follows the constructed room.
+
+use crate::dsp::{response_at, Band};
+use crate::headphone_eq::{
+    fnv1a64, http_get_text, percent_encode_segment, HeadphoneCorrection, HeadphoneCurve,
+    HeadphoneEntry,
+};
+use crate::room_audio;
+use crate::room_data::RoomState;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const CATALOG_URL: &str = "https://www.spinorama.org/json/metadata.json";
+const SPEAKERS_BASE_URL: &str = "https://www.spinorama.org/speakers/";
+const GRAPH_FILE: &str = "On Axis.json";
+const GRAPH_NAMES: [&str; 3] = ["On Axis", "Listening Window", "Estimated In-Room Response"];
+const FIT_SAMPLE_RATE: f64 = 48000.0;
+const BAND_Q: f64 = 4.3;
+const MAX_CORRECTION_DB: f64 = 18.0;
+const BAND_CENTERS: [f64; 31] = [
+    20.0, 25.0, 31.5, 40.0, 50.0, 63.0, 80.0, 100.0, 125.0, 160.0, 200.0, 250.0, 315.0,
+    400.0, 500.0, 630.0, 800.0, 1000.0, 1250.0, 1600.0, 2000.0, 2500.0, 3150.0, 4000.0,
+    5000.0, 6300.0, 8000.0, 10000.0, 12500.0, 16000.0, 20000.0,
+];
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeakerEntry {
+    pub id: String,
+    pub name: String,
+    pub brand: String,
+    pub model: String,
+    pub measurement: String,
+    pub origin: String,
+    pub shape: String,
+    pub speaker_type: String,
+    pub display_name: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeakerCurve {
+    pub entry: SpeakerEntry,
+    pub frequencies: Vec<f64>,
+    pub on_axis_db: Vec<f64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeakerMatchCurve {
+    pub headphone: HeadphoneEntry,
+    pub speaker: SpeakerEntry,
+    pub frequencies: Vec<f64>,
+    pub headphone_db: Vec<f64>,
+    pub target_db: Vec<f64>,
+    pub correction_db: Vec<f64>,
+    pub correction: HeadphoneCorrection,
+    pub room_signature: String,
+}
+
+fn cache_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("speaker-curves")
+}
+
+fn catalog_path(data_dir: &Path) -> PathBuf {
+    cache_dir(data_dir).join("catalog.json")
+}
+
+fn curve_path(data_dir: &Path, id: &str) -> PathBuf {
+    cache_dir(data_dir)
+        .join("curves")
+        .join(format!("{:016x}.json", fnv1a64(id)))
+}
+
+fn sanitize_filename(name: &str) -> String {
+    name.chars()
+        .map(|character| {
+            if matches!(character, '|' | ':' | '<' | '>' | '"' | '\\' | '/' | '?' | '*') {
+                '_'
+            } else {
+                character
+            }
+        })
+        .collect()
+}
+
+fn is_high_quality(measurement: &Value) -> bool {
+    measurement
+        .get("quality")
+        .and_then(Value::as_str)
+        .map(|quality| quality.eq_ignore_ascii_case("high"))
+        .unwrap_or(false)
+}
+
+/// URL of the measured on-axis graph for a Spinorama speaker entry.
+pub fn speaker_curve_url(entry: &SpeakerEntry) -> String {
+    let name = format!(
+        "{} {}",
+        sanitize_filename(&entry.brand),
+        sanitize_filename(&entry.model)
+    );
+    let origin = entry
+        .origin
+        .strip_prefix("Vendors-")
+        .unwrap_or(&entry.origin);
+    format!(
+        "{}{}/{}/{}/{}",
+        SPEAKERS_BASE_URL,
+        percent_encode_segment(&name),
+        percent_encode_segment(origin),
+        percent_encode_segment(&entry.measurement),
+        percent_encode_segment(GRAPH_FILE)
+    )
+}
+
+/// Parse the Spinorama metadata export and retain speakers with an accurate
+/// (`quality = high`) measurement. Each speaker gets its default high-quality
+/// measurement when available, otherwise the first high-quality measurement.
+pub fn parse_catalog(text: &str) -> Result<Vec<SpeakerEntry>, String> {
+    let root: Value =
+        serde_json::from_str(text).map_err(|error| format!("parse Spinorama metadata: {}", error))?;
+    let object = root
+        .as_object()
+        .ok_or_else(|| "Spinorama metadata was not a JSON object.".to_string())?;
+    let mut entries = Vec::new();
+    for (name, value) in object {
+        let Some(speaker) = value.as_object() else {
+            continue;
+        };
+        let brand = speaker
+            .get("brand")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let model = speaker
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if brand.is_empty() || model.is_empty() {
+            continue;
+        }
+        let Some(measurements) = speaker.get("measurements").and_then(Value::as_object) else {
+            continue;
+        };
+        let mut selected: Option<String> = None;
+        if let Some(default_key) = speaker.get("default_measurement").and_then(Value::as_str) {
+            if measurements
+                .get(default_key)
+                .map(is_high_quality)
+                .unwrap_or(false)
+            {
+                selected = Some(default_key.to_string());
+            }
+        }
+        if selected.is_none() {
+            let mut keys: Vec<&String> = measurements.keys().collect();
+            keys.sort();
+            for key in keys {
+                if measurements.get(key).map(is_high_quality).unwrap_or(false) {
+                    selected = Some(key.clone());
+                    break;
+                }
+            }
+        }
+        let Some(measurement_key) = selected else {
+            continue;
+        };
+        let Some(measurement) = measurements.get(&measurement_key) else {
+            continue;
+        };
+        let origin = measurement
+            .get("origin")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if origin.is_empty() {
+            continue;
+        }
+        let shape = speaker
+            .get("shape")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let speaker_type = speaker
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let id = format!("{}|{}", sanitize_filename(name), measurement_key);
+        let origin_label = origin.strip_prefix("Vendors-").unwrap_or(origin);
+        let display_name = format!("{} — {} ({})", name, origin_label, measurement_key);
+        entries.push(SpeakerEntry {
+            id,
+            name: name.clone(),
+            brand: brand.to_string(),
+            model: model.to_string(),
+            measurement: measurement_key,
+            origin: origin.to_string(),
+            shape: shape.to_string(),
+            speaker_type: speaker_type.to_string(),
+            display_name,
+        });
+    }
+    entries.sort_by(|left, right| {
+        left.brand
+            .to_lowercase()
+            .cmp(&right.brand.to_lowercase())
+            .then_with(|| left.model.to_lowercase().cmp(&right.model.to_lowercase()))
+            .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
+            .then_with(|| left.measurement.cmp(&right.measurement))
+    });
+    entries.dedup_by(|left, right| left.id == right.id);
+    Ok(entries)
+}
+
+pub fn cached_catalog(data_dir: &Path) -> Vec<SpeakerEntry> {
+    fs::read_to_string(catalog_path(data_dir))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Vec<SpeakerEntry>>(&text).ok())
+        .unwrap_or_default()
+}
+
+pub fn load_catalog(data_dir: &Path, refresh: bool) -> Result<Vec<SpeakerEntry>, String> {
+    if !refresh {
+        let cached = cached_catalog(data_dir);
+        if !cached.is_empty() {
+            return Ok(cached);
+        }
+    }
+    let text = http_get_text(CATALOG_URL)?;
+    let entries = parse_catalog(&text)?;
+    if entries.is_empty() {
+        return Err("Spinorama speaker index contained no high-quality measurements.".to_string());
+    }
+    let dir = cache_dir(data_dir);
+    fs::create_dir_all(&dir).map_err(|error| format!("create speaker cache: {}", error))?;
+    let text =
+        serde_json::to_string(&entries).map_err(|error| format!("serialize speaker catalog: {}", error))?;
+    fs::write(catalog_path(data_dir), text).map_err(|error| format!("write speaker catalog: {}", error))?;
+    Ok(entries)
+}
+
+fn base64_decode(text: &str) -> Result<Vec<u8>, String> {
+    let mut table = [255u8; 256];
+    for (index, byte) in b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+        .iter()
+        .enumerate()
+    {
+        table[*byte as usize] = index as u8;
+    }
+    let mut output = Vec::with_capacity(text.len() * 3 / 4);
+    let mut accumulator = 0u32;
+    let mut bits = 0u32;
+    for byte in text.bytes() {
+        if byte.is_ascii_whitespace() || byte == b'=' {
+            continue;
+        }
+        let value = table
+            .get(byte as usize)
+            .copied()
+            .unwrap_or(255);
+        if value == 255 {
+            return Err("invalid base64 data in graph JSON".to_string());
+        }
+        accumulator = (accumulator << 6) | value as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            output.push((accumulator >> bits) as u8);
+            accumulator &= (1u32 << bits).wrapping_sub(1);
+        }
+    }
+    Ok(output)
+}
+
+fn decode_plotly_array(value: Option<&Value>) -> Result<Vec<f64>, String> {
+    let value = value.ok_or_else(|| "graph trace has no array value".to_string())?;
+    if let Some(array) = value.as_array() {
+        return Ok(array
+            .iter()
+            .map(|item| item.as_f64().unwrap_or(f64::NAN))
+            .collect());
+    }
+    let object = value
+        .as_object()
+        .ok_or_else(|| "graph trace array was not an array or Plotly object".to_string())?;
+    if let Some(bdata) = object.get("bdata").and_then(Value::as_str) {
+        let bytes = base64_decode(bdata)?;
+        let dtype = object.get("dtype").and_then(Value::as_str).unwrap_or("f8");
+        if dtype == "f4" {
+            return Ok(bytes
+                .chunks_exact(4)
+                .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) as f64)
+                .collect());
+        }
+        return Ok(bytes
+            .chunks_exact(8)
+            .map(|chunk| {
+                f64::from_le_bytes([
+                    chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
+                ])
+            })
+            .collect());
+    }
+    if let Some(array) = object.get("data").and_then(Value::as_array) {
+        return Ok(array
+            .iter()
+            .map(|item| item.as_f64().unwrap_or(f64::NAN))
+            .collect());
+    }
+    Err("graph trace array had no bdata or data field".to_string())
+}
+
+/// Decode the Spinorama Plotly graph JSON into an on-axis FR curve.
+pub fn parse_graph_curve(text: &str) -> Result<(Vec<f64>, Vec<f64>), String> {
+    let root: Value =
+        serde_json::from_str(text).map_err(|error| format!("parse speaker graph JSON: {}", error))?;
+    let traces = root
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "speaker graph JSON has no data traces".to_string())?;
+    let mut selected: Option<&Value> = None;
+    for wanted in GRAPH_NAMES {
+        if let Some(trace) = traces
+            .iter()
+            .find(|trace| trace.get("name").and_then(Value::as_str) == Some(wanted))
+        {
+            selected = Some(trace);
+            break;
+        }
+    }
+    let trace = selected.ok_or_else(|| "speaker graph has no on-axis curve trace".to_string())?;
+    let xs = decode_plotly_array(trace.get("x"))?;
+    let ys = decode_plotly_array(trace.get("y"))?;
+    let count = xs.len().min(ys.len());
+    let mut pairs: Vec<(f64, f64)> = Vec::with_capacity(count);
+    for index in 0..count {
+        let frequency = xs[index];
+        let level = ys[index];
+        if frequency.is_finite()
+            && level.is_finite()
+            && frequency >= 20.0
+            && frequency <= 20000.0
+        {
+            pairs.push((frequency, level));
+        }
+    }
+    pairs.sort_by(|left, right| left.0.total_cmp(&right.0));
+    let mut frequencies: Vec<f64> = Vec::new();
+    let mut levels: Vec<f64> = Vec::new();
+    for (frequency, level) in pairs {
+        if let Some(last) = frequencies.last() {
+            if (frequency - *last).abs() < 1e-6 {
+                continue;
+            }
+        }
+        frequencies.push(frequency);
+        levels.push(level);
+    }
+    if frequencies.len() < 2 {
+        return Err("speaker graph contained fewer than two usable FR points.".to_string());
+    }
+    Ok((frequencies, levels))
+}
+
+pub fn cached_curve(data_dir: &Path, id: &str) -> Option<SpeakerCurve> {
+    fs::read_to_string(curve_path(data_dir, id))
+        .ok()
+        .and_then(|text| serde_json::from_str::<SpeakerCurve>(&text).ok())
+}
+
+pub fn load_curve(
+    data_dir: &Path,
+    entry: &SpeakerEntry,
+    refresh: bool,
+) -> Result<SpeakerCurve, String> {
+    if !refresh {
+        if let Some(curve) = cached_curve(data_dir, &entry.id) {
+            return Ok(curve);
+        }
+    }
+    let url = speaker_curve_url(entry);
+    let text = http_get_text(&url)?;
+    let (frequencies, on_axis_db) = parse_graph_curve(&text)?;
+    let curve = SpeakerCurve {
+        entry: entry.clone(),
+        frequencies,
+        on_axis_db,
+    };
+    let path = curve_path(data_dir, &entry.id);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|error| format!("create speaker cache: {}", error))?;
+    }
+    let text =
+        serde_json::to_string(&curve).map_err(|error| format!("serialize speaker curve: {}", error))?;
+    fs::write(&path, text).map_err(|error| format!("write speaker curve cache: {}", error))?;
+    Ok(curve)
+}
+
+fn interpolate_log(frequencies: &[f64], values: &[f64], frequency: f64) -> f64 {
+    let count = frequencies.len().min(values.len());
+    if count == 0 {
+        return 0.0;
+    }
+    if count == 1 {
+        return if values[0].is_finite() { values[0] } else { 0.0 };
+    }
+    let target = frequency.max(1.0);
+    if target <= frequencies[0] {
+        return if values[0].is_finite() { values[0] } else { 0.0 };
+    }
+    if target >= frequencies[count - 1] {
+        return if values[count - 1].is_finite() { values[count - 1] } else { 0.0 };
+    }
+    let mut low = 0usize;
+    let mut high = count - 1;
+    while high - low > 1 {
+        let middle = (low + high) / 2;
+        if frequencies[middle] <= target {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    let f_low = frequencies[low].max(1e-9);
+    let f_high = frequencies[high].max(1e-9);
+    let span = (f_high / f_low).ln();
+    let ratio = if span.abs() > 1e-12 {
+        ((target / f_low).ln() / span).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let v_low = if values[low].is_finite() { values[low] } else { 0.0 };
+    let v_high = if values[high].is_finite() { values[high] } else { 0.0 };
+    v_low + (v_high - v_low) * ratio
+}
+
+fn smooth_log_curve(frequencies: &[f64], values: &[f64], fwhm_octaves: f64) -> Vec<f64> {
+    let count = frequencies.len().min(values.len());
+    if count == 0 {
+        return Vec::new();
+    }
+    if count < 3 {
+        return values[..count].to_vec();
+    }
+    let sigma = fwhm_octaves.max(0.01) / 2.3548200450309493;
+    let cutoff = sigma * 3.0;
+    let logs: Vec<f64> = frequencies[..count]
+        .iter()
+        .map(|frequency| frequency.max(1.0).ln())
+        .collect();
+    let mut result = vec![0.0; count];
+    for index in 0..count {
+        let mut weighted = 0.0;
+        let mut total = 0.0;
+        for other in 0..count {
+            let distance = (logs[other] - logs[index]).abs();
+            if distance > cutoff {
+                continue;
+            }
+            let weight = (-0.5 * (distance / sigma).powi(2)).exp();
+            let value = if values[other].is_finite() { values[other] } else { 0.0 };
+            weighted += weight * value;
+            total += weight;
+        }
+        result[index] = if total > 0.0 {
+            weighted / total
+        } else if values[index].is_finite() {
+            values[index]
+        } else {
+            0.0
+        };
+    }
+    result
+}
+
+fn normalize_mean(frequencies: &[f64], values: &[f64], low: f64, high: f64) -> Vec<f64> {
+    let count = frequencies.len().min(values.len());
+    let mut sum = 0.0;
+    let mut pairs = 0usize;
+    for index in 0..count {
+        let frequency = frequencies[index];
+        let value = values[index];
+        if frequency >= low && frequency <= high && value.is_finite() {
+            sum += value;
+            pairs += 1;
+        }
+    }
+    if pairs == 0 {
+        for index in 0..count {
+            let value = values[index];
+            if value.is_finite() {
+                sum += value;
+                pairs += 1;
+            }
+        }
+    }
+    let mean = if pairs > 0 { sum / pairs as f64 } else { 0.0 };
+    values[..count]
+        .iter()
+        .map(|value| {
+            if value.is_finite() {
+                *value - mean
+            } else {
+                0.0
+            }
+        })
+        .collect()
+}
+
+fn build_frequency_grid(
+    headphone: &HeadphoneCurve,
+    _speaker: &SpeakerCurve,
+) -> Result<(Vec<f64>, Vec<f64>), String> {
+    let count = headphone.frequencies.len().min(headphone.smoothed_db.len());
+    let mut frequencies = Vec::with_capacity(count);
+    let mut levels = Vec::with_capacity(count);
+    for index in 0..count {
+        let frequency = headphone.frequencies[index];
+        let level = headphone.smoothed_db[index];
+        if frequency.is_finite()
+            && level.is_finite()
+            && frequency >= 20.0
+            && frequency <= 20000.0
+        {
+            frequencies.push(frequency);
+            levels.push(level);
+        }
+    }
+    if frequencies.len() < 32 {
+        return Err("Headphone FR has too few points in 20 Hz..20 kHz for a speaker target.".to_string());
+    }
+    Ok((frequencies, levels))
+}
+
+fn band_response_db(center: f64, gain: f64, frequency: f64) -> f64 {
+    if gain.abs() < 1e-9 {
+        return 0.0;
+    }
+    let band = Band::new("PK", center, gain, BAND_Q);
+    let value = response_at(&band, frequency, FIT_SAMPLE_RATE);
+    if value.is_finite() {
+        value
+    } else {
+        0.0
+    }
+}
+
+fn solve_linear_system(mut matrix: Vec<Vec<f64>>, mut rhs: Vec<f64>) -> Vec<f64> {
+    let count = rhs.len();
+    if count == 0 {
+        return Vec::new();
+    }
+    for column in 0..count {
+        let mut pivot = column;
+        let mut best = matrix[column][column].abs();
+        for row in (column + 1)..count {
+            let candidate = matrix[row][column].abs();
+            if candidate > best {
+                best = candidate;
+                pivot = row;
+            }
+        }
+        if best < 1e-12 {
+            continue;
+        }
+        if pivot != column {
+            matrix.swap(column, pivot);
+            rhs.swap(column, pivot);
+        }
+        let diagonal = matrix[column][column];
+        for row in (column + 1)..count {
+            let factor = matrix[row][column] / diagonal;
+            if factor.abs() < 1e-15 {
+                continue;
+            }
+            for k in column..count {
+                matrix[row][k] -= factor * matrix[column][k];
+            }
+            rhs[row] -= factor * rhs[column];
+        }
+    }
+    let mut solution = vec![0.0; count];
+    for row in (0..count).rev() {
+        let diagonal = matrix[row][row];
+        if diagonal.abs() < 1e-12 {
+            continue;
+        }
+        let mut value = rhs[row];
+        for column in (row + 1)..count {
+            value -= matrix[row][column] * solution[column];
+        }
+        solution[row] = value / diagonal;
+    }
+    solution
+}
+
+fn solve_least_squares(rows: &[Vec<f64>], target: &[f64], ridge: f64) -> Vec<f64> {
+    let count = rows.first().map(|row| row.len()).unwrap_or(0);
+    if count == 0 || rows.is_empty() {
+        return Vec::new();
+    }
+    let mut normal = vec![vec![0.0; count]; count];
+    let mut rhs = vec![0.0; count];
+    for (row, desired) in rows.iter().zip(target.iter()) {
+        for column in 0..count {
+            let value = row[column];
+            rhs[column] += value * desired;
+            for other in column..count {
+                normal[column][other] += value * row[other];
+            }
+        }
+    }
+    for column in 0..count {
+        for other in 0..column {
+            normal[column][other] = normal[other][column];
+        }
+        normal[column][column] += ridge;
+    }
+    solve_linear_system(normal, rhs)
+}
+
+fn fit_bands(frequencies: &[f64], desired_db: &[f64]) -> Vec<Band> {
+    let fit_frequencies: Vec<f64> = (0..128)
+        .map(|index| 20.0 * 1000.0f64.powf(index as f64 / 127.0))
+        .collect();
+    let fit_desired: Vec<f64> = fit_frequencies
+        .iter()
+        .map(|frequency| interpolate_log(frequencies, desired_db, *frequency))
+        .collect();
+    let count = BAND_CENTERS.len();
+    let mut columns = vec![vec![0.0; count]; fit_frequencies.len()];
+    for (row, frequency) in fit_frequencies.iter().enumerate() {
+        for (column, center) in BAND_CENTERS.iter().enumerate() {
+            columns[row][column] = band_response_db(*center, 1.0, *frequency);
+        }
+    }
+    let mut gains = solve_least_squares(&columns, &fit_desired, 0.05);
+    for gain in &mut gains {
+        *gain = gain.clamp(-MAX_CORRECTION_DB, MAX_CORRECTION_DB);
+    }
+    for _iteration in 0..3 {
+        let mut model = vec![0.0; fit_frequencies.len()];
+        for (row, frequency) in fit_frequencies.iter().enumerate() {
+            for (column, center) in BAND_CENTERS.iter().enumerate() {
+                model[row] += band_response_db(*center, gains[column], *frequency);
+            }
+        }
+        let residual: Vec<f64> = fit_desired
+            .iter()
+            .zip(model.iter())
+            .map(|(desired, actual)| desired - actual)
+            .collect();
+        let step = 0.25;
+        let mut jacobian = vec![vec![0.0; count]; fit_frequencies.len()];
+        for (row, frequency) in fit_frequencies.iter().enumerate() {
+            for (column, center) in BAND_CENTERS.iter().enumerate() {
+                let plus = band_response_db(*center, gains[column] + step, *frequency);
+                let minus = band_response_db(*center, gains[column] - step, *frequency);
+                jacobian[row][column] = (plus - minus) / (2.0 * step);
+            }
+        }
+        let delta = solve_least_squares(&jacobian, &residual, 0.1);
+        for (gain, change) in gains.iter_mut().zip(delta.iter()) {
+            *gain = (*gain + change * 0.8).clamp(-MAX_CORRECTION_DB, MAX_CORRECTION_DB);
+        }
+    }
+    BAND_CENTERS
+        .iter()
+        .zip(gains.iter())
+        .filter(|(_, gain)| gain.abs() >= 0.05 && gain.is_finite())
+        .map(|(center, gain)| Band::new("PK", *center, *gain, BAND_Q))
+        .collect()
+}
+
+fn max_response_db(bands: &[Band]) -> f64 {
+    let mut maximum = 0.0f64;
+    for index in 0..256 {
+        let frequency = 20.0 * 1000.0f64.powf(index as f64 / 255.0);
+        let mut level = 0.0;
+        for band in bands {
+            let value = response_at(band, frequency, FIT_SAMPLE_RATE);
+            if value.is_finite() {
+                level += value;
+            }
+        }
+        if level > maximum {
+            maximum = level;
+        }
+    }
+    maximum
+}
+
+pub fn room_signature(room: &RoomState) -> String {
+    let normalized = room.normalized();
+    let json = serde_json::to_string(&normalized).unwrap_or_default();
+    format!("{:016x}", fnv1a64(&json))
+}
+
+fn build_speaker_match(
+    headphone: &HeadphoneCurve,
+    speaker: &SpeakerCurve,
+    frequencies: Vec<f64>,
+    headphone_levels: Vec<f64>,
+    room_curve: &[f64],
+    room_signature: String,
+) -> Result<SpeakerMatchCurve, String> {
+    if frequencies.len() != headphone_levels.len() || frequencies.len() != room_curve.len() {
+        return Err("Speaker target curve data lengths did not match.".to_string());
+    }
+    if frequencies.len() < 32 {
+        return Err("Speaker target curve has too few frequency points.".to_string());
+    }
+    let speaker_at: Vec<f64> = frequencies
+        .iter()
+        .map(|frequency| {
+            interpolate_log(&speaker.frequencies, &speaker.on_axis_db, *frequency)
+        })
+        .collect();
+    let target_raw: Vec<f64> = speaker_at
+        .iter()
+        .zip(room_curve.iter())
+        .map(|(speaker_level, room_level)| speaker_level + room_level)
+        .collect();
+    let target_smoothed = smooth_log_curve(&frequencies, &target_raw, 0.33);
+    let target_normalized = normalize_mean(&frequencies, &target_smoothed, 100.0, 10000.0);
+    let headphone_normalized = normalize_mean(&frequencies, &headphone_levels, 100.0, 10000.0);
+    let desired: Vec<f64> = target_normalized
+        .iter()
+        .zip(headphone_normalized.iter())
+        .map(|(target, headphone_level)| {
+            (target - headphone_level).clamp(-MAX_CORRECTION_DB, MAX_CORRECTION_DB)
+        })
+        .collect();
+    let correction_db = smooth_log_curve(&frequencies, &desired, 0.22);
+    let bands = fit_bands(&frequencies, &correction_db);
+    if bands.is_empty() {
+        return Err("Could not derive correction filters for the speaker target.".to_string());
+    }
+    let preamp_db = {
+        let maximum = max_response_db(&bands);
+        if maximum > 0.0 {
+            -(maximum + 0.2)
+        } else {
+            0.0
+        }
+    };
+    let correction = HeadphoneCorrection {
+        id: headphone.entry.id.clone(),
+        name: format!("{} → {}", headphone.entry.name, speaker.entry.name),
+        source: format!(
+            "{} + {} · room speaker match",
+            headphone.entry.source, speaker.entry.origin
+        ),
+        preamp_db,
+        bands,
+        kind: "speaker".to_string(),
+        target: speaker.entry.display_name.clone(),
+        target_id: speaker.entry.id.clone(),
+        room_signature: room_signature.clone(),
+    };
+    Ok(SpeakerMatchCurve {
+        headphone: headphone.entry.clone(),
+        speaker: speaker.entry.clone(),
+        frequencies,
+        headphone_db: headphone_normalized,
+        target_db: target_normalized,
+        correction_db,
+        correction,
+        room_signature,
+    })
+}
+
+/// Build a speaker-room correction using an already-loaded speaker curve.
+/// The current room is synthesized to obtain the speaker pair's binaural
+/// in-room magnitude response at the listener.
+pub fn match_speaker_curves_in_room(
+    headphone: &HeadphoneCurve,
+    speaker: &SpeakerCurve,
+    room: &RoomState,
+) -> Result<SpeakerMatchCurve, String> {
+    let (frequencies, headphone_levels) = build_frequency_grid(headphone, speaker)?;
+    let room_curve = room_audio::room_pair_response_curve(room, &frequencies);
+    if room_curve.len() != frequencies.len() {
+        return Err("Room response curve generation failed.".to_string());
+    }
+    build_speaker_match(
+        headphone,
+        speaker,
+        frequencies,
+        headphone_levels,
+        &room_curve,
+        room_signature(room),
+    )
+}
+
+/// Download/cache the selected speaker measurement and build the room-aware
+/// headphone correction.
+pub fn match_speaker_in_room(
+    data_dir: &Path,
+    headphone: &HeadphoneCurve,
+    speaker_entry: &SpeakerEntry,
+    room: &RoomState,
+) -> Result<SpeakerMatchCurve, String> {
+    let speaker_curve = load_curve(data_dir, speaker_entry, false)?;
+    match_speaker_curves_in_room(headphone, &speaker_curve, room)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dsp::Band;
+
+    fn base64_encode(bytes: &[u8]) -> String {
+        const ALPHABET: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut output = String::new();
+        for chunk in bytes.chunks(3) {
+            let first = chunk[0] as u32;
+            let second = chunk.get(1).copied().unwrap_or(0) as u32;
+            let third = chunk.get(2).copied().unwrap_or(0) as u32;
+            let value = (first << 16) | (second << 8) | third;
+            output.push(ALPHABET[((value >> 18) & 0x3f) as usize] as char);
+            output.push(ALPHABET[((value >> 12) & 0x3f) as usize] as char);
+            output.push(if chunk.len() > 1 {
+                ALPHABET[((value >> 6) & 0x3f) as usize] as char
+            } else {
+                '='
+            });
+            output.push(if chunk.len() > 2 {
+                ALPHABET[(value & 0x3f) as usize] as char
+            } else {
+                '='
+            });
+        }
+        output
+    }
+
+    #[test]
+    fn catalog_parser_keeps_high_quality_measurements() {
+        let fixture = r#"{
+            "Test Studio One": {
+                "brand": "Test Studio",
+                "model": "One",
+                "type": "active",
+                "shape": "bookshelves",
+                "default_measurement": "asr",
+                "measurements": {
+                    "asr": {"origin": "ASR", "quality": "high"},
+                    "low": {"origin": "Misc", "quality": "low"}
+                }
+            },
+            "Vendor Monitor": {
+                "brand": "Vendor",
+                "model": "Monitor",
+                "default_measurement": "low",
+                "measurements": {
+                    "low": {"origin": "Vendors-Vendor", "quality": "low"},
+                    "vendor": {"origin": "Vendors-Vendor", "quality": "high"}
+                }
+            },
+            "Noisy Speaker": {
+                "brand": "Noisy",
+                "model": "Speaker",
+                "measurements": {
+                    "misc": {"origin": "Misc", "quality": "low"}
+                }
+            }
+        }"#;
+        let entries = parse_catalog(fixture).unwrap();
+        assert_eq!(entries.len(), 2);
+        let vendor = entries.iter().find(|entry| entry.name == "Vendor Monitor").unwrap();
+        assert_eq!(vendor.measurement, "vendor");
+        assert_eq!(vendor.origin, "Vendors-Vendor");
+        assert!(vendor.display_name.contains("Vendor Monitor"));
+        assert_eq!(
+            speaker_curve_url(vendor),
+            "https://www.spinorama.org/speakers/Vendor%20Monitor/Vendor/vendor/On%20Axis.json"
+        );
+        let studio = entries.iter().find(|entry| entry.name == "Test Studio One").unwrap();
+        assert_eq!(studio.measurement, "asr");
+        assert_eq!(studio.shape, "bookshelves");
+        assert_eq!(
+            speaker_curve_url(studio),
+            "https://www.spinorama.org/speakers/Test%20Studio%20One/ASR/asr/On%20Axis.json"
+        );
+    }
+
+    #[test]
+    fn graph_parser_decodes_plotly_bdata_and_plain_arrays() {
+        let frequencies = [20.5f64, 1000.0, 20000.0];
+        let levels = [70.0f64, 80.5, 60.25];
+        let x_bytes: Vec<u8> = frequencies.iter().flat_map(|value| value.to_le_bytes()).collect();
+        let y_bytes: Vec<u8> = levels.iter().flat_map(|value| value.to_le_bytes()).collect();
+        let fixture = format!(
+            r#"{{"data":[
+                {{"name":"Band ±3dB","x":[1.0,2.0],"y":[3.0,4.0]}},
+                {{"name":"On Axis","x":{{"dtype":"f8","bdata":"{}"}},"y":{{"dtype":"f8","bdata":"{}"}}}}
+            ]}}"#,
+            base64_encode(&x_bytes),
+            base64_encode(&y_bytes)
+        );
+        let (parsed_frequencies, parsed_levels) = parse_graph_curve(&fixture).unwrap();
+        assert_eq!(parsed_frequencies, frequencies.to_vec());
+        assert_eq!(parsed_levels, levels.to_vec());
+
+        let plain = r#"{"data":[{"name":"On Axis","x":[20,100,20000],"y":[70,80,60]}]}"#;
+        let (plain_frequencies, plain_levels) = parse_graph_curve(plain).unwrap();
+        assert_eq!(plain_frequencies, vec![20.0, 100.0, 20000.0]);
+        assert_eq!(plain_levels, vec![70.0, 80.0, 60.0]);
+    }
+
+    fn synthetic_headphone() -> HeadphoneCurve {
+        let frequencies: Vec<f64> = (0..128)
+            .map(|index| 20.0 * 1000.0f64.powf(index as f64 / 127.0))
+            .collect();
+        let smoothed_db: Vec<f64> = frequencies
+            .iter()
+            .map(|frequency| {
+                let low_bass_rolloff = -6.0 / (1.0 + (frequency / 80.0).powf(2.0));
+                let ear_gain = 4.0 * (-0.5 * ((frequency / 3000.0).log10() / 0.25).powi(2)).exp();
+                low_bass_rolloff + ear_gain
+            })
+            .collect();
+        let entry = HeadphoneEntry {
+            id: "test/over-ear/Test Headphone".to_string(),
+            name: "Test Headphone".to_string(),
+            source: "Test".to_string(),
+            measurement: "Rig".to_string(),
+            display_name: "Test Headphone — Test (Rig)".to_string(),
+        };
+        HeadphoneCurve {
+            entry,
+            frequencies: frequencies.clone(),
+            raw_db: smoothed_db.clone(),
+            smoothed_db: smoothed_db.clone(),
+            target_db: vec![0.0; frequencies.len()],
+            equalization_db: vec![0.0; frequencies.len()],
+            correction: HeadphoneCorrection {
+                id: "test/over-ear/Test Headphone".to_string(),
+                name: "Test Headphone".to_string(),
+                source: "Test".to_string(),
+                preamp_db: 0.0,
+                bands: vec![Band::new("PK", 1000.0, 0.0, 1.0)],
+                kind: "autoeq".to_string(),
+                target: String::new(),
+                target_id: String::new(),
+                room_signature: String::new(),
+            },
+        }
+    }
+
+    fn synthetic_speaker() -> SpeakerCurve {
+        let frequencies: Vec<f64> = (0..64)
+            .map(|index| 20.0 * 1000.0f64.powf(index as f64 / 63.0))
+            .collect();
+        let on_axis_db: Vec<f64> = frequencies
+            .iter()
+            .map(|frequency| 1.5 * (frequency / 2000.0).log10())
+            .collect();
+        let entry = SpeakerEntry {
+            id: "Test Studio One|asr".to_string(),
+            name: "Test Studio One".to_string(),
+            brand: "Test Studio".to_string(),
+            model: "One".to_string(),
+            measurement: "asr".to_string(),
+            origin: "ASR".to_string(),
+            shape: "bookshelves".to_string(),
+            speaker_type: "active".to_string(),
+            display_name: "Test Studio One — ASR (asr)".to_string(),
+        };
+        SpeakerCurve {
+            entry,
+            frequencies,
+            on_axis_db,
+        }
+    }
+
+    #[test]
+    fn speaker_match_adds_room_curve_and_fits_finite_filters() {
+        let headphone = synthetic_headphone();
+        let speaker = synthetic_speaker();
+        let (frequencies, headphone_levels) =
+            build_frequency_grid(&headphone, &speaker).unwrap();
+        let flat_room = vec![0.0; frequencies.len()];
+        let flat = build_speaker_match(
+            &headphone,
+            &speaker,
+            frequencies.clone(),
+            headphone_levels.clone(),
+            &flat_room,
+            "flat".to_string(),
+        )
+        .unwrap();
+        let mut shaped_room = vec![0.0; frequencies.len()];
+        for (index, frequency) in frequencies.iter().enumerate() {
+            shaped_room[index] = if *frequency < 150.0 {
+                6.0
+            } else if *frequency > 6000.0 {
+                -5.0
+            } else {
+                0.0
+            };
+        }
+        let shaped = build_speaker_match(
+            &headphone,
+            &speaker,
+            frequencies.clone(),
+            headphone_levels,
+            &shaped_room,
+            "shaped".to_string(),
+        )
+        .unwrap();
+        assert_eq!(flat.correction.kind, "speaker");
+        assert_eq!(flat.correction.target_id, speaker.entry.id);
+        assert!(!flat.correction.bands.is_empty());
+        assert!(flat.correction.bands.len() <= BAND_CENTERS.len());
+        assert!(flat.correction.preamp_db <= 0.0);
+        assert!(flat
+            .correction
+            .bands
+            .iter()
+            .all(|band| band.gain.is_finite() && band.frequency.is_finite()));
+        assert!(flat
+            .target_db
+            .iter()
+            .chain(flat.correction_db.iter())
+            .all(|value| value.is_finite()));
+        assert_ne!(flat.target_db, shaped.target_db);
+        assert_ne!(flat.correction_db, shaped.correction_db);
+        assert_eq!(flat.room_signature, "flat");
+        assert_eq!(shaped.room_signature, "shaped");
+    }
+
+    #[test]
+    fn fitted_filters_follow_desired_correction_curve() {
+        let frequencies: Vec<f64> = (0..128)
+            .map(|index| 20.0 * 1000.0f64.powf(index as f64 / 127.0))
+            .collect();
+        let desired: Vec<f64> = frequencies
+            .iter()
+            .map(|frequency| {
+                let log = (frequency / 1000.0).log10();
+                5.0 * (-0.5 * (log / 0.55).powi(2)).exp()
+                    - 3.0 * (-0.5 * ((log + 0.7) / 0.25).powi(2)).exp()
+            })
+            .collect();
+        let bands = fit_bands(&frequencies, &desired);
+        assert!(!bands.is_empty());
+        let fit_frequencies: Vec<f64> = (0..128)
+            .map(|index| 20.0 * 1000.0f64.powf(index as f64 / 127.0))
+            .collect();
+        let mut error = 0.0;
+        for frequency in &fit_frequencies {
+            let wanted = interpolate_log(&frequencies, &desired, *frequency);
+            let actual: f64 = bands
+                .iter()
+                .map(|band| response_at(band, *frequency, FIT_SAMPLE_RATE))
+                .filter(|value| value.is_finite())
+                .sum();
+            error += (wanted - actual).powi(2);
+        }
+        let rms = (error / fit_frequencies.len() as f64).sqrt();
+        assert!(rms < 2.0, "band fit RMS was {:.2} dB", rms);
+    }
+
+    #[test]
+    fn room_signature_changes_with_room_state() {
+        let room = RoomState::default();
+        let mut modified = room.clone();
+        modified.width += 0.5;
+        assert_ne!(room_signature(&room), room_signature(&modified));
+        assert_eq!(room_signature(&room), room_signature(&room));
+    }
+}

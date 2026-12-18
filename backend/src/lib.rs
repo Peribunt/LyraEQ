@@ -13,5 +13,6 @@ pub mod room_config;
 pub mod room_data;
 pub mod room_shared;
 pub mod room_simd;
+pub mod speaker_eq;
 pub mod studio;
 pub mod update;

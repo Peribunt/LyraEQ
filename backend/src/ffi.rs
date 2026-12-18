@@ -16,6 +16,7 @@ use crate::head_tracking::{
     HeadPose, HeadTrackingConfig, HeadTrackingState, HeadTrackingStatus, HeadTracker,
 };
 use crate::headphone_eq::{self, HeadphoneCorrection, HeadphoneEntry};
+use crate::speaker_eq::{self, SpeakerEntry};
 use crate::peak_meter::{linear_to_db, PeakMeter};
 use crate::room_acoustics::{compute_reflection_summary, EnumerateOptions, ReflectionSummary};
 use crate::room_audio::{
@@ -712,6 +713,82 @@ fn studio_call(studio: &mut Studio, method: &str, payload: &Value) -> Result<Val
         "headphones.clear" => {
             studio.set_headphone_correction(None);
             Ok(Value::Null)
+        }
+        "speakers.catalog" => {
+            let refresh = payload
+                .get("refresh")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let entries = speaker_eq::load_catalog(&studio.data_dir, refresh)?;
+            Ok(serde_json::to_value(entries).unwrap_or(Value::Null))
+        }
+        "speakers.curve" => {
+            let refresh = payload
+                .get("refresh")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let entry: SpeakerEntry = if let Some(text) = payload.as_str() {
+                let catalog = speaker_eq::load_catalog(&studio.data_dir, false)?;
+                catalog
+                    .into_iter()
+                    .find(|entry| entry.id == text)
+                    .ok_or_else(|| format!("unknown speaker entry: {}", text))?
+            } else {
+                let entry_value = object_arg(payload, &["entry"]).clone();
+                serde_json::from_value(entry_value)
+                    .map_err(|error| format!("invalid speaker entry: {}", error))?
+            };
+            let curve = speaker_eq::load_curve(&studio.data_dir, &entry, refresh)?;
+            Ok(serde_json::to_value(curve).unwrap_or(Value::Null))
+        }
+        "speakers.match" => {
+            let speaker_payload = payload.get("speaker").cloned().unwrap_or(Value::Null);
+            let speaker_entry: SpeakerEntry = if let Some(text) = speaker_payload.as_str() {
+                let catalog = speaker_eq::load_catalog(&studio.data_dir, false)?;
+                catalog
+                    .into_iter()
+                    .find(|entry| entry.id == text)
+                    .ok_or_else(|| format!("unknown speaker entry: {}", text))?
+            } else {
+                let entry_value = if let Some(entry) = speaker_payload.get("entry") {
+                    entry.clone()
+                } else {
+                    speaker_payload
+                };
+                serde_json::from_value(entry_value)
+                    .map_err(|error| format!("invalid speaker entry: {}", error))?
+            };
+            let headphone_payload = payload.get("headphone").cloned().unwrap_or(Value::Null);
+            let headphone_entry: HeadphoneEntry = if let Some(text) = headphone_payload.as_str() {
+                let catalog = headphone_eq::load_catalog(&studio.data_dir, false)?;
+                catalog
+                    .into_iter()
+                    .find(|entry| entry.id == text)
+                    .ok_or_else(|| format!("unknown headphone entry: {}", text))?
+            } else {
+                let entry_value = if let Some(entry) = headphone_payload.get("entry") {
+                    entry.clone()
+                } else {
+                    headphone_payload
+                };
+                serde_json::from_value(entry_value)
+                    .map_err(|error| format!("invalid headphone entry: {}", error))?
+            };
+            let headphone_curve = headphone_eq::load_curve(&studio.data_dir, &headphone_entry, false)?;
+            let speaker_curve = speaker_eq::load_curve(&studio.data_dir, &speaker_entry, false)?;
+            let matched = speaker_eq::match_speaker_curves_in_room(
+                &headphone_curve,
+                &speaker_curve,
+                &studio.room,
+            )?;
+            let apply = payload
+                .get("apply")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if apply {
+                studio.set_headphone_correction(Some(matched.correction.clone()));
+            }
+            Ok(serde_json::to_value(matched).unwrap_or(Value::Null))
         }
         "saved_rooms.list" => Ok(Value::Array(
             studio

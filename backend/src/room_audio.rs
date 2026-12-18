@@ -756,6 +756,95 @@ fn forward_magnitudes(
     room_simd::magnitudes_dif_order(real, imag)
 }
 
+/// Magnitude response of a synthesized binaural room response at the requested
+/// log-spaced frequencies. The left/right channels are averaged in power and
+/// normalized to 0 dB over 200 Hz..5 kHz so only the spectral shape is kept.
+pub fn room_response_curve(response: &RoomResponse, frequencies: &[f64]) -> Vec<f64> {
+    let count = frequencies.len();
+    if count == 0 {
+        return Vec::new();
+    }
+    let size = next_power_of_two(response.left.len().max(response.right.len()).max(1));
+    let half = size >> 1;
+    if half < 2 {
+        return vec![0.0; count];
+    }
+    let mut real = vec![0.0; size];
+    let mut imag = vec![0.0; size];
+    let left = forward_magnitudes(&response.left, size, &mut real, &mut imag);
+    let right = forward_magnitudes(&response.right, size, &mut real, &mut imag);
+    let bits = half.trailing_zeros();
+    let sample_rate = response.sample_rate.max(1) as f64;
+    let mut bin_frequencies = Vec::with_capacity(half);
+    let mut bin_levels = Vec::with_capacity(half);
+    for q in 0..half {
+        let k = if bits == 0 {
+            0usize
+        } else {
+            ((q as u32).reverse_bits() >> (32 - bits)) as usize
+        };
+        if k == 0 {
+            continue;
+        }
+        let lm = left.get(q).copied().unwrap_or(0.0);
+        let rm = right.get(q).copied().unwrap_or(0.0);
+        let power = 0.5 * (lm * lm + rm * rm);
+        let db = 10.0 * power.max(1e-24).log10();
+        bin_frequencies.push(k as f64 * sample_rate / size as f64);
+        bin_levels.push(db);
+    }
+    if let (Some(lm), Some(rm)) = (left.get(half), right.get(half)) {
+        let power = 0.5 * (lm * lm + rm * rm);
+        let db = 10.0 * power.max(1e-24).log10();
+        bin_frequencies.push(sample_rate * 0.5);
+        bin_levels.push(db);
+    }
+    let mut order: Vec<usize> = (0..bin_frequencies.len()).collect();
+    order.sort_by(|a, b| bin_frequencies[*a].total_cmp(&bin_frequencies[*b]));
+    let sorted_frequencies: Vec<f64> = order.iter().map(|index| bin_frequencies[*index]).collect();
+    let sorted_levels: Vec<f64> = order.iter().map(|index| bin_levels[*index]).collect();
+    let mut curve: Vec<f64> = frequencies
+        .iter()
+        .map(|frequency| interpolate_log(&sorted_frequencies, &sorted_levels, *frequency))
+        .collect();
+    let mut sum = 0.0f64;
+    let mut pairs = 0usize;
+    for (frequency, level) in frequencies.iter().zip(curve.iter()) {
+        if *frequency >= 200.0 && *frequency <= 5000.0 && level.is_finite() {
+            sum += *level;
+            pairs += 1;
+        }
+    }
+    if pairs == 0 {
+        for level in &curve {
+            if level.is_finite() {
+                sum += *level;
+                pairs += 1;
+            }
+        }
+    }
+    let mean = if pairs > 0 { sum / pairs as f64 } else { 0.0 };
+    for value in &mut curve {
+        *value = if value.is_finite() {
+            (*value - mean).clamp(-24.0, 24.0)
+        } else {
+            0.0
+        };
+    }
+    curve
+}
+
+/// Synthesize the current room pair and return its normalized binaural
+/// magnitude response at the requested frequencies.
+pub fn room_pair_response_curve(room_input: &RoomState, frequencies: &[f64]) -> Vec<f64> {
+    if frequencies.is_empty() {
+        return Vec::new();
+    }
+    let room = room_input.normalized();
+    let response = synthesize_room_response(&room, &SynthOptions::default());
+    room_response_curve(&response, frequencies)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Normalization {
     Peak,
@@ -1216,6 +1305,78 @@ mod tests {
         assert!(response.left.iter().all(|v| v.is_finite()));
         assert!(response.right.iter().all(|v| v.is_finite()));
         assert!(response.virtual_channels > 0);
+    }
+
+    #[test]
+    fn room_response_curve_matches_direct_bin_spectrum() {
+        let room = RoomState::default();
+        let left: Vec<f32> = (0..256)
+            .map(|index| (((index * 37) % 101) as f64 - 50.0) as f32 / 100.0)
+            .collect();
+        let right: Vec<f32> = (0..256)
+            .map(|index| (((index * 53) % 97) as f64 - 48.0) as f32 / 100.0)
+            .collect();
+        let response = RoomResponse {
+            sample_rate: 48000,
+            length_samples: left.len(),
+            duration_sec: left.len() as f64 / 48000.0,
+            left,
+            right,
+            peak_abs: 1.0,
+            peak_time_ms_left: 0.0,
+            peak_time_ms_right: 0.0,
+            virtual_channels: 1,
+            early_path_count: 0,
+            reflection_order: 0,
+            max_time_sec: 0.0,
+            metrics: compute_room_metrics(&room),
+            ear_curve: ear_resonance_curve(96, room.temperature_c),
+        };
+        let frequencies = [187.5, 375.0, 750.0, 1500.0, 3000.0, 6000.0, 12000.0];
+        let mut direct = Vec::new();
+        for frequency in frequencies {
+            let mut left_real = 0.0;
+            let mut left_imag = 0.0;
+            let mut right_real = 0.0;
+            let mut right_imag = 0.0;
+            for index in 0..response.length_samples {
+                let angle = 2.0 * std::f64::consts::PI * frequency * index as f64 / 48000.0;
+                let (sin, cos) = angle.sin_cos();
+                let l = response.left[index] as f64;
+                let r = response.right[index] as f64;
+                left_real += l * cos;
+                left_imag -= l * sin;
+                right_real += r * cos;
+                right_imag -= r * sin;
+            }
+            let power_left = left_real * left_real + left_imag * left_imag;
+            let power_right = right_real * right_real + right_imag * right_imag;
+            let power = 0.5 * (power_left + power_right);
+            direct.push(10.0 * power.max(1e-24).log10());
+        }
+        let curve = room_response_curve(&response, &frequencies);
+        let mean_direct = {
+            let mut sum = 0.0;
+            let mut count = 0;
+            for (index, frequency) in frequencies.iter().enumerate() {
+                if *frequency >= 200.0 && *frequency <= 5000.0 {
+                    sum += direct[index];
+                    count += 1;
+                }
+            }
+            sum / count as f64
+        };
+        assert_eq!(curve.len(), frequencies.len());
+        for (index, frequency) in frequencies.iter().enumerate() {
+            let expected = (direct[index] - mean_direct).clamp(-24.0, 24.0);
+            assert!(
+                (curve[index] - expected).abs() < 1e-3,
+                "curve mismatch at {} Hz: {} vs {}",
+                frequency,
+                curve[index],
+                expected
+            );
+        }
     }
 
     #[test]

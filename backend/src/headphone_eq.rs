@@ -26,6 +26,10 @@ pub struct HeadphoneEntry {
     pub display_name: String,
 }
 
+fn default_correction_kind() -> String {
+    "autoeq".to_string()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct HeadphoneCorrection {
@@ -34,6 +38,14 @@ pub struct HeadphoneCorrection {
     pub source: String,
     pub preamp_db: f64,
     pub bands: Vec<Band>,
+    #[serde(default = "default_correction_kind")]
+    pub kind: String,
+    #[serde(default)]
+    pub target: String,
+    #[serde(default)]
+    pub target_id: String,
+    #[serde(default)]
+    pub room_signature: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -56,7 +68,7 @@ fn catalog_path(data_dir: &Path) -> PathBuf {
     cache_dir(data_dir).join("catalog.json")
 }
 
-fn fnv1a64(text: &str) -> u64 {
+pub(crate) fn fnv1a64(text: &str) -> u64 {
     let mut hash = 0xcbf29ce484222325u64;
     for byte in text.as_bytes() {
         hash ^= *byte as u64;
@@ -91,7 +103,7 @@ fn percent_decode(text: &str) -> String {
     String::from_utf8_lossy(&decoded).to_string()
 }
 
-fn percent_encode_segment(text: &str) -> String {
+pub(crate) fn percent_encode_segment(text: &str) -> String {
     let mut encoded = String::with_capacity(text.len());
     for byte in text.bytes() {
         let keep = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~');
@@ -111,7 +123,7 @@ fn percent_encode_path(path: &str) -> String {
         .join("/")
 }
 
-fn http_get_text(url: &str) -> Result<String, String> {
+pub(crate) fn http_get_text(url: &str) -> Result<String, String> {
     let output = Command::new("curl.exe")
         .args([
             "-fsSL",
@@ -322,6 +334,10 @@ pub fn load_curve(
         source: entry.source.clone(),
         preamp_db: state.preamp,
         bands: state.bands,
+        kind: default_correction_kind(),
+        target: String::new(),
+        target_id: String::new(),
+        room_signature: String::new(),
     };
     let curve = HeadphoneCurve {
         entry: entry.clone(),
@@ -418,6 +434,16 @@ mod tests {
     }
 
     #[test]
+    fn legacy_correction_json_defaults_to_autoeq_target() {
+        let old = r#"{"id":"test","name":"Test","source":"test","preampDb":-1.0,"bands":[]}"#;
+        let correction: HeadphoneCorrection = serde_json::from_str(old).unwrap();
+        assert_eq!(correction.kind, "autoeq");
+        assert!(correction.target.is_empty());
+        assert!(correction.target_id.is_empty());
+        assert!(correction.room_signature.is_empty());
+    }
+
+    #[test]
     fn headphone_correction_filters_are_finite() {
         let correction = HeadphoneCorrection {
             id: "test".to_string(),
@@ -425,6 +451,10 @@ mod tests {
             source: "test".to_string(),
             preamp_db: -3.0,
             bands: vec![Band::new("PK", 1000.0, -6.0, 1.0)],
+            kind: default_correction_kind(),
+            target: String::new(),
+            target_id: String::new(),
+            room_signature: String::new(),
         };
         let mut left = vec![0.25f32; 256];
         let mut right = vec![-0.25f32; 256];
