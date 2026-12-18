@@ -394,7 +394,7 @@ fn append_curve_lines(state: &EqState, lines: &mut Vec<String>) {
                 filter_index,
                 band.kind,
                 frequency,
-                format_trimmed(band.gain, 2),
+                format_trimmed(band.gain, 3),
                 q
             ));
         } else {
@@ -1213,6 +1213,17 @@ mod tests {
         assert!(!generate_config(&bypass).contains("Filter:"));
         assert_eq!(preset_bands("flat").len(), 0);
         assert_eq!(preset_bands("bass").len(), 2);
+    }
+
+    #[test]
+    fn gain_preserves_three_decimals_in_export_and_import() {
+        let state = EqState {
+            bands: vec![Band::new("PK", 1000.0, 1.234, 1.0)],
+            ..EqState::default()
+        };
+        assert!(generate_config(&state).contains("Gain 1.234 dB"));
+        let imported = import_eq_curve("Filter 1: ON PK Fc 1000 Hz Gain 1.234 dB Q 1\n").expect("import gain");
+        assert!((imported.state.bands[0].gain - 1.234).abs() < 1e-9);
     }
 
     #[test]

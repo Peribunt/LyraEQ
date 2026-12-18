@@ -1223,7 +1223,7 @@ impl StudioApp {
                     ui.vertical(|ui| {
                         ui.set_width(half);
                         field_label(ui, "Gain (dB)");
-                        styled_drag_value(ui, &mut edited.gain, -MAX_GAIN..=MAX_GAIN, 0.1, 2, half);
+                        styled_drag_value(ui, &mut edited.gain, -MAX_GAIN..=MAX_GAIN, 0.1, 3, half);
                     });
                     ui.vertical(|ui| {
                         ui.set_width(half);
@@ -1687,7 +1687,7 @@ impl StudioApp {
                                         styled_drag_value(ui, &mut edited.frequency, MIN_FREQUENCY..=MAX_FREQUENCY, 1.0, 2, widths[3] - 8.0);
                                     });
                                     table_cell(ui, widths[4], |ui| {
-                                        styled_drag_value(ui, &mut edited.gain, -MAX_GAIN..=MAX_GAIN, 0.1, 2, widths[4] - 8.0);
+                                        styled_drag_value(ui, &mut edited.gain, -MAX_GAIN..=MAX_GAIN, 0.1, 3, widths[4] - 8.0);
                                     });
                                     table_cell(ui, widths[5], |ui| {
                                         if peq_mode {
