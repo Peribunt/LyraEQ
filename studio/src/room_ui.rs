@@ -3,9 +3,9 @@
 
 use crate::head_tracking::{
     apply_calibration, apply_tracking_pose, centered_yaw_deg, facing_from_yaw, normalize_facing,
-    recenter_config, CalibrationCapture, HeadCalibration, HeadTracker, HeadTrackingConfig,
-    HeadTrackingState, HeadTrackingStatus, MAX_FOV_DEGREES, MAX_POSE_RMS_PIXELS,
-    MAX_YAW_MULTIPLIER, MIN_FOV_DEGREES, MIN_YAW_MULTIPLIER,
+    recenter_config, CalibrationCapture, CalibrationStep, HeadCalibration, HeadTracker,
+    HeadTrackingConfig, HeadTrackingState, HeadTrackingStatus, MAX_FOV_DEGREES,
+    MAX_POSE_RMS_PIXELS, MAX_YAW_MULTIPLIER, MIN_FOV_DEGREES, MIN_YAW_MULTIPLIER,
 };
 use crate::room_acoustics::{compute_reflection_summary, EnumerateOptions, ReflectionSummary};
 use crate::room_audio::{
@@ -436,8 +436,8 @@ impl RoomUi {
                     let mapped = facing_from_yaw(config, pose.yaw);
                     (
                         format!(
-                            "Tracking · yaw {:+.1}° (centered {:+.1}°) · pitch {:+.1}° · roll {:+.1}° · RMS {:.1} px · listener facing {:.1}°",
-                            pose.yaw, centered, pose.pitch, pose.roll, pose.pose_rms, mapped
+                            "Tracking · yaw {:+.1}° (0° = center) · pitch {:+.1}° · roll {:+.1}° · RMS {:.1} px · listener facing {:.1}°",
+                            centered, pose.pitch, pose.roll, pose.pose_rms, mapped
                         ),
                         success(),
                     )
@@ -502,7 +502,11 @@ impl RoomUi {
                 ));
                 ui.label(heading_text(step.instruction(), 15.0, text_header()));
                 ui.label(body_text(
-                    "Hold this pose and press Space to confirm.",
+                    if step == CalibrationStep::Center {
+                        "Hold this pose and press Space to confirm. This pose becomes 0°."
+                    } else {
+                        "Hold this pose and press Space to confirm."
+                    },
                     11.0,
                     text_soft(),
                 ));
@@ -512,13 +516,11 @@ impl RoomUi {
                     ui.add_space(4.0);
                 }
                 if let Some(pose) = status.pose.or(last_pose) {
-                    if let Some(center) = calibration.center_yaw_deg() {
+                    if let Some(centered) = calibration.centered_yaw_deg(pose.yaw) {
                         ui.label(body_text(
                             format!(
-                                "Current pose · yaw {:+.1}° · delta from center {:+.1}° · RMS {:.1} px",
-                                pose.yaw,
-                                pose.yaw as f64 - center as f64,
-                                pose.pose_rms
+                                "Current pose · yaw {:+.1}° (0° = center) · RMS {:.1} px",
+                                centered, pose.pose_rms
                             ),
                             11.0,
                             text_soft(),
@@ -526,7 +528,7 @@ impl RoomUi {
                     } else {
                         ui.label(body_text(
                             format!(
-                                "Current pose · yaw {:+.1}° · pitch {:+.1}° · roll {:+.1}° · RMS {:.1} px",
+                                "Current pose · yaw {:+.1}° (raw; becomes 0° after center capture) · pitch {:+.1}° · roll {:+.1}° · RMS {:.1} px",
                                 pose.yaw, pose.pitch, pose.roll, pose.pose_rms
                             ),
                             11.0,
@@ -540,38 +542,40 @@ impl RoomUi {
                         warning(),
                     ));
                 }
-                if let Some(center) = calibration.center_yaw_deg() {
+                if calibration.center_yaw_deg().is_some() {
                     if let Some(left_delta) = calibration.left_delta_deg() {
                         ui.label(body_text(
                             format!(
-                                "Captured center {:+.1}° · left delta {:+.1}°",
-                                center, left_delta
+                                "Captured · center 0.0° · left pose {:+.1}°",
+                                left_delta
                             ),
                             10.5,
                             text_soft(),
                         ));
                     } else {
                         ui.label(body_text(
-                            format!("Captured center {:+.1}°", center),
+                            "Captured · center 0.0°",
                             10.5,
                             text_soft(),
                         ));
                     }
                 }
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    let (status_text, status_color) =
-                        Self::head_tracking_status_line(&status, &config);
-                    ui.label(body_text(status_text, 10.5, status_color));
-                    if matches!(
-                        status.state,
-                        HeadTrackingState::NoCamera | HeadTrackingState::Error(_)
-                    ) {
-                        if styled_button(ui, "Retry camera", ButtonKind::Normal, false).clicked() {
-                            retry_camera = true;
+                if status.state != HeadTrackingState::Tracking {
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        let (status_text, status_color) =
+                            Self::head_tracking_status_line(&status, &config);
+                        ui.label(body_text(status_text, 10.5, status_color));
+                        if matches!(
+                            status.state,
+                            HeadTrackingState::NoCamera | HeadTrackingState::Error(_)
+                        ) {
+                            if styled_button(ui, "Retry camera", ButtonKind::Normal, false).clicked() {
+                                retry_camera = true;
+                            }
                         }
-                    }
-                });
+                    });
+                }
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     if styled_button(ui, "Cancel calibration", ButtonKind::Normal, false).clicked() {
@@ -659,8 +663,8 @@ impl RoomUi {
                         let centered = centered_yaw_deg(&config, pose.yaw);
                         ui.label(body_text(
                             format!(
-                                "Last pose · yaw {:+.1}° (centered {:+.1}°) · pitch {:+.1}° · roll {:+.1}° · RMS {:.1} px",
-                                pose.yaw, centered, pose.pitch, pose.roll, pose.pose_rms
+                                "Last pose · yaw {:+.1}° (0° = center) · pitch {:+.1}° · roll {:+.1}° · RMS {:.1} px",
+                                centered, pose.pitch, pose.roll, pose.pose_rms
                             ),
                             10.5,
                             text_soft(),
@@ -675,7 +679,7 @@ impl RoomUi {
                     }
                     ui.add_space(4.0);
                     ui.label(body_text(
-                        "While tracking is enabled the listener facing field is driven by Argus. Yaw multiplier scales detected yaw. Calibrate measures left/right turns to derive a multiplier; Recentre treats the current head position as the center (0°) and keeps the current room facing. Yaw direction: turning left decreases listener facing.",
+                        "While tracking is enabled the listener facing field is driven by Argus. Yaw is always relative to the calibrated center (0°). Center facing is the room orientation used at 0°. Yaw multiplier scales that yaw. Calibrate measures left/right turns from the center to derive a multiplier; Recentre treats the current head position as 0° and keeps the current room facing. Yaw direction: turning left decreases listener facing.",
                         10.5,
                         text_faint(),
                     ));
@@ -707,9 +711,9 @@ impl RoomUi {
                             config = apply_calibration(&config, base_facing, &result);
                             self.head_calibration_error = None;
                             self.head_calibration_summary = Some(format!(
-                                "Calibration complete · center yaw {:+.1}° · left/right span {:.1}° → yaw multiplier {:.2}×",
-                                result.yaw_center_deg,
-                                result.left_delta_deg.abs() + result.right_delta_deg.abs(),
+                                "Calibration complete · center 0.0° · left turn {:.1}° · right turn {:.1}° → yaw multiplier {:.2}×",
+                                result.left_delta_deg.abs(),
+                                result.right_delta_deg.abs(),
                                 result.yaw_multiplier
                             ));
                             self.head_tracker.clear_calibration();

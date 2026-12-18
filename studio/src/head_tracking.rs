@@ -239,6 +239,17 @@ impl HeadCalibration {
         self.center_yaw_deg
     }
 
+    /// Return the pose yaw relative to the calibration center, where the
+    /// captured center pose is 0°.
+    pub fn centered_yaw_deg(&self, yaw_deg: f32) -> Option<f64> {
+        let center = self.center_yaw_deg?;
+        if yaw_deg.is_finite() {
+            Some(yaw_deg as f64 - center as f64)
+        } else {
+            Some(0.0)
+        }
+    }
+
     pub fn left_delta_deg(&self) -> Option<f32> {
         self.left_delta_deg
     }
@@ -257,8 +268,7 @@ impl HeadCalibration {
                 Ok(CalibrationCapture::Progress(CalibrationStep::Left))
             }
             CalibrationStep::Left => {
-                let center = self.center_yaw_deg.unwrap_or(0.0);
-                let delta = yaw_deg - center;
+                let delta = self.centered_yaw_deg(yaw_deg).unwrap_or(0.0) as f32;
                 if delta.abs() < MIN_CALIBRATION_TURN_DEGREES {
                     return Err(format!(
                         "Head turn too small ({:+.1}° measured). Turn your head left 90 degrees and press Space again.",
@@ -272,7 +282,7 @@ impl HeadCalibration {
             CalibrationStep::Right => {
                 let center = self.center_yaw_deg.unwrap_or(0.0);
                 let left_delta = self.left_delta_deg.unwrap_or(0.0);
-                let right_delta = yaw_deg - center;
+                let right_delta = self.centered_yaw_deg(yaw_deg).unwrap_or(0.0) as f32;
                 if right_delta.abs() < MIN_CALIBRATION_TURN_DEGREES {
                     return Err(format!(
                         "Head turn too small ({:+.1}° measured). Turn your head right 90 degrees and press Space again.",
@@ -954,6 +964,9 @@ mod tests {
             calibration.capture(10.0).unwrap(),
             CalibrationCapture::Progress(CalibrationStep::Left)
         );
+        assert_eq!(calibration.centered_yaw_deg(10.0), Some(0.0));
+        assert!((calibration.centered_yaw_deg(40.0).unwrap() - 30.0).abs() < 1e-9);
+        assert!((calibration.centered_yaw_deg(-20.0).unwrap() - (-30.0)).abs() < 1e-9);
         assert_eq!(
             calibration.step().instruction(),
             "Turn your head left 90 degrees"
@@ -981,6 +994,7 @@ mod tests {
         assert!((calibrated.base_facing_deg - 45.0).abs() < 1e-9);
         assert!((calibrated.yaw_center_deg - 10.0).abs() < 1e-6);
         assert!((calibrated.yaw_multiplier - 3.0).abs() < 1e-6);
+        assert_eq!(centered_yaw_deg(&calibrated, 10.0), 0.0);
         assert!((facing_from_yaw(&calibrated, 10.0) - 45.0).abs() < 1e-9);
         assert!((facing_from_yaw(&calibrated, 40.0) - 315.0).abs() < 1e-9);
         assert!((facing_from_yaw(&calibrated, -20.0) - 135.0).abs() < 1e-9);

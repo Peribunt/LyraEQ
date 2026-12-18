@@ -169,8 +169,10 @@ Open the **Room Simulator** tab in Lyra EQ:
   facing is held: (1) Center your head towards the camera, (2) Turn your head
   left 90 degrees, (3) Turn your head right 90 degrees. Confirm each pose by
   pressing **Space**; the measured left/right yaw span is used to derive a yaw
-  multiplier that maps the user's ±90° head turns to ±90° of room facing (the
-  result is shown after calibration and saved to `head-tracking.json`). The
+  multiplier that maps the user's ±90° head turns to ±90° of room facing. The
+  confirmed center pose is treated as **0°** in all calibration and tracking
+  readouts (left/right measurements are deltas from it); the result is shown
+  after calibration and saved to `head-tracking.json`. The
   first valid pose after enabling auto-centres at 0°, and listener facing is
   held when no face is visible or pose RMS exceeds 15 px. Turning the head left
   decreases listener facing by default. The listener facing field is locked
