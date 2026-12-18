@@ -417,6 +417,14 @@ impl RoomUi {
                 mix_dry_into_stereo(&mut left, &mut right, &stimulus, dry_gain);
             }
         }
+        if !room_bypass_eq && !eq.bypass {
+            lyra_eq_backend::dsp::apply_state_to_stereo(
+                &mut left,
+                &mut right,
+                response.sample_rate as f64,
+                eq,
+            );
+        }
         if let Some(correction) = correction {
             headphone_eq::apply_correction_to_stereo(
                 &mut left,
@@ -3451,7 +3459,7 @@ impl RoomUi {
                         });
                         ui.add_space(4.0);
                         ui.label(body_text(
-                            "Bypass applies only to the room simulation input. If original channels are mixed in, the main EQ bands and preamp apply to those dry channels as usual; the headphone correction remains active after the mix.",
+                            "Bypass applies only to the room-simulation path. If original channels are played alongside the room simulation, the main EQ bands and preamp still apply to those channels as usual; headphone correction remains active after the mix.",
                             10.5,
                             text_faint(),
                         ));
@@ -3467,7 +3475,7 @@ impl RoomUi {
                     match studio.flush_now() {
                         Ok(()) => self.notify(
                             if bypass_eq {
-                                "Room simulation will bypass the main EQ curve."
+                                "Room simulation will bypass the main EQ curve; original-channel mix keeps the main EQ."
                             } else {
                                 "Room simulation will use the main EQ curve."
                             },
@@ -3542,7 +3550,7 @@ impl RoomUi {
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal_wrapped(|ui| {
-                            ui.checkbox(&mut original_mix_enabled, "Play original unedited channels over the room simulation");
+                            ui.checkbox(&mut original_mix_enabled, "Play original L/R channels alongside the room simulation");
                         });
                         if original_mix_enabled {
                             ui.add_space(6.0);
@@ -3563,7 +3571,7 @@ impl RoomUi {
                         }
                         ui.add_space(4.0);
                         ui.label(body_text(
-                            "Mixes the original unedited L/R channels directly with the room simulation at the selected volume. The applied Equalizer APO circuit now carries the dry L/R mix alongside the room simulation; the Play preview uses the same setting on the next Play. -60 dB is effectively room-only.",
+                            "Mixes the original L/R channels with the room simulation at the selected volume. The main EQ (preamp and bands) still applies to these original channels as usual, including when the room-simulation EQ bypass is enabled; headphone correction follows the mix. -60 dB is effectively room-only.",
                             10.5,
                             text_faint(),
                         ));
