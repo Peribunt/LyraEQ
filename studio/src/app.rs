@@ -215,11 +215,12 @@ impl StudioApp {
         if let Err(error) = studio.enable_live_room() {
             studio.last_error = Some(error);
         }
+        let room_ui = RoomUi::new(&studio.data_dir);
         let mut app = StudioApp {
             studio,
             tab: initial_tab,
             theme,
-            room_ui: RoomUi::new(),
+            room_ui,
             selected_band: None,
             preset_choice: 1,
             notice: None,

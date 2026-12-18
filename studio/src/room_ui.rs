@@ -13,7 +13,7 @@ use crate::room_audio::{
     render_test_stimulus, synthesize_room_response, RoomResponse, SynthOptions,
 };
 use crate::room_data::{
-    compute_room_metrics, ear_resonance_curve, EarCurve, RoomMetrics, RoomState,
+    compute_room_metrics, ear_resonance_curve, EarCurve, RoomMetrics, RoomState, UnitSystem,
     EAR_TO_EAR_M, MAX_REFLECTION_ORDER, MAX_REFLECTION_TIME_MS,
     MAX_ROOM_DIMENSION_M, MAX_ROOM_HEIGHT_M, MAX_TEMPERATURE_C, MATERIALS, MIN_REFLECTION_ORDER,
     MIN_REFLECTION_TIME_MS, MIN_ROOM_DIMENSION_M, MIN_ROOM_HEIGHT_M, MIN_TEMPERATURE_C,
@@ -34,8 +34,45 @@ use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Layout, Margin, Mesh, Pos2, Rect, Sense, Shape,
     Stroke, StrokeKind, Vec2,
 };
+use std::path::Path;
 
 const GRID_STEPS: [f64; 8] = [0.1, 0.2, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0];
+
+fn units_preference_path(data_dir: &Path) -> std::path::PathBuf {
+    data_dir.join("ui-units.json")
+}
+
+fn load_units_preference(data_dir: &Path) -> UnitSystem {
+    let units = std::fs::read_to_string(units_preference_path(data_dir))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|value| value.get("units").and_then(|v| v.as_str()).map(UnitSystem::parse));
+    units.unwrap_or_default()
+}
+
+fn save_units_preference(data_dir: &Path, units: UnitSystem) {
+    let content = serde_json::json!({ "units": units.key() }).to_string();
+    let _ = std::fs::write(units_preference_path(data_dir), content);
+}
+
+fn format_length(units: UnitSystem, meters: f64, decimals: usize) -> String {
+    format!(
+        "{:.*} {}",
+        decimals,
+        units.length_from_meters(meters),
+        units.length_symbol()
+    )
+}
+
+fn format_room_dimensions(units: UnitSystem, width: f64, depth: f64, height: f64) -> String {
+    format!(
+        "{:.1} x {:.1} x {:.1} {}",
+        units.length_from_meters(width),
+        units.length_from_meters(depth),
+        units.length_from_meters(height),
+        units.length_symbol()
+    )
+}
 
 
 const INSET_EDGES: [(usize, usize); 12] = [
@@ -93,6 +130,7 @@ enum ViewDrag {
 
 pub struct RoomUi {
     pub view3d: View3DState,
+    units: UnitSystem,
     top_drag: TopDrag,
     view_drag: ViewDrag,
     derived_key: String,
@@ -114,9 +152,11 @@ pub struct RoomUi {
 }
 
 impl RoomUi {
-    pub fn new() -> Self {
+    pub fn new(data_dir: &Path) -> Self {
+        let units = load_units_preference(data_dir);
         RoomUi {
             view3d: View3DState::default(),
+            units,
             top_drag: TopDrag::None,
             view_drag: ViewDrag::None,
             derived_key: String::new(),
@@ -299,9 +339,13 @@ impl RoomUi {
         let Some((_, response)) = self.synth_cache.as_ref() else {
             return;
         };
+        let units = self.units;
         let default_name = format!(
-            "room-brir-{:.1}x{:.1}x{:.1}.wav",
-            room.width, room.depth, room.height
+            "room-brir-{:.1}x{:.1}x{:.1}-{}.wav",
+            units.length_from_meters(room.width),
+            units.length_from_meters(room.depth),
+            units.length_from_meters(room.height),
+            units.length_symbol()
         );
         let Some(path) = rfd::FileDialog::new()
             .add_filter("WAV audio", &["wav"])
@@ -352,7 +396,14 @@ impl RoomUi {
             if save_clicked {
                 let mut target = self.save_room_name.trim().to_string();
                 if target.is_empty() {
-                    target = format!("{:.1}x{:.1}x{:.1} m", studio.room.width, studio.room.depth, studio.room.height);
+                    let units = self.units;
+                    target = format!(
+                        "{:.1}x{:.1}x{:.1} {}",
+                        units.length_from_meters(studio.room.width),
+                        units.length_from_meters(studio.room.depth),
+                        units.length_from_meters(studio.room.height),
+                        units.length_symbol()
+                    );
                 }
                 match studio.save_room_named(&target) {
                     Ok(saved_name) => {
@@ -382,8 +433,9 @@ impl RoomUi {
                 .find(|saved| saved.name.eq_ignore_ascii_case(&selected_name))
                 .map(|saved| {
                     format!(
-                        "{} ({:.1} x {:.1} x {:.1} m)",
-                        saved.name, saved.room.width, saved.room.depth, saved.room.height
+                        "{} ({})",
+                        saved.name,
+                        format_room_dimensions(self.units, saved.room.width, saved.room.depth, saved.room.height)
                     )
                 })
                 .unwrap_or_else(|| "Select a saved room".to_string());
@@ -397,8 +449,9 @@ impl RoomUi {
                     .show_ui(ui, |ui| {
                         for saved in &studio.saved_rooms {
                             let label = format!(
-                                "{} ({:.1} x {:.1} x {:.1} m)",
-                                saved.name, saved.room.width, saved.room.depth, saved.room.height
+                                "{} ({})",
+                                saved.name,
+                                format_room_dimensions(self.units, saved.room.width, saved.room.depth, saved.room.height)
                             );
                             ui.selectable_value(&mut selected_name, saved.name.clone(), label);
                         }
@@ -790,6 +843,22 @@ impl RoomUi {
                     10.5,
                     text_faint(),
                 ));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(body_text("Units", 10.5, text_soft()));
+                    let mut selected_units = self.units;
+                    egui::ComboBox::from_id_salt("room_units")
+                        .selected_text(selected_units.label())
+                        .width(170.0)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut selected_units, UnitSystem::Metric, UnitSystem::Metric.label());
+                            ui.selectable_value(&mut selected_units, UnitSystem::Imperial, UnitSystem::Imperial.label());
+                        });
+                    if selected_units != self.units {
+                        self.units = selected_units;
+                        save_units_preference(&studio.data_dir, selected_units);
+                    }
+                });
                 if let Some((text, error)) = self.room_notice.clone() {
                     ui.add_space(8.0);
                     let mut dismiss = false;
@@ -824,34 +893,46 @@ impl RoomUi {
                 }
                 ui.add_space(10.0);
 
-                let mut width = studio.room.width;
-                let mut depth = studio.room.depth;
-                let mut height = studio.room.height;
-                let mut temperature = studio.room.temperature_c;
+                let units = self.units;
+                let original_room = studio.room.clone();
+                let width_initial = units.length_from_meters(original_room.width);
+                let depth_initial = units.length_from_meters(original_room.depth);
+                let height_initial = units.length_from_meters(original_room.height);
+                let temperature_initial = units.temperature_from_celsius(original_room.temperature_c);
+                let mut width = width_initial;
+                let mut depth = depth_initial;
+                let mut height = height_initial;
+                let mut temperature = temperature_initial;
                 let mut facing = studio.room.listener.facing_deg;
                 let mut reflection_order = studio.room.reflection_order;
                 let mut max_time = studio.room.max_reflection_time_ms;
                 let mut wall_material = studio.room.wall_material.clone();
                 let mut floor_material = studio.room.floor_material.clone();
                 let mut ceiling_material = studio.room.ceiling_material.clone();
-                let original_room = studio.room.clone();
                 let head_tracking_enabled = studio.head_tracking.enabled;
                 let cell_width = ((ui.available_width() - 20.0) / 3.0).max(112.0);
+                let dimension_range = units.length_from_meters(MIN_ROOM_DIMENSION_M)
+                    ..=units.length_from_meters(MAX_ROOM_DIMENSION_M);
+                let height_range = units.length_from_meters(MIN_ROOM_HEIGHT_M)
+                    ..=units.length_from_meters(MAX_ROOM_HEIGHT_M);
+                let temperature_range = units.temperature_from_celsius(MIN_TEMPERATURE_C)
+                    ..=units.temperature_from_celsius(MAX_TEMPERATURE_C);
+                let length_speed = units.length_from_meters(0.1);
 
                 ui.horizontal(|ui| {
-                    field_cell(ui, cell_width, "Width (m)", |ui| {
-                        styled_drag_value(ui, &mut width, MIN_ROOM_DIMENSION_M..=MAX_ROOM_DIMENSION_M, 0.1, 2, cell_width - 4.0);
+                    field_cell(ui, cell_width, &format!("Width ({})", units.length_symbol()), |ui| {
+                        styled_drag_value(ui, &mut width, dimension_range.clone(), length_speed, 2, cell_width - 4.0);
                     });
-                    field_cell(ui, cell_width, "Depth (m)", |ui| {
-                        styled_drag_value(ui, &mut depth, MIN_ROOM_DIMENSION_M..=MAX_ROOM_DIMENSION_M, 0.1, 2, cell_width - 4.0);
+                    field_cell(ui, cell_width, &format!("Depth ({})", units.length_symbol()), |ui| {
+                        styled_drag_value(ui, &mut depth, dimension_range.clone(), length_speed, 2, cell_width - 4.0);
                     });
-                    field_cell(ui, cell_width, "Height (m)", |ui| {
-                        styled_drag_value(ui, &mut height, MIN_ROOM_HEIGHT_M..=MAX_ROOM_HEIGHT_M, 0.1, 2, cell_width - 4.0);
+                    field_cell(ui, cell_width, &format!("Height ({})", units.length_symbol()), |ui| {
+                        styled_drag_value(ui, &mut height, height_range.clone(), length_speed, 2, cell_width - 4.0);
                     });
                 });
                 ui.horizontal(|ui| {
-                    field_cell(ui, cell_width, "Temperature (C)", |ui| {
-                        styled_drag_value(ui, &mut temperature, MIN_TEMPERATURE_C..=MAX_TEMPERATURE_C, 0.5, 1, cell_width - 4.0);
+                    field_cell(ui, cell_width, &format!("Temperature ({})", units.temperature_symbol()), |ui| {
+                        styled_drag_value(ui, &mut temperature, temperature_range.clone(), 0.5, 1, cell_width - 4.0);
                     });
                     field_cell(ui, cell_width, "Listener facing (deg)", |ui| {
                         ui.add_enabled_ui(!head_tracking_enabled, |ui| {
@@ -893,6 +974,29 @@ impl RoomUi {
                         material_combo(ui, "room_ceiling_material", &mut ceiling_material, cell_width - 8.0);
                     });
                 });
+
+                let width = if width != width_initial {
+                    units.length_to_meters(width).clamp(MIN_ROOM_DIMENSION_M, MAX_ROOM_DIMENSION_M)
+                } else {
+                    original_room.width
+                };
+                let depth = if depth != depth_initial {
+                    units.length_to_meters(depth).clamp(MIN_ROOM_DIMENSION_M, MAX_ROOM_DIMENSION_M)
+                } else {
+                    original_room.depth
+                };
+                let height = if height != height_initial {
+                    units.length_to_meters(height).clamp(MIN_ROOM_HEIGHT_M, MAX_ROOM_HEIGHT_M)
+                } else {
+                    original_room.height
+                };
+                let temperature = if temperature != temperature_initial {
+                    units
+                        .temperature_to_celsius(temperature)
+                        .clamp(MIN_TEMPERATURE_C, MAX_TEMPERATURE_C)
+                } else {
+                    original_room.temperature_c
+                };
 
                 if width != original_room.width
                     || depth != original_room.depth
@@ -936,8 +1040,10 @@ impl RoomUi {
                     ui.set_width(ui.available_width());
                     ui.label(body_text(
                         format!(
-                            "Listener · x {:.2} m · y {:.2} m · facing {:.1} deg",
-                            studio.room.listener.x, studio.room.listener.y, studio.room.listener.facing_deg
+                            "Listener · x {} · y {} · facing {:.1} deg",
+                            format_length(units, studio.room.listener.x, 2),
+                            format_length(units, studio.room.listener.y, 2),
+                            studio.room.listener.facing_deg
                         ),
                         11.5,
                         text_soft(),
@@ -985,20 +1091,28 @@ impl RoomUi {
                                             });
                                         });
                                         ui.add_space(6.0);
-                                        field_label(ui, "Height (m)");
+                                        let z_initial = units.length_from_meters(speaker.z);
+                                        let mut z_display = z_initial;
+                                        field_label(ui, &format!("Height ({})", units.length_symbol()));
                                         styled_drag_value(
                                             ui,
-                                            &mut speaker.z,
-                                            0.0..=studio.room.height.max(0.1),
-                                            0.05,
+                                            &mut z_display,
+                                            0.0..=units.length_from_meters(studio.room.height.max(0.1)),
+                                            units.length_from_meters(0.05),
                                             2,
                                             content_width,
                                         );
+                                        if z_display != z_initial {
+                                            speaker.z = units.length_to_meters(z_display);
+                                        }
                                         ui.add_space(6.0);
                                         ui.label(body_text(
                                             format!(
-                                                "x {:.2} m · y {:.2} m · z {:.2} m · gain {:.1} dB",
-                                                speaker.x, speaker.y, speaker.z, speaker.gain_db
+                                                "x {} · y {} · z {} · gain {:.1} dB",
+                                                format_length(units, speaker.x, 2),
+                                                format_length(units, speaker.y, 2),
+                                                format_length(units, speaker.z, 2),
+                                                speaker.gain_db
                                             ),
                                             11.0,
                                             text_soft(),
@@ -1085,6 +1199,7 @@ impl RoomUi {
     fn top_down_canvas(&mut self, ui: &mut egui::Ui, response: &egui::Response, painter: &egui::Painter, studio: &mut Studio) {
         let rect = response.rect;
         let origin = rect.min;
+        let units = self.units;
         let width = rect.width() as f64;
         let height = rect.height() as f64;
         let pointer_local = |ui: &egui::Ui, response: &egui::Response| -> Option<(f64, f64)> {
@@ -1322,8 +1437,8 @@ impl RoomUi {
                 Stroke::NONE,
             ));
             // Dimensions text.
-            painter.text(to_screen(rect_room.x + rect_room.w / 2.0, (rect_room.y - 5.0).max(12.0)), Align2::CENTER_BOTTOM, format!("{:.2} m", layout.room.width), FontId::proportional(11.0), text_faint());
-            painter.text(to_screen((rect_room.x - 6.0).max(4.0), rect_room.y + rect_room.h / 2.0), Align2::CENTER_CENTER, format!("{:.2} m", layout.room.depth), FontId::proportional(11.0), text_faint());
+            painter.text(to_screen(rect_room.x + rect_room.w / 2.0, (rect_room.y - 5.0).max(12.0)), Align2::CENTER_BOTTOM, format_length(units, layout.room.width, 2), FontId::proportional(11.0), text_faint());
+            painter.text(to_screen((rect_room.x - 6.0).max(4.0), rect_room.y + rect_room.h / 2.0), Align2::CENTER_CENTER, format_length(units, layout.room.depth, 2), FontId::proportional(11.0), text_faint());
             // Resize handles.
             let accent = accent_alpha(185);
             let right = rect_room.x + rect_room.w;
@@ -1367,6 +1482,7 @@ impl RoomUi {
     fn view3d_canvas(&mut self, ui: &mut egui::Ui, response: &egui::Response, painter: &egui::Painter, studio: &mut Studio) {
         let rect = response.rect;
         let origin = rect.min;
+        let units = self.units;
         let width = rect.width() as f64;
         let height = rect.height() as f64;
         let local_pointer = |ui: &egui::Ui, response: &egui::Response| -> Option<Pos2> {
@@ -1621,8 +1737,9 @@ impl RoomUi {
             painter.circle_stroke(center, 10.0, Stroke::new(2.2, color));
             painter.text(center, Align2::CENTER_CENTER, handle.label, FontId::proportional(11.0), color);
             let text_pos = Pos2::new((center.x).clamp(origin.x + 48.0, origin.x + rect.width() - 48.0), (center.y - 21.0).clamp(origin.y + 14.0, origin.y + rect.height() - 14.0));
-            let text = format!("{} {:.2} m", handle.label, handle.value);
-            let bg = Rect::from_center_size(text_pos, Vec2::new(72.0, 16.0));
+            let text = format!("{} {}", handle.label, format_length(units, handle.value, 2));
+            let bg_width = (text.chars().count() as f32 * 6.3 + 14.0).max(72.0);
+            let bg = Rect::from_center_size(text_pos, Vec2::new(bg_width, 16.0));
             painter.rect_filled(bg, CornerRadius::same(3), room_overlay_bg());
             painter.text(text_pos, Align2::CENTER_CENTER, text, FontId::proportional(11.0), color);
         }
@@ -1669,15 +1786,37 @@ impl RoomUi {
                     text_faint(),
                 ));
                 ui.add_space(10.0);
+                let units = self.units;
                 let readouts: [(&str, String); 8] = [
-                    ("Speed of sound", format!("{:.1} m/s", metrics.sound_speed)),
-                    ("Head width", format!("{:.3} m", metrics.head_width_m)),
-                    ("Ear-to-ear span", format!("{:.3} m", metrics.ear_to_ear_m)),
+                    (
+                        "Speed of sound",
+                        format!(
+                            "{:.1} {}",
+                            units.speed_from_meters_per_second(metrics.sound_speed),
+                            units.speed_symbol()
+                        ),
+                    ),
+                    ("Head width", format_length(units, metrics.head_width_m, 3)),
+                    ("Ear-to-ear span", format_length(units, metrics.ear_to_ear_m, 3)),
                     ("Ear canal quarter-wave", format!("{:.0} Hz", ear_curve.quarter_wave_hz)),
                     ("Ear resonance peak", ear_peak_summary(&ear_curve)),
-                    ("Room volume", format!("{:.2} m^3", metrics.volume_m3)),
-                    ("Surface area", format!("{:.2} m^2", metrics.surface_area_m2)),
-                    ("Mean free path", format!("{:.3} m", metrics.mean_free_path_m)),
+                    (
+                        "Room volume",
+                        format!(
+                            "{:.2} {}",
+                            units.volume_from_cubic_meters(metrics.volume_m3),
+                            units.volume_symbol()
+                        ),
+                    ),
+                    (
+                        "Surface area",
+                        format!(
+                            "{:.2} {}",
+                            units.area_from_square_meters(metrics.surface_area_m2),
+                            units.area_symbol()
+                        ),
+                    ),
+                    ("Mean free path", format_length(units, metrics.mean_free_path_m, 3)),
                 ];
                 let readout_cols = if ui.available_width() >= 604.0 { 4 } else { 2 };
                 egui::Grid::new("room_readouts").num_columns(readout_cols).spacing([8.0, 8.0]).show(ui, |ui| {
@@ -1740,9 +1879,9 @@ impl RoomUi {
                         .unwrap_or_else(|| "none".to_string());
                     ui.label(body_text(
                         format!(
-                            "{} · direct {:.2} m / {:.1} ms · nearest reflection {} · {} paths ({} refl.)",
+                            "{} · direct {} / {:.1} ms · nearest reflection {} · {} paths ({} refl.)",
                             label,
-                            speaker.direct_distance_m,
+                            format_length(self.units, speaker.direct_distance_m, 2),
                             speaker.direct_delay_ms,
                             nearest,
                             speaker.path_count,
@@ -2238,6 +2377,42 @@ fn draw_order_chart(painter: &egui::Painter, rect: Rect, summary: &ReflectionSum
         if entry.count > 0 {
             painter.text(Pos2::new((x0 + x1) * 0.5, plot.bottom() - h - 4.0), Align2::CENTER_BOTTOM, format!("{}", entry.count), FontId::proportional(9.0), text_soft());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unit_preference_round_trips_and_defaults_to_metric() {
+        let dir = std::env::temp_dir().join(format!(
+            "lyra-room-units-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_file(units_preference_path(&dir));
+        assert_eq!(load_units_preference(&dir), UnitSystem::Metric);
+        save_units_preference(&dir, UnitSystem::Imperial);
+        assert_eq!(load_units_preference(&dir), UnitSystem::Imperial);
+        std::fs::write(units_preference_path(&dir), "{\"units\":\"bogus\"}").unwrap();
+        assert_eq!(load_units_preference(&dir), UnitSystem::Metric);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn unit_formatting_uses_feet_and_fahrenheit() {
+        let metric_room = format_room_dimensions(UnitSystem::Metric, 5.0, 4.0, 2.7);
+        assert_eq!(metric_room, "5.0 x 4.0 x 2.7 m");
+        let imperial_room = format_room_dimensions(UnitSystem::Imperial, 50.0, 50.0, 25.0);
+        assert_eq!(imperial_room, "164.0 x 164.0 x 82.0 ft");
+        assert_eq!(format_length(UnitSystem::Imperial, 1.0, 2), "3.28 ft");
+        assert_eq!(UnitSystem::Imperial.temperature_from_celsius(20.0), 68.0);
+        assert_eq!(UnitSystem::Imperial.temperature_symbol(), "°F");
     }
 }
 

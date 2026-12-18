@@ -27,7 +27,11 @@ assets are used.
 
 ## Physics model
 
-All units are meters, seconds, hertz, decibels, and degrees.
+Internal room data and audio/config calculations use meters, seconds, hertz,
+decibels, Celsius, and degrees. The Room Simulator UI offers a persisted
+**Metric (m, °C)** / **Imperial (ft, °F)** display-unit selector (`ui-units.json`);
+imperial display converts lengths, areas, volumes, speed and temperature while
+keeping the underlying room state and audio parameters in SI units.
 
 ### Speed of sound and room state
 
@@ -36,7 +40,7 @@ Dry-air speed of sound uses the ideal-gas approximation:
 $$c = 331.3 \sqrt{1 + \frac{T_C}{273.15}} \ \text{m/s}$$
 
 Temperature is clamped to 0–40 °C. Room state is normalized and clamped:
-width/depth 1.5–20 m, height 1.5–6 m, reflection order 0–6 (default 4), and
+width/depth 1.5–50 m, height 1.5–25 m, reflection order 0–6 (default 4), and
 maximum reflection time 20–1000 ms (default 250). Walls along X use
 `wallMaterial`, the floor uses `floorMaterial`, and the ceiling uses
 `ceilingMaterial`. Listener and default speaker heights are 1.2 m; speakers also

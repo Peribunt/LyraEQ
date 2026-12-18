@@ -589,9 +589,9 @@ namespace
 
 	static void copySharedParams(volatile ROOM_PARAMS_SHARED* sharedHeader, RoomParams& snapshot)
 	{
-		snapshot.width = clampDouble(finiteFloat(sharedHeader->RoomWidth, 5.0f), 1.5, 20.0);
-		snapshot.depth = clampDouble(finiteFloat(sharedHeader->RoomDepth, 4.0f), 1.5, 20.0);
-		snapshot.height = clampDouble(finiteFloat(sharedHeader->RoomHeight, 2.7f), 1.5, 6.0);
+		snapshot.width = clampDouble(finiteFloat(sharedHeader->RoomWidth, 5.0f), 1.5, 50.0);
+		snapshot.depth = clampDouble(finiteFloat(sharedHeader->RoomDepth, 4.0f), 1.5, 50.0);
+		snapshot.height = clampDouble(finiteFloat(sharedHeader->RoomHeight, 2.7f), 1.5, 25.0);
 		snapshot.temperatureC = clampDouble(finiteFloat(sharedHeader->TemperatureC, 20.0f), 0.0, 40.0);
 		snapshot.reflectionOrder = clampDouble((double)sharedHeader->ReflectionOrder, 0.0, 6.0);
 		snapshot.maxReflectionTimeMs = clampDouble(finiteFloat(sharedHeader->MaxReflectionTimeMs, 250.0f), 20.0, 1000.0);

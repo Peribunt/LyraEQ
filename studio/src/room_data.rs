@@ -6,9 +6,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const MIN_ROOM_DIMENSION_M: f64 = 1.5;
-pub const MAX_ROOM_DIMENSION_M: f64 = 20.0;
+pub const MAX_ROOM_DIMENSION_M: f64 = 50.0;
 pub const MIN_ROOM_HEIGHT_M: f64 = 1.5;
-pub const MAX_ROOM_HEIGHT_M: f64 = 6.0;
+pub const MAX_ROOM_HEIGHT_M: f64 = 25.0;
 pub const MIN_TEMPERATURE_C: f64 = 0.0;
 pub const MAX_TEMPERATURE_C: f64 = 40.0;
 pub const MIN_REFLECTION_ORDER: i32 = 0;
@@ -24,7 +24,126 @@ pub const EAR_HEIGHT_M: f64 = 1.2;
 pub const SPEAKER_HEIGHT_M: f64 = 1.2;
 pub const BAND_CENTERS_HZ: [f64; 7] = [125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0];
 
+const FEET_PER_METER: f64 = 1.0 / 0.3048;
 const MIN_ABSORPTION: f64 = 0.001;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnitSystem {
+    Metric,
+    Imperial,
+}
+
+impl Default for UnitSystem {
+    fn default() -> Self {
+        UnitSystem::Metric
+    }
+}
+
+impl UnitSystem {
+    pub fn label(self) -> &'static str {
+        match self {
+            UnitSystem::Metric => "Metric (m, °C)",
+            UnitSystem::Imperial => "Imperial (ft, °F)",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            UnitSystem::Metric => "metric",
+            UnitSystem::Imperial => "imperial",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        if raw.eq_ignore_ascii_case("imperial")
+            || raw.eq_ignore_ascii_case("ft")
+            || raw.eq_ignore_ascii_case("feet")
+        {
+            UnitSystem::Imperial
+        } else {
+            UnitSystem::Metric
+        }
+    }
+
+    fn length_factor(self) -> f64 {
+        match self {
+            UnitSystem::Metric => 1.0,
+            UnitSystem::Imperial => FEET_PER_METER,
+        }
+    }
+
+    pub fn length_symbol(self) -> &'static str {
+        match self {
+            UnitSystem::Metric => "m",
+            UnitSystem::Imperial => "ft",
+        }
+    }
+
+    pub fn area_symbol(self) -> &'static str {
+        match self {
+            UnitSystem::Metric => "m^2",
+            UnitSystem::Imperial => "ft^2",
+        }
+    }
+
+    pub fn volume_symbol(self) -> &'static str {
+        match self {
+            UnitSystem::Metric => "m^3",
+            UnitSystem::Imperial => "ft^3",
+        }
+    }
+
+    pub fn speed_symbol(self) -> &'static str {
+        match self {
+            UnitSystem::Metric => "m/s",
+            UnitSystem::Imperial => "ft/s",
+        }
+    }
+
+    pub fn temperature_symbol(self) -> &'static str {
+        match self {
+            UnitSystem::Metric => "°C",
+            UnitSystem::Imperial => "°F",
+        }
+    }
+
+    pub fn length_from_meters(self, meters: f64) -> f64 {
+        meters * self.length_factor()
+    }
+
+    pub fn length_to_meters(self, value: f64) -> f64 {
+        value / self.length_factor()
+    }
+
+    pub fn area_from_square_meters(self, square_meters: f64) -> f64 {
+        let factor = self.length_factor();
+        square_meters * factor * factor
+    }
+
+    pub fn volume_from_cubic_meters(self, cubic_meters: f64) -> f64 {
+        let factor = self.length_factor();
+        cubic_meters * factor * factor * factor
+    }
+
+    pub fn speed_from_meters_per_second(self, meters_per_second: f64) -> f64 {
+        meters_per_second * self.length_factor()
+    }
+
+    pub fn temperature_from_celsius(self, celsius: f64) -> f64 {
+        match self {
+            UnitSystem::Metric => celsius,
+            UnitSystem::Imperial => celsius * 9.0 / 5.0 + 32.0,
+        }
+    }
+
+    pub fn temperature_to_celsius(self, temperature: f64) -> f64 {
+        match self {
+            UnitSystem::Metric => temperature,
+            UnitSystem::Imperial => (temperature - 32.0) * 5.0 / 9.0,
+        }
+    }
+}
+
 const MAX_ABSORPTION: f64 = 0.99;
 
 #[derive(Clone, Copy, Debug)]
@@ -459,7 +578,7 @@ mod tests {
         });
         let room = normalize_room_value(&raw);
         assert_eq!(room.width, 1.5);
-        assert_eq!(room.depth, 20.0);
+        assert_eq!(room.depth, 50.0);
         assert_eq!(room.height, 1.5);
         assert_eq!(room.temperature_c, 40.0);
         assert_eq!(room.wall_material, "drywall");
@@ -470,7 +589,7 @@ mod tests {
         assert_eq!(room.listener.facing_deg, 5.0);
         assert_eq!(room.speakers[0].polarity, 1);
         assert_eq!(room.speakers[1].x, 1.5);
-        assert_eq!(room.speakers[1].y, 5.0);
+        assert_eq!(room.speakers[1].y, 12.5);
         assert_eq!(room.speakers[1].gain_db, 4.5);
         assert_eq!(room.speakers[1].polarity, -1);
     }
@@ -522,6 +641,39 @@ mod tests {
         moved.speakers[0].z = 2.4;
         let resized = moved.with_dimensions_reset_sources(5.0, 4.0, 3.0);
         assert_eq!(resized.speakers[0].z, SPEAKER_HEIGHT_M);
+    }
+
+    #[test]
+    fn room_dimensions_allow_50m_width_depth_and_25m_height() {
+        let raw = serde_json::json!({
+            "width": 500, "depth": 500, "height": 500,
+            "listener": {"x": 500, "y": 500, "facingDeg": 0},
+            "speakers": [
+                {"x": 500, "y": 500, "z": 500, "gainDb": 0, "polarity": 1},
+                {"x": 500, "y": 500, "z": 500, "gainDb": 0, "polarity": 1}
+            ]
+        });
+        let room = normalize_room_value(&raw);
+        assert_eq!(room.width, 50.0);
+        assert_eq!(room.depth, 50.0);
+        assert_eq!(room.height, 25.0);
+        assert_eq!(room.listener.x, 50.0);
+        assert_eq!(room.speakers[0].z, 25.0);
+    }
+
+    #[test]
+    fn unit_system_converts_and_round_trips() {
+        assert_eq!(UnitSystem::Metric.length_from_meters(5.0), 5.0);
+        let feet = UnitSystem::Imperial.length_from_meters(50.0);
+        assert!((feet - 164.04199475065616).abs() < 1e-9);
+        assert!((UnitSystem::Imperial.length_to_meters(feet) - 50.0).abs() < 1e-9);
+        assert!((UnitSystem::Imperial.temperature_from_celsius(20.0) - 68.0).abs() < 1e-9);
+        assert!((UnitSystem::Imperial.temperature_to_celsius(68.0) - 20.0).abs() < 1e-9);
+        assert!((UnitSystem::Imperial.area_from_square_meters(1.0) - feet * feet / 50.0 / 50.0).abs() < 1e-9);
+        assert!((UnitSystem::Imperial.volume_from_cubic_meters(1.0) - (feet / 50.0).powi(3)).abs() < 1e-9);
+        assert_eq!(UnitSystem::parse("imperial"), UnitSystem::Imperial);
+        assert_eq!(UnitSystem::parse("metric"), UnitSystem::Metric);
+        assert_eq!(UnitSystem::parse("unknown"), UnitSystem::Metric);
     }
 
     #[test]
