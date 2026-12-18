@@ -5,7 +5,7 @@ mod payload;
 mod win;
 
 use install::{DeviceSelection, ExistingEngine, InstallEvent, InstallOutcome, InstallPlan};
-use payload::{APP_VERSION, LICENSE_TEXT, PRODUCT_NAME};
+use payload::{APP_VERSION, LICENSE_TEXT, OUTDATED_ENGINE_NOTICE, PRODUCT_NAME};
 use eframe::egui;
 use egui::{
     Align, Align2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Layout,
@@ -928,6 +928,20 @@ impl SetupApp {
                     TEXT_SOFT,
                 ));
             });
+        } else if let ExistingEngine::Outdated { path } = &self.engine {
+            ui.add_space(10.0);
+            info_card(ui, |ui| {
+                ui.label(body_text(OUTDATED_ENGINE_NOTICE, 11.0, WARNING));
+                ui.add_space(3.0);
+                ui.label(body_text(
+                    format!(
+                        "The Equalizer APO engine at {} will be updated to the version bundled with this installer. Configuration, device setup and any existing legacy backup are preserved.",
+                        path.display()
+                    ),
+                    11.0,
+                    TEXT_SOFT,
+                ));
+            });
         } else if self.engine.is_refined() {
             ui.add_space(10.0);
             ui.label(body_text(
@@ -1049,6 +1063,13 @@ impl SetupApp {
                     ui.add_space(3.0);
                     ui.label(body_text(backup.to_string_lossy().to_string(), 11.0, TEXT_SOFT));
                 });
+            } else if outcome.previous_engine.is_outdated() {
+                ui.add_space(10.0);
+                ui.label(body_text(
+                    "Outdated Lyra Equalizer APO engine updated to the current bundled version.",
+                    11.0,
+                    SUCCESS,
+                ));
             } else if outcome.previous_engine.is_refined() {
                 ui.add_space(10.0);
                 ui.label(body_text(
@@ -1207,6 +1228,7 @@ fn engine_summary(engine: &ExistingEngine) -> &'static str {
     match engine {
         ExistingEngine::Legacy { .. } => "Legacy — will be upgraded + backed up",
         ExistingEngine::Refined { .. } => "Refined engine already installed",
+        ExistingEngine::Outdated { .. } => "Outdated Lyra Equalizer APO — will be updated",
         ExistingEngine::None => "Fresh refined engine installation",
     }
 }
@@ -1215,6 +1237,7 @@ fn engine_outcome_summary(engine: &ExistingEngine) -> &'static str {
     match engine {
         ExistingEngine::Legacy { .. } => "Legacy installation upgraded to refined engine",
         ExistingEngine::Refined { .. } => "Refined engine already installed",
+        ExistingEngine::Outdated { .. } => "Outdated Lyra Equalizer APO updated",
         ExistingEngine::None => "Fresh refined engine installed",
     }
 }
@@ -1235,6 +1258,20 @@ fn engine_notice_card(ui: &mut Ui, engine: &ExistingEngine) {
                 "Existing legacy Equalizer APO installation detected",
                 &body,
                 Some(&detail),
+                WARNING,
+                Color32::from_rgb(42, 31, 16),
+            );
+        }
+        ExistingEngine::Outdated { path } => {
+            let body = format!(
+                "Found at {}. This installation contains an older Lyra Equalizer APO engine. Lyra EQ will update the Equalizer APO engine files to the version bundled with this installer while preserving configuration, device setup and any existing legacy backup.",
+                path.display()
+            );
+            engine_card(
+                ui,
+                OUTDATED_ENGINE_NOTICE,
+                &body,
+                None,
                 WARNING,
                 Color32::from_rgb(42, 31, 16),
             );

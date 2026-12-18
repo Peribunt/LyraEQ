@@ -18,20 +18,36 @@ is required.
 
 Before installation, the wizard inspects the selected install folder:
 
-- **Legacy installation** — `EqualizerAPO.dll` is present but does not match the
-  refined engine embedded in the installer. Welcome, Install Location and Ready
-  pages warn that the legacy installation will be upgraded to the refined
-  Equalizer APO engine bundled with Lyra EQ. During installation, before any
-  files are replaced and before Windows Audio is stopped, the entire old install
-  folder (engine, tools, configs and subfolders) is copied to a sibling folder:
-  `<install folder>-legacy-backup-YYYYMMDD-HHMMSS` (for example
+- **Legacy installation** — `EqualizerAPO.dll` is present and the folder has no
+  Lyra engine marker, Lyra application files, or `LyraEQRoom` signature in the
+  DLL, so it is treated as a stock Equalizer APO installation. Welcome, Install
+  Location and Ready pages warn that the legacy installation will be upgraded to
+  the refined Equalizer APO engine bundled with Lyra EQ. During installation,
+  before any files are replaced and before Windows Audio is stopped, the entire
+  old install folder (engine, tools, configs and subfolders) is copied to a
+  sibling folder: `<install folder>-legacy-backup-YYYYMMDD-HHMMSS` (for example
   `C:\Program Files\EqualizerAPO-legacy-backup-20261216-210500`). The Finish page
   shows the exact backup path.
-- **Refined installation** — `EqualizerAPO.dll` is byte-for-byte identical to the
-  refined engine embedded in the installer. The wizard reports that the refined
-  engine is already installed and skips creating a legacy backup.
+- **Outdated Lyra Equalizer APO installation** — the folder is identified as a
+  Lyra-installed engine, but at least one bundled engine file
+  (`EqualizerAPO.dll`, `fftw3f.dll`, `fftw3f_threads.dll`, or `sndfile.dll`)
+  differs byte-for-byte from the copy embedded in the installer. The wizard
+  displays **"Outdated Version of Lyra Equalizer APO detected."** and updates the
+  Equalizer APO engine files along with Lyra EQ, preserving `config\config.txt`,
+  device registrations, and any existing legacy backup. Because every bundled
+  engine file is compared, any future Lyra modification to Equalizer APO is
+  detected even if the version label was not changed.
+- **Refined installation** — all bundled engine files are byte-for-byte identical
+  to the refined engine embedded in the installer. The wizard reports that the
+  refined engine is already installed and skips creating a legacy backup.
 - **No existing installation** — the wizard reports a fresh refined engine
   installation will be created.
+
+Every Lyra install writes `LyraEqualizerAPO.version` into the install folder with
+the bundled Lyra version. The marker identifies later installs as
+Lyra-installed even when comparing files during an upgrade, survives uninstall
+so the refined engine left for other applications is still recognized, and is
+removed when the uninstaller restores a legacy backup.
 
 The backup is a crash-safe prerequisite: if copying the legacy installation
 fails, installation stops before modifying files or stopping the audio service.
@@ -42,7 +58,8 @@ The uninstaller leaves sibling legacy backup folders untouched.
 The wizard follows the Equalizer APO setup flow with Lyra EQ branding:
 
 1. **Welcome** — product overview and existing Equalizer APO engine status
-   (legacy upgrade + backup / refined already installed / fresh install).
+   (legacy upgrade + backup / outdated Lyra engine update / refined already
+   installed / fresh install).
 2. **License Agreement** — GNU GPL v2 text for the bundled Equalizer APO engine.
 3. **Install Location** — defaults to the existing `HKLM\SOFTWARE\EqualizerAPO`
    `InstallPath` when present, otherwise `%ProgramFiles%\Lyra EQ`. Existing
@@ -71,8 +88,10 @@ The wizard follows the Equalizer APO setup flow with Lyra EQ branding:
      `Uninstall.exe` by installing its own `LyraEQ-Uninstall.exe`,
    - stops `Audiosrv` so runtime DLLs can be replaced safely,
    - writes `LyraEQ.exe`, `EqualizerAPO.dll`, `fftw3f.dll`,
-     `fftw3f_threads.dll`, `sndfile.dll`, `License.txt`, uninstaller copy and
-     config template `.txt` files (never overwrites existing files),
+     `fftw3f_threads.dll`, `sndfile.dll`, `License.txt`, `LyraEqualizerAPO.version`,
+     uninstaller copy and config template `.txt` files (engine/runtime files are
+     replaced on every install/update; missing config template files are added
+     without overwriting existing ones),
    - creates `config\config.txt` with `# Lyra EQ` / `Preamp: 0` if missing,
    - grants Users modify access on `config\` with `icacls` so Lyra EQ can save
      settings and BRIR files without elevation,
@@ -142,6 +161,7 @@ not flag the same release again. For testing, `LYRA_FORCE_UPDATE_CHECK=1` and
   fftw3f_threads.dll
   sndfile.dll
   License.txt
+  LyraEqualizerAPO.version   (Lyra Equalizer APO engine marker/version)
   config\
     config.txt               (preserved on upgrade; default created if missing)
     example.txt, demo.txt, multichannel.txt, iir_lowpass.txt, selective_delay.txt

@@ -3,6 +3,15 @@
 pub const APP_VERSION: &str = "0.1.0b";
 pub const PRODUCT_NAME: &str = "Lyra EQ";
 pub const PUBLISHER: &str = "Lyra EQ";
+pub const ENGINE_MARKER_FILE: &str = "LyraEqualizerAPO.version";
+pub const ENGINE_MARKER_PREFIX: &str = "Lyra Equalizer APO ";
+pub const OUTDATED_ENGINE_NOTICE: &str = "Outdated Version of Lyra Equalizer APO detected.";
+pub const ENGINE_FILES: &[&str] = &[
+    "EqualizerAPO.dll",
+    "fftw3f.dll",
+    "fftw3f_threads.dll",
+    "sndfile.dll",
+];
 
 pub const LICENSE_TEXT: &str = include_str!("../../src/EqualizerAPO/License.txt");
 
@@ -105,6 +114,14 @@ mod tests {
         assert!(PAYLOAD.iter().any(|entry| entry.relative_path == "config/example.txt"));
         assert!(PAYLOAD.iter().any(|entry| entry.relative_path == "Models/argus_face_detector.agn"));
         assert!(PAYLOAD.iter().any(|entry| entry.relative_path == "Models/argus_face_mesh.agn"));
+        for engine_file in ENGINE_FILES {
+            let entry = PAYLOAD
+                .iter()
+                .find(|entry| entry.relative_path == *engine_file)
+                .unwrap_or_else(|| panic!("missing engine payload file {}", engine_file));
+            assert!(entry.overwrite, "engine payload {} must overwrite older files", engine_file);
+            assert!(!entry.bytes.is_empty(), "empty engine payload {}", engine_file);
+        }
         assert!(!LICENSE_TEXT.is_empty());
     }
 }

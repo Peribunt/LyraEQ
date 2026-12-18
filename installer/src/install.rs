@@ -1,7 +1,8 @@
 //! Installation and uninstallation steps for the Lyra EQ setup wizard.
 
 use crate::payload::{
-    APP_VERSION, DEFAULT_CONFIG, PAYLOAD, PUBLISHER,
+    APP_VERSION, DEFAULT_CONFIG, ENGINE_FILES, ENGINE_MARKER_FILE, ENGINE_MARKER_PREFIX,
+    OUTDATED_ENGINE_NOTICE, PAYLOAD, PUBLISHER,
 };
 use crate::win::{self, AudioDevice};
 use std::fs;
@@ -30,13 +31,16 @@ pub enum ExistingEngine {
     None,
     Legacy { path: PathBuf },
     Refined { path: PathBuf },
+    Outdated { path: PathBuf },
 }
 
 impl ExistingEngine {
     pub fn path(&self) -> Option<&Path> {
         match self {
             ExistingEngine::None => None,
-            ExistingEngine::Legacy { path } | ExistingEngine::Refined { path } => Some(path),
+            ExistingEngine::Legacy { path }
+            | ExistingEngine::Refined { path }
+            | ExistingEngine::Outdated { path } => Some(path),
         }
     }
 
@@ -46,6 +50,10 @@ impl ExistingEngine {
 
     pub fn is_refined(&self) -> bool {
         matches!(self, ExistingEngine::Refined { .. })
+    }
+
+    pub fn is_outdated(&self) -> bool {
+        matches!(self, ExistingEngine::Outdated { .. })
     }
 }
 
@@ -69,27 +77,69 @@ fn emit_log(sender: &std::sync::mpsc::Sender<InstallEvent>, text: impl Into<Stri
     let _ = sender.send(InstallEvent::Log(text.into()));
 }
 
+fn payload_bytes(relative_path: &str) -> Option<&'static [u8]> {
+    PAYLOAD
+        .iter()
+        .find(|file| file.relative_path.eq_ignore_ascii_case(relative_path))
+        .map(|file| file.bytes)
+}
+
+fn contains_utf16le(haystack: &[u8], needle: &str) -> bool {
+    let encoded: Vec<u8> = needle
+        .encode_utf16()
+        .flat_map(|unit| unit.to_le_bytes())
+        .collect();
+    !encoded.is_empty()
+        && haystack
+            .windows(encoded.len())
+            .any(|window| window == encoded.as_slice())
+}
+
+fn engine_files_match_embedded(install_dir: &Path) -> bool {
+    ENGINE_FILES.iter().all(|relative_path| {
+        let Some(expected) = payload_bytes(relative_path) else {
+            return false;
+        };
+        let installed = install_dir.join(relative_path);
+        fs::read(installed)
+            .map(|bytes| bytes.as_slice() == expected)
+            .unwrap_or(false)
+    })
+}
+
+fn is_lyra_engine_install(install_dir: &Path, dll_bytes: &[u8]) -> bool {
+    if let Ok(marker) = fs::read_to_string(install_dir.join(ENGINE_MARKER_FILE)) {
+        if marker.starts_with(ENGINE_MARKER_PREFIX) {
+            return true;
+        }
+    }
+    if install_dir.join("LyraEQ.exe").is_file()
+        || install_dir.join(win::LYRA_UNINSTALLER_FILE).is_file()
+    {
+        return true;
+    }
+    contains_utf16le(dll_bytes, "LyraEQRoom")
+}
+
 //
 // Inspect an installation directory and classify Equalizer APO before any files
-// are changed. Byte-for-byte equality with the embedded optimized engine is the
-// definition of "already refined".
+// are changed. All bundled engine files must match byte-for-byte to be current;
+// any mismatch in a Lyra-installed engine is an outdated version, while a
+// foreign Equalizer APO installation without Lyra markers is legacy.
 //
 pub fn inspect_existing_engine(install_dir: &Path) -> ExistingEngine {
     let dll = install_dir.join("EqualizerAPO.dll");
     if !dll.is_file() {
         return ExistingEngine::None;
     }
-    let refined_bytes = PAYLOAD
-        .iter()
-        .find(|file| file.relative_path.eq_ignore_ascii_case("EqualizerAPO.dll"))
-        .map(|file| file.bytes)
-        .unwrap_or(&[]);
-    let is_refined = !refined_bytes.is_empty()
-        && fs::read(&dll)
-            .map(|bytes| bytes.as_slice() == refined_bytes)
-            .unwrap_or(false);
-    if is_refined {
-        ExistingEngine::Refined {
+    if engine_files_match_embedded(install_dir) {
+        return ExistingEngine::Refined {
+            path: install_dir.to_path_buf(),
+        };
+    }
+    let dll_bytes = fs::read(&dll).unwrap_or_default();
+    if is_lyra_engine_install(install_dir, &dll_bytes) {
+        ExistingEngine::Outdated {
             path: install_dir.to_path_buf(),
         }
     } else {
@@ -235,6 +285,14 @@ fn copy_payload_file(path: &Path, bytes: &[u8], overwrite: bool) -> Result<Optio
     write_file_replacing(path, bytes)
 }
 
+fn write_engine_marker(install_dir: &Path) -> Result<Option<PathBuf>, String> {
+    let marker = format!("{}{}\r\n", ENGINE_MARKER_PREFIX, APP_VERSION);
+    write_file_replacing(
+        &install_dir.join(ENGINE_MARKER_FILE),
+        marker.as_bytes(),
+    )
+}
+
 fn schedule_self_delete(exe: &Path, install_dir: &Path) {
     let script = format!(
         "ping 127.0.0.1 -n 2 >nul & del /f /q \"{}\" >nul 2>&1 & rmdir \"{}\" >nul 2>&1",
@@ -281,7 +339,15 @@ fn run_install(plan: &InstallPlan, sender: &std::sync::mpsc::Sender<InstallEvent
         ExistingEngine::Refined { path } => emit_log(
             sender,
             format!(
-                "Refined Equalizer APO installation detected at {} — already using the refined engine, skipping legacy backup",
+                "Refined Equalizer APO installation detected at {} — already using the current bundled engine, skipping legacy backup",
+                path.display()
+            ),
+        ),
+        ExistingEngine::Outdated { path } => emit_log(
+            sender,
+            format!(
+                "{} Location: {} — updating the bundled Equalizer APO engine while preserving configuration and device setup",
+                OUTDATED_ENGINE_NOTICE,
                 path.display()
             ),
         ),
@@ -351,8 +417,16 @@ fn run_install(plan: &InstallPlan, sender: &std::sync::mpsc::Sender<InstallEvent
             Err(error) => return Err(error),
         }
     }
+    if let Some(old) = write_engine_marker(install_dir)? {
+        old_files.push(old);
+    }
     if previous_engine.is_legacy() {
         emit_log(sender, "Legacy Equalizer APO installation upgraded to the refined Lyra EQ engine");
+    } else if previous_engine.is_outdated() {
+        emit_log(
+            sender,
+            format!("Lyra Equalizer APO engine updated to version {}", APP_VERSION),
+        );
     }
 
     emit_progress(sender, 56, "Preparing default configuration");
@@ -385,7 +459,7 @@ fn run_install(plan: &InstallPlan, sender: &std::sync::mpsc::Sender<InstallEvent
     };
     let legacy_backup_to_store = match &previous_engine {
         ExistingEngine::Legacy { .. } => legacy_backup.clone(),
-        ExistingEngine::Refined { .. } => {
+        ExistingEngine::Refined { .. } | ExistingEngine::Outdated { .. } => {
             legacy_backup.clone().or_else(win::existing_legacy_backup_path)
         }
         ExistingEngine::None => None,
@@ -548,6 +622,7 @@ fn restore_legacy_backup(backup_dir: &Path, install_dir: &Path) -> Result<(), St
         ));
     }
     copy_restore_tree(backup_dir, install_dir, true)?;
+    let _ = fs::remove_file(install_dir.join(ENGINE_MARKER_FILE));
     win::import_equalizerapo_registry(backup_dir)?;
     win::register_apo_dll(&install_dir.join("EqualizerAPO.dll"))?;
     Ok(())
@@ -663,6 +738,14 @@ fn run_uninstall(sender: Option<&std::sync::mpsc::Sender<InstallEvent>>) -> Resu
 mod tests {
     use super::*;
 
+    fn write_embedded_engine_files(install_dir: &Path) {
+        fs::create_dir_all(install_dir).unwrap();
+        for engine_file in ENGINE_FILES {
+            let bytes = payload_bytes(engine_file).unwrap();
+            fs::write(install_dir.join(engine_file), bytes).unwrap();
+        }
+    }
+
     #[test]
     fn detects_legacy_and_refined_engine_and_backs_up_legacy() {
         let base = std::env::temp_dir().join(format!(
@@ -719,18 +802,94 @@ mod tests {
             b"qt"
         );
 
-        let refined = PAYLOAD
-            .iter()
-            .find(|file| file.relative_path == "EqualizerAPO.dll")
-            .unwrap()
-            .bytes;
-        fs::write(install_dir.join("EqualizerAPO.dll"), refined).unwrap();
+        write_embedded_engine_files(&install_dir);
         assert_eq!(
             inspect_existing_engine(&install_dir),
             ExistingEngine::Refined {
                 path: install_dir.clone()
             }
         );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn detects_outdated_lyra_engine_when_any_bundled_engine_file_differs() {
+        let base = std::env::temp_dir().join(format!(
+            "lyra-installer-outdated-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let install_dir = base.join("LyraEQ");
+        write_embedded_engine_files(&install_dir);
+        fs::write(
+            install_dir.join(ENGINE_MARKER_FILE),
+            format!("{}0.0.8\r\n", ENGINE_MARKER_PREFIX),
+        )
+        .unwrap();
+        assert_eq!(
+            inspect_existing_engine(&install_dir),
+            ExistingEngine::Refined {
+                path: install_dir.clone()
+            }
+        );
+
+        fs::write(install_dir.join("fftw3f.dll"), b"older-lyra-fftw").unwrap();
+        let outdated = inspect_existing_engine(&install_dir);
+        assert_eq!(
+            outdated,
+            ExistingEngine::Outdated {
+                path: install_dir.clone()
+            }
+        );
+        assert!(outdated.is_outdated());
+        assert!(!outdated.is_legacy());
+        assert!(!outdated.is_refined());
+        assert_eq!(outdated.path(), Some(install_dir.as_path()));
+
+        write_embedded_engine_files(&install_dir);
+        fs::remove_file(install_dir.join(ENGINE_MARKER_FILE)).unwrap();
+        fs::write(install_dir.join("sndfile.dll"), b"older-lyra-sndfile").unwrap();
+        assert_eq!(
+            inspect_existing_engine(&install_dir),
+            ExistingEngine::Outdated {
+                path: install_dir.clone()
+            }
+        );
+
+        fs::write(
+            install_dir.join(ENGINE_MARKER_FILE),
+            format!("{}{}\r\n", ENGINE_MARKER_PREFIX, "0.0.8"),
+        )
+        .unwrap();
+        fs::write(install_dir.join("EqualizerAPO.dll"), b"older-lyra-engine").unwrap();
+        assert_eq!(
+            inspect_existing_engine(&install_dir),
+            ExistingEngine::Outdated {
+                path: install_dir.clone()
+            }
+        );
+
+        for engine_file in ENGINE_FILES {
+            let entry = PAYLOAD
+                .iter()
+                .find(|file| file.relative_path.eq_ignore_ascii_case(engine_file))
+                .unwrap();
+            copy_payload_file(
+                &install_dir.join(engine_file),
+                entry.bytes,
+                entry.overwrite,
+            )
+            .unwrap();
+        }
+        write_engine_marker(&install_dir).unwrap();
+        assert_eq!(
+            inspect_existing_engine(&install_dir),
+            ExistingEngine::Refined {
+                path: install_dir.clone()
+            }
+        );
+        let marker = fs::read_to_string(install_dir.join(ENGINE_MARKER_FILE)).unwrap();
+        assert_eq!(marker, format!("{}{}\r\n", ENGINE_MARKER_PREFIX, APP_VERSION));
         let _ = fs::remove_dir_all(&base);
     }
 
