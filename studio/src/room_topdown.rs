@@ -1,7 +1,7 @@
 //! Top-down room plan layout, canvas<->room transforms and drag hit testing.
 //! Pure top-down room math (drawing lives in room_ui.rs).
 
-use crate::room_data::{RoomState, WallSide, EAR_TO_EAR_M};
+use lyra_eq_backend::room_data::{RoomState, WallSide, EAR_TO_EAR_M};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EdgeSide {

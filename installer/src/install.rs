@@ -700,6 +700,7 @@ fn run_uninstall(sender: Option<&std::sync::mpsc::Sender<InstallEvent>>) -> Resu
 
     progress(80, "Removing Lyra EQ application files");
     let _ = fs::remove_file(install_dir.join("LyraEQ.exe"));
+    let _ = fs::remove_file(install_dir.join("LyraEQBackend.dll"));
     let _ = fs::remove_file(install_dir.join(win::LYRA_UNINSTALLER_FILE));
 
     if audio_guard.stopped {

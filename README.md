@@ -36,11 +36,21 @@ Dispatch can be capped for testing with `EAPO_SIMD_LEVEL=scalar|sse2|avx2|avx512
 
 ## Build
 
+Native Equalizer APO engine:
+
 ```bat
 cmd.exe /c tools\build_x64.cmd
 ```
 
 `tools\build_x64.cmd` rebuilds Release x64 `Common.lib`, `Benchmark.exe` and `EqualizerAPO.dll` against workspace `deps\`. Dependencies are documented in `deps\README.md`; recorded benchmark results are in `docs/measurements.md` and `docs/measurements.json`.
+
+Lyra EQ backend DLL, desktop app and installer:
+
+```bat
+cmd.exe /c tools\build_installer.cmd
+```
+
+The backend lives in `backend/` and builds as `LyraEQBackend.dll` (with import library `LyraEQBackend.lib`, C ABI header `backend/include/LyraEQBackend.h`, and integration notes in `backend/README.md`). The native egui frontend lives in `studio/` and links the same backend crate; `tools\build_installer.cmd` builds the DLL first, then the frontend and `LyraEQ-Setup.exe` with the DLL embedded.
 
 ## Optimized APO DLL installation status
 

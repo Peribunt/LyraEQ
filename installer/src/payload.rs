@@ -30,6 +30,11 @@ pub const PAYLOAD: &[PayloadFile] = &[
         overwrite: true,
     },
     PayloadFile {
+        relative_path: "LyraEQBackend.dll",
+        bytes: include_bytes!("../../LyraEQBackend.dll"),
+        overwrite: true,
+    },
+    PayloadFile {
         relative_path: "EqualizerAPO.dll",
         bytes: include_bytes!("../../build/optimized/EqualizerAPO.dll"),
         overwrite: true,
@@ -99,6 +104,7 @@ mod tests {
     fn shipping_payload_contains_required_runtime_files() {
         for required in [
             "LyraEQ.exe",
+            "LyraEQBackend.dll",
             "EqualizerAPO.dll",
             "fftw3f.dll",
             "fftw3f_threads.dll",

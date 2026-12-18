@@ -87,7 +87,7 @@ The wizard follows the Equalizer APO setup flow with Lyra EQ branding:
      installation (skipped for refined installs), and preserves the legacy
      `Uninstall.exe` by installing its own `LyraEQ-Uninstall.exe`,
    - stops `Audiosrv` so runtime DLLs can be replaced safely,
-   - writes `LyraEQ.exe`, `EqualizerAPO.dll`, `fftw3f.dll`,
+   - writes `LyraEQ.exe`, `LyraEQBackend.dll`, `EqualizerAPO.dll`, `fftw3f.dll`,
      `fftw3f_threads.dll`, `sndfile.dll`, `License.txt`, `LyraEqualizerAPO.version`,
      uninstaller copy and config template `.txt` files (engine/runtime files are
      replaced on every install/update; missing config template files are added
@@ -162,6 +162,7 @@ not flag the same release again. For testing, `LYRA_FORCE_UPDATE_CHECK=1` and
 ```
 <install dir>\
   LyraEQ.exe
+  LyraEQBackend.dll          (complete backend with C ABI for other UIs)
   LyraEQ-Uninstall.exe       (Lyra EQ uninstaller copy; runs uninstall mode)
   Uninstall.exe              (legacy Equalizer APO uninstaller, preserved if present)
   EqualizerAPO.dll
@@ -216,15 +217,21 @@ folders are preserved.
 tools\build_installer.cmd
 ```
 
-The script runs `cargo test` and `cargo build --release` for `studio/`, refreshes
-`LyraEQ.exe`, builds `installer/`, and copies the result to
-`LyraEQ-Setup.exe` at the repository root. Both crates' `build.rs` compile
-`assets/lyra-eq.ico` with the Windows SDK `rc.exe` and link it as the executable
-icon; the same artwork is applied to the egui window icon at runtime. Release
-builds of the installer also embed a `requireAdministrator` application manifest,
-so Windows shows the standard UAC prompt immediately when `LyraEQ-Setup.exe`
-(or the copied `Uninstall.exe`) starts. Debug builds stay `asInvoker` so the
-runtime elevation relaunch and preview flags remain testable.
+The script runs `cargo test` and `cargo build --release` for `backend/`,
+copies `lyra_eq_backend.dll` / `lyra_eq_backend.dll.lib` to
+`LyraEQBackend.dll` / `LyraEQBackend.lib` at the repository root, runs
+`cargo test` and `cargo build --release` for `studio/`, refreshes `LyraEQ.exe`,
+builds `installer/`, and copies the result to `LyraEQ-Setup.exe` at the
+repository root. `LyraEQBackend.dll` contains the complete backend and exposes
+the C ABI in `backend/include/LyraEQBackend.h`; it is embedded in the installer
+payload and installed beside `LyraEQ.exe` so other UIs can connect to it. The
+Studio and installer `build.rs` files compile `assets/lyra-eq.ico` with the
+Windows SDK `rc.exe` and link it as the executable icon; the same artwork is
+applied to the egui window icon at runtime. Release builds of the installer also
+embed a `requireAdministrator` application manifest, so Windows shows the
+standard UAC prompt immediately when `LyraEQ-Setup.exe` (or the copied
+`Uninstall.exe`) starts. Debug builds stay `asInvoker` so the runtime elevation
+relaunch and preview flags remain testable.
 
 Preview a debug build without UAC or installing anything:
 

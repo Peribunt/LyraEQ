@@ -1337,7 +1337,15 @@ name = "lyra-eq"
 version = "0.2.2"
 dependencies = [
  "eframe",
+ "lyra-eq-backend",
  "rfd",
+ "serde_json",
+]
+
+[[package]]
+name = "lyra-eq-backend"
+version = "0.2.2"
+dependencies = [
  "serde",
  "serde_json",
  "windows",

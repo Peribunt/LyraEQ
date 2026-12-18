@@ -1,7 +1,8 @@
 # Room Simulator
 
 Lyra EQ includes a deterministic native room acoustic simulator implemented in
-Rust (`studio/src/room_*.rs`). It models a rectangular listening room, surface
+Rust (`backend/src/room_*.rs`; the UI controller remains in `studio/src/room_ui.rs`).
+It models a rectangular listening room, surface
 absorption, listener and speaker geometry, early reflections, and a simplified
 outer-ear response, then synthesizes a stereo/4-channel binaural room impulse
 response (BRIR) for native preview, WAV export, and static reference responses;
@@ -13,14 +14,14 @@ assets are used.
 
 | Module | Role |
 | --- | --- |
-| `studio/src/audio_endpoint.rs` | Default output endpoint WASAPI sample-rate detection and rate prioritization |
-| `studio/src/room_shared.rs` | Compact shared-memory room parameter publisher (`%PUBLIC%\LyraEQ\room-params-v2.bin`) for the direct APO room engine |
-| `studio/src/head_tracking.rs` | Argus webcam head-pose worker and yaw→listener-facing mapping for live Room Simulator tracking |
-| `studio/src/room_data.rs` | Constants, material data, room state normalization, speed of sound, ear curve, Sabine/Eyring metrics |
-| `studio/src/room_acoustics.rs` | Rectangular-room 3D image-source enumeration, reflection counts, ear geometry |
-| `studio/src/room_audio.rs` | Discrete multi-channel BRIR synthesis, float32 WAV encoding, test stimuli, native playback |
-| `studio/src/room_simd.rs` | Runtime-dispatched AVX-512/AVX2/scalar f64 kernels for FIR, path accumulation, tail bank and FFTs |
-| `studio/src/room_config.rs` | Static Equalizer APO dynamic-convolution circuit generator |
+| `backend/src/audio_endpoint.rs` | Default output endpoint WASAPI sample-rate detection and rate prioritization |
+| `backend/src/room_shared.rs` | Compact shared-memory room parameter publisher (`%PUBLIC%\LyraEQ\room-params-v2.bin`) for the direct APO room engine |
+| `backend/src/head_tracking.rs` | Argus webcam head-pose worker and yaw→listener-facing mapping for live Room Simulator tracking |
+| `backend/src/room_data.rs` | Constants, material data, room state normalization, speed of sound, ear curve, Sabine/Eyring metrics |
+| `backend/src/room_acoustics.rs` | Rectangular-room 3D image-source enumeration, reflection counts, ear geometry |
+| `backend/src/room_audio.rs` | Discrete multi-channel BRIR synthesis, float32 WAV encoding, test stimuli, native playback |
+| `backend/src/room_simd.rs` | Runtime-dispatched AVX-512/AVX2/scalar f64 kernels for FIR, path accumulation, tail bank and FFTs |
+| `backend/src/room_config.rs` | Static Equalizer APO dynamic-convolution circuit generator |
 | `studio/src/room_topdown.rs` | Top-down room layout transforms and drag hit-testing |
 | `studio/src/room_view3d.rs` | 3D perspective projection, view-frustum math, dimension handles and hit-testing |
 | `studio/src/room_ui.rs` | Native egui Room Simulator controls, 2D/3D views, preview, saved rooms, persistence |

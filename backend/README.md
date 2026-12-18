@@ -1,0 +1,76 @@
+# Lyra EQ Backend DLL
+
+The entire Lyra EQ backend — EQ DSP/config generation/import, room simulation,
+shared-memory live room publisher, persistence, head tracking, peak meter and
+update helpers — lives in the `lyra-eq-backend` crate and builds as a native
+Windows DLL (`LyraEQBackend.dll`) with a stable C ABI in
+`include/LyraEQBackend.h`. The existing native egui UI is just a frontend over
+this backend.
+
+## Build
+
+```bat
+cd backend
+cargo test
+cargo build --release
+```
+
+Outputs in `backend/target/release/`:
+
+- `lyra_eq_backend.dll` — copy/rename to `LyraEQBackend.dll`
+- `lyra_eq_backend.dll.lib` — import library (`LyraEQBackend.lib`)
+- `LyraEQBackend.h` — C/C++ header at `backend/include/LyraEQBackend.h`
+
+`tools\build_installer.cmd` builds the DLL, copies `LyraEQBackend.dll` and
+`LyraEQBackend.lib` to the repository root, rebuilds `LyraEQ.exe`, and embeds
+`LyraEQBackend.dll` in `LyraEQ-Setup.exe` so other UIs can load the backend
+from an installed copy.
+
+`ARGUS_ROOT` selects the Argus static library directory used for head tracking
+(default `C:\Users\ReaP\source\repos\Argus`, as for Studio). Argus models live in
+`studio/Models/argus_face_detector.agn` and `studio/Models/argus_face_mesh.agn`;
+a consumer UI should place a `Models` folder beside its executable or set
+`LYRA_ARGUS_MODELS`.
+
+## Integration
+
+Any language that can call C or load a DLL can use the backend:
+
+```cpp
+#include "LyraEQBackend.h"
+#include <cstdlib>
+#include <cstdio>
+
+int main() {
+    char* error = nullptr;
+    LyraStudio* studio = lyra_studio_create(nullptr, nullptr, 0, &error);
+    if (!studio) {
+        std::printf("error: %s\n", error);
+        lyra_backend_string_free(error);
+        return 1;
+    }
+
+    char* response = lyra_studio_call(studio, "studio.snapshot", nullptr);
+    std::printf("%s\n", response);
+    lyra_backend_string_free(response);
+
+    response = lyra_backend_call("room.metrics", "{}");
+    std::printf("%s\n", response);
+    lyra_backend_string_free(response);
+
+    lyra_studio_destroy(studio);
+    return 0;
+}
+```
+
+All `*_call` functions use a JSON request/response envelope:
+
+- success: `{"ok":true,"result":...}`
+- failure: `{"ok":false,"error":"..."}`
+
+`room.synthesize` is also available as a binary handle API
+(`lyra_room_synthesize`) returning float PCM buffers and WAV bytes without JSON
+sample overhead. Free every returned string with `lyra_backend_string_free` and
+WAV bytes with `lyra_backend_bytes_free`.
+
+See `include/LyraEQBackend.h` for the full method list and payload shapes.

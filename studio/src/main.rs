@@ -1,34 +1,23 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
-mod audio_endpoint;
-mod dsp;
-mod head_tracking;
-mod peak_meter;
-mod room_acoustics;
-mod room_audio;
-mod room_config;
-mod room_data;
-mod room_shared;
-mod room_simd;
+mod peak_meter_ui;
 mod room_topdown;
 mod room_ui;
 mod room_view3d;
-mod studio;
 mod ui_theme;
-mod update;
 
 use app::StudioApp;
-use studio::Studio;
+use lyra_eq_backend::studio::{parse_cli, usage, Studio};
 
 fn window_icon() -> eframe::egui::IconData {
     ui_theme::logo_icon_data()
 }
 
 fn main() -> eframe::Result<()> {
-    let cli = studio::parse_cli();
+    let cli = parse_cli();
     if cli.help {
-        println!("{}", studio::usage());
+        println!("{}", usage());
         return Ok(());
     }
     let auto_update = !cli.no_update;

@@ -1,34 +1,33 @@
 //! Native Room Simulator tab: top-down direct resize, 3D viewport with view
 //! frustum, physics readouts/charts, BRIR synthesis preview and APO circuit.
 
-use crate::head_tracking::{
-    apply_calibration, apply_tracking_pose, centered_yaw_deg, facing_from_yaw, normalize_facing,
-    recenter_config, CalibrationCapture, CalibrationStep, HeadCalibration, HeadTracker,
-    HeadTrackingConfig, HeadTrackingState, HeadTrackingStatus, MAX_FOV_DEGREES,
-    MAX_POSE_RMS_PIXELS, MAX_YAW_MULTIPLIER, MIN_FOV_DEGREES, MIN_YAW_MULTIPLIER,
-};
-use crate::room_acoustics::{compute_reflection_summary, EnumerateOptions, ReflectionSummary};
-use crate::room_audio::{
-    encode_stereo_float32_wav, encode_pcm16_wav, convolve_fft, mix_dry_into_stereo,
-    render_test_stimulus, synthesize_room_response, RoomResponse, SynthOptions,
-};
-use crate::room_data::{
-    compute_room_metrics, ear_resonance_curve, EarCurve, RoomMetrics, RoomState, UnitSystem,
-    WallSide, EAR_TO_EAR_M, MAX_REFLECTION_ORDER, MAX_REFLECTION_TIME_MS,
-    MAX_ROOM_DIMENSION_M, MAX_ROOM_HEIGHT_M, MAX_TEMPERATURE_C, MATERIALS, MIN_REFLECTION_ORDER,
-    MIN_REFLECTION_TIME_MS, MIN_ROOM_DIMENSION_M, MIN_ROOM_HEIGHT_M, MIN_TEMPERATURE_C,
-};
 use crate::room_topdown::{
     canvas_to_room, create_top_down_layout, hit_test_top_down, hit_test_wall_top_down, room_to_canvas,
     EdgeSide, HitTopDown, RectD, Stage,
 };
 use crate::room_view3d::{
     build_scene_3d, get_dimension_drag_vector, get_speaker_height_drag_vector, hit_test_room_3d,
-    hit_test_wall_3d, project_room_corner_xy, rotate_room_vector, Axis3D, Hit3D, Scene3D, ScreenPoint,
-    View3DState,
+    hit_test_wall_3d, project_room_corner_xy, Axis3D, Hit3D, Scene3D, ScreenPoint, View3DState,
 };
-use crate::studio::{play_preview_wav, stop_preview, Studio};
 use crate::ui_theme::*;
+use lyra_eq_backend::head_tracking::{
+    apply_calibration, apply_tracking_pose, centered_yaw_deg, facing_from_yaw, normalize_facing,
+    recenter_config, CalibrationCapture, CalibrationStep, HeadCalibration, HeadTracker,
+    HeadTrackingConfig, HeadTrackingState, HeadTrackingStatus, MAX_FOV_DEGREES,
+    MAX_POSE_RMS_PIXELS, MAX_YAW_MULTIPLIER, MIN_FOV_DEGREES, MIN_YAW_MULTIPLIER,
+};
+use lyra_eq_backend::room_acoustics::{compute_reflection_summary, EnumerateOptions, ReflectionSummary};
+use lyra_eq_backend::room_audio::{
+    encode_stereo_float32_wav, encode_pcm16_wav, convolve_fft, mix_dry_into_stereo,
+    render_test_stimulus, synthesize_room_response, RoomResponse, SynthOptions,
+};
+use lyra_eq_backend::room_data::{
+    compute_room_metrics, ear_resonance_curve, EarCurve, RoomMetrics, RoomState, UnitSystem,
+    WallSide, EAR_TO_EAR_M, MAX_REFLECTION_ORDER, MAX_REFLECTION_TIME_MS,
+    MAX_ROOM_DIMENSION_M, MAX_ROOM_HEIGHT_M, MAX_TEMPERATURE_C, MATERIALS, MIN_REFLECTION_ORDER,
+    MIN_REFLECTION_TIME_MS, MIN_ROOM_DIMENSION_M, MIN_ROOM_HEIGHT_M, MIN_TEMPERATURE_C,
+};
+use lyra_eq_backend::studio::{play_preview_wav, stop_preview, Studio};
 use eframe::egui;
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Layout, Margin, Mesh, Pos2, Rect, Sense, Shape,

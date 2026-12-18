@@ -28,20 +28,39 @@ Shipped installs use `LyraEQ-Setup.exe` (source in `installer/`, details in `doc
 
 ## Build and test
 
+The backend lives in its own crate (`../backend`) and builds as `LyraEQBackend.dll` with a C ABI header at `backend/include/LyraEQBackend.h`; see `backend/README.md` for connecting another UI.
+
 ```bat
-cd studio
+cd backend
+cargo test
+cargo build --release
+
+cd ..\studio
 cargo test
 cargo build --release
 ```
 
-Requires the stable Rust MSVC toolchain (`x86_64-pc-windows-msvc`). Release output: `studio\target\release\lyra-eq.exe`.
+`tools\build_installer.cmd` builds the backend DLL, copies `LyraEQBackend.dll` / `LyraEQBackend.lib` to the repository root, rebuilds `LyraEQ.exe`, and embeds `LyraEQBackend.dll` in `LyraEQ-Setup.exe`. Requires the stable Rust MSVC toolchain (`x86_64-pc-windows-msvc`). Release output: `studio\target\release\lyra-eq.exe`.
 
 ## Architecture
+
+Frontend modules (`studio/src`, compiled into `LyraEQ.exe`; the same backend crate is also linked as an rlib for direct Rust use while other UIs connect through `LyraEQBackend.dll`):
 
 | Module | Role |
 | --- | --- |
 | `src/main.rs` | eframe native window entry point and CLI |
 | `src/app.rs` | Studio shell, EQ graph/table/editor, undo, presets, import/export, backups, shortcuts |
+| `src/peak_meter_ui.rs` | egui peak meter rendering over backend `PeakMeter` snapshots |
+| `src/room_topdown.rs` | Top-down plan layout and edge/corner/icon hit testing |
+| `src/room_view3d.rs` | Perspective camera/view-frustum projection, 3D handles and hit testing |
+| `src/room_ui.rs` | Native Room Simulator tab: top-down canvas, 3D viewport, charts, BRIR export/apply |
+
+Backend crate (`backend/src`, compiled into `LyraEQBackend.dll` and exposed through `backend/include/LyraEQBackend.h`):
+
+| Module | Role |
+| --- | --- |
+| `src/lib.rs` | Backend crate root and C ABI module exports |
+| `src/ffi.rs` | JSON-RPC C ABI (`lyra_backend_call`, `lyra_studio_call`, room synthesis, peak meter, head tracker) |
 | `src/dsp.rs` | EQ state normalization, Equalizer APO config generation, RBJ biquad arithmetic |
 | `src/studio.rs` | Direct target/config writer, atomic writes, one-time backup, state persistence, compact room-parameter publishing, winmm preview playback |
 | `src/audio_endpoint.rs` | Default output endpoint WASAPI sample-rate detection and rate prioritization |
@@ -52,9 +71,8 @@ Requires the stable Rust MSVC toolchain (`x86_64-pc-windows-msvc`). Release outp
 | `src/room_audio.rs` | Deterministic BRIR synthesis, per-speaker responses, FFT convolution, WAV encoding, test stimuli |
 | `src/room_simd.rs` | Runtime-dispatched AVX-512/AVX2/scalar f64 kernels for BRIR synthesis and FFTs |
 | `src/room_config.rs` | Single-line static Equalizer APO `DynamicConvolution` directive generator |
-| `src/room_topdown.rs` | Top-down plan layout and edge/corner/icon hit testing |
-| `src/room_view3d.rs` | Perspective camera/view-frustum projection, 3D handles and hit testing |
-| `src/room_ui.rs` | Native Room Simulator tab: top-down canvas, 3D viewport, charts, BRIR export/apply |
+| `src/peak_meter.rs` | Live APO/WASAPI peak capture, hold/clip state and snapshot API |
+| `src/update.rs` | GitHub release/beta update check, installer download and elevated launch |
 
 ## Behavior notes
 

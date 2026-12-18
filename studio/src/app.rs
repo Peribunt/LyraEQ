@@ -1,15 +1,16 @@
 //! Native Rust/egui Lyra EQ application: no HTTP server, no HTML/CSS/JS.
 //! The app directly renders the EQ graph/table, controls and Room Simulator.
 
-use crate::dsp::{
+use crate::peak_meter_ui;
+use crate::room_ui::RoomUi;
+use crate::ui_theme::*;
+use lyra_eq_backend::dsp::{
     distributed_frequencies, effective_q, format_frequency, generate_config, generate_curve_config,
-    import_eq_curve, preset_bands, response_curve, Band, CurveMode, EqState, QMode, FILTER_TYPES,
+    import_eq_curve, preset_bands, response_curve, Band, CurveMode, QMode, FILTER_TYPES,
     MAX_FREQUENCY, MAX_GAIN, MAX_Q, MIN_FREQUENCY, MIN_Q,
 };
-use crate::peak_meter::PeakMeter;
-use crate::room_ui::RoomUi;
-use crate::studio::Studio;
-use crate::ui_theme::*;
+use lyra_eq_backend::peak_meter::PeakMeter;
+use lyra_eq_backend::studio::Studio;
 use eframe::egui;
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Layout, Margin, Mesh, Pos2, Rect, RichText,
@@ -25,7 +26,7 @@ fn theme_preference_path(data_dir: &std::path::Path) -> std::path::PathBuf {
     data_dir.join("ui-theme.json")
 }
 
-fn saved_config_label(saved: &crate::studio::SavedConfig) -> String {
+fn saved_config_label(saved: &lyra_eq_backend::studio::SavedConfig) -> String {
     let max_chars = 20usize;
     let name = if saved.name.chars().count() > max_chars {
         format!("{}…", saved.name.chars().take(max_chars).collect::<String>())
@@ -167,7 +168,7 @@ pub struct StudioApp {
     saved_config_selected: Option<String>,
     curve_paste_open: bool,
     curve_paste_text: String,
-    update_receiver: Option<std::sync::mpsc::Receiver<crate::update::UpdateEvent>>,
+    update_receiver: Option<std::sync::mpsc::Receiver<lyra_eq_backend::update::UpdateEvent>>,
     manual_update_check: bool,
     pending_update: Option<(String, std::path::PathBuf)>,
     peak_meter: PeakMeter,
@@ -203,10 +204,10 @@ impl StudioApp {
         };
         let theme = load_theme_preference(&studio.data_dir);
         set_theme(theme);
-        let update_receiver = if auto_update && crate::update::should_check_on_start() {
-            Some(crate::update::spawn_check(
+        let update_receiver = if auto_update && lyra_eq_backend::update::should_check_on_start() {
+            Some(lyra_eq_backend::update::spawn_check(
                 env!("CARGO_PKG_VERSION"),
-                crate::update::UpdateChannel::Release,
+                lyra_eq_backend::update::UpdateChannel::Release,
             ))
         } else {
             None
@@ -247,8 +248,8 @@ impl StudioApp {
         app
     }
 
-    fn start_update_check(&mut self, ctx: &egui::Context, channel: crate::update::UpdateChannel) {
-        self.update_receiver = Some(crate::update::spawn_check(env!("CARGO_PKG_VERSION"), channel));
+    fn start_update_check(&mut self, ctx: &egui::Context, channel: lyra_eq_backend::update::UpdateChannel) {
+        self.update_receiver = Some(lyra_eq_backend::update::spawn_check(env!("CARGO_PKG_VERSION"), channel));
         self.manual_update_check = true;
         self.notify(
             format!("Checking for {} updates...", channel.label()),
@@ -259,20 +260,20 @@ impl StudioApp {
 
     fn poll_update(&mut self, ctx: &egui::Context) {
         let mut ready: Option<(String, std::path::PathBuf)> = None;
-        let mut up_to_date: Option<crate::update::UpdateChannel> = None;
-        let mut failed: Option<(crate::update::UpdateChannel, String)> = None;
+        let mut up_to_date: Option<lyra_eq_backend::update::UpdateChannel> = None;
+        let mut failed: Option<(lyra_eq_backend::update::UpdateChannel, String)> = None;
         let mut disconnected = false;
         if let Some(receiver) = &self.update_receiver {
             loop {
                 match receiver.try_recv() {
-                    Ok(crate::update::UpdateEvent::Ready { version, installer }) => {
+                    Ok(lyra_eq_backend::update::UpdateEvent::Ready { version, installer }) => {
                         ready = Some((version, installer));
                         break;
                     }
-                    Ok(crate::update::UpdateEvent::UpToDate { channel }) => {
+                    Ok(lyra_eq_backend::update::UpdateEvent::UpToDate { channel }) => {
                         up_to_date = Some(channel);
                     }
-                    Ok(crate::update::UpdateEvent::Failed { channel, error }) => {
+                    Ok(lyra_eq_backend::update::UpdateEvent::Failed { channel, error }) => {
                         failed = Some((channel, error));
                     }
                     Err(std::sync::mpsc::TryRecvError::Empty) => break,
@@ -366,7 +367,7 @@ impl StudioApp {
                 if self.studio.pending() {
                     let _ = self.studio.flush_now();
                 }
-                match crate::update::launch_installer(&installer) {
+                match lyra_eq_backend::update::launch_installer(&installer) {
                     Ok(()) => {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
@@ -487,7 +488,7 @@ impl StudioApp {
         self.record_undo(None);
         let distribute = frequency.is_none() && gain.is_none();
         let mut band = Band::new("PK", frequency.unwrap_or(1000.0), gain.unwrap_or(0.0), 1.0);
-        band.id = crate::dsp::generate_id();
+        band.id = lyra_eq_backend::dsp::generate_id();
         if distribute {
             self.studio.eq.bands.push(band);
             let freqs = distributed_frequencies(self.studio.eq.bands.len());
@@ -953,10 +954,10 @@ impl StudioApp {
             self.copy_config(&ctx);
         }
         if do_check_release_updates {
-            self.start_update_check(ctx, crate::update::UpdateChannel::Release);
+            self.start_update_check(ctx, lyra_eq_backend::update::UpdateChannel::Release);
         }
         if do_check_beta_updates {
-            self.start_update_check(ctx, crate::update::UpdateChannel::Beta);
+            self.start_update_check(ctx, lyra_eq_backend::update::UpdateChannel::Beta);
         }
     }
 
@@ -1067,7 +1068,7 @@ impl StudioApp {
                         let target = self.studio.target_path.display().to_string();
                         let target_width = (ui.available_width()
                             - 780.0
-                            - self.peak_meter.extra_width())
+                            - peak_meter_ui::extra_width(&self.peak_meter))
                             .max(140.0);
                         ui.allocate_ui_with_layout(
                             Vec2::new(target_width, 18.0),
@@ -1090,7 +1091,7 @@ impl StudioApp {
                             ui.label(body_text(&status, 11.5, color));
                             ui.label(body_text("CONFIG", 9.5, text_faint()));
                             ui.add_space(14.0);
-                            self.peak_meter.ui(ui);
+                            peak_meter_ui::ui(&mut self.peak_meter, ui);
                             ui.add_space(4.0);
                             let split = self.peak_meter.is_split();
                             if ui

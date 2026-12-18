@@ -6,17 +6,9 @@ description = "Lyra EQ native Rust/egui audio configuration and room simulator"
 
 [dependencies]
 eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "glow"] }
-serde = { version = "1", features = ["derive"] }
+lyra-eq-backend = { path = "../backend" }
 serde_json = "1"
 rfd = "0.15.4"
-windows = { version = "0.58.0", features = [
-    "Win32_Foundation",
-    "Win32_Media_Audio",
-    "Win32_Security",
-    "Win32_System_Com",
-    "Win32_System_Memory",
-    "Win32_System_Threading",
-] }
 
 [profile.release]
 opt-level = 3
