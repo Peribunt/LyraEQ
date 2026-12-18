@@ -450,7 +450,23 @@ pub struct RoomResponse {
 }
 
 pub fn synthesize_room_response(room_input: &RoomState, options: &SynthOptions) -> RoomResponse {
+    synthesize_room_response_subset(room_input, options, true, true)
+}
+
+fn synthesize_room_response_subset(
+    room_input: &RoomState,
+    options: &SynthOptions,
+    include_main_speakers: bool,
+    include_woofers: bool,
+) -> RoomResponse {
     let room = room_input.normalized();
+    let mut sources: Vec<Speaker> = Vec::new();
+    if include_main_speakers {
+        sources.extend(room.speakers.iter().cloned());
+    }
+    if include_woofers {
+        sources.extend(room.woofers.iter().cloned());
+    }
     let metrics = compute_room_metrics(&room);
     let sound_speed = speed_of_sound(room.temperature_c);
     let sample_rate = options.sample_rate.clamp(MIN_SAMPLE_RATE, MAX_SAMPLE_RATE);
@@ -468,7 +484,9 @@ pub fn synthesize_room_response(room_input: &RoomState, options: &SynthOptions) 
         MAX_TIME_SEC,
     );
     let include_late_tail = options.include_late_tail;
-    let only_speaker = options.only_speaker.map(|index| index.min(room.speakers.len().saturating_sub(1)));
+    let only_speaker = options
+        .only_speaker
+        .map(|index| index.min(sources.len().saturating_sub(1)));
     let tail_seed_salt = options.tail_seed_salt & 0x7fff_ffff;
 
     let default_duration = pick_default_duration(max_time_sec, &metrics, include_late_tail);
@@ -503,8 +521,7 @@ pub fn synthesize_room_response(room_input: &RoomState, options: &SynthOptions) 
         max_time_sec: Some(max_time_sec),
         sound_speed: Some(sound_speed),
     };
-    let speaker_gains: Vec<f64> = room
-        .speakers
+    let speaker_gains: Vec<f64> = sources
         .iter()
         .map(|speaker| {
             let gain_db = clamp(finite_or(speaker.gain_db, 0.0), -24.0, 24.0);
@@ -513,10 +530,12 @@ pub fn synthesize_room_response(room_input: &RoomState, options: &SynthOptions) 
         })
         .collect();
 
-    for (speaker_index, speaker) in room.speakers.iter().enumerate() {
-        if let Some(only) = only_speaker {
-            if speaker_index != only {
-                continue;
+    for (speaker_index, speaker) in sources.iter().enumerate() {
+        if !sources.is_empty() {
+            if let Some(only) = only_speaker {
+                if speaker_index != only {
+                    continue;
+                }
             }
         }
         let speaker_gain = speaker_gains[speaker_index];
@@ -835,13 +854,42 @@ pub fn room_response_curve(response: &RoomResponse, frequencies: &[f64]) -> Vec<
 }
 
 /// Synthesize the current room pair and return its normalized binaural
-/// magnitude response at the requested frequencies.
+/// magnitude response at the requested frequencies. Includes any movable
+/// room woofers merged with the main speakers.
 pub fn room_pair_response_curve(room_input: &RoomState, frequencies: &[f64]) -> Vec<f64> {
     if frequencies.is_empty() {
         return Vec::new();
     }
     let room = room_input.normalized();
     let response = synthesize_room_response(&room, &SynthOptions::default());
+    room_response_curve(&response, frequencies)
+}
+
+/// Synthesize only the main pair or only the room woofers and return the
+/// normalized magnitude shape at the requested frequencies. Used by
+/// room-aware speaker matching to apply a crossover between main speaker and
+/// woofer groups.
+pub fn room_source_group_curve(
+    room_input: &RoomState,
+    include_main_speakers: bool,
+    include_woofers: bool,
+    frequencies: &[f64],
+) -> Vec<f64> {
+    if frequencies.is_empty() {
+        return Vec::new();
+    }
+    let room = room_input.normalized();
+    let has_sources = (include_main_speakers && !room.speakers.is_empty())
+        || (include_woofers && !room.woofers.is_empty());
+    if !has_sources {
+        return vec![0.0; frequencies.len()];
+    }
+    let response = synthesize_room_response_subset(
+        &room,
+        &SynthOptions::default(),
+        include_main_speakers,
+        include_woofers,
+    );
     room_response_curve(&response, frequencies)
 }
 
@@ -880,6 +928,7 @@ pub fn virtual_woofer_room_curve(room_input: &RoomState, frequencies: &[f64]) ->
         polarity: 1,
     };
     let mut woofer_room = room;
+    woofer_room.woofers.clear();
     woofer_room.speakers = vec![woofer.clone(), woofer];
     let response = synthesize_room_response(&woofer_room, &SynthOptions::default());
     room_response_curve(&response, frequencies)
@@ -935,7 +984,7 @@ pub fn synthesize_room_speaker_responses(
 ) -> RoomSpeakerResponses {
     let room = room_input.normalized();
     let mut raw_speakers: Vec<RoomResponse> = Vec::new();
-    for index in 0..room.speakers.len() {
+    for index in 0..room.source_count() {
         let mut opts = options.clone();
         opts.only_speaker = Some(index);
         opts.normalize = false;
@@ -1345,6 +1394,26 @@ mod tests {
         assert!(response.left.iter().all(|v| v.is_finite()));
         assert!(response.right.iter().all(|v| v.is_finite()));
         assert!(response.virtual_channels > 0);
+    }
+
+    #[test]
+    fn woofer_sources_join_room_synthesis_and_group_curves() {
+        let mut room = RoomState::default();
+        let frequencies = [63.0, 125.0, 500.0, 2000.0, 8000.0];
+        let baseline = room_pair_response_curve(&room, &frequencies);
+        assert!(room.add_woofer());
+        let with_woofer = room_pair_response_curve(&room, &frequencies);
+        assert_ne!(baseline, with_woofer);
+        let main_only = room_source_group_curve(&room, true, false, &frequencies);
+        let woofers_only = room_source_group_curve(&room, false, true, &frequencies);
+        assert!(main_only.iter().all(|value| value.is_finite()));
+        assert!(woofers_only.iter().all(|value| value.is_finite()));
+        assert_ne!(main_only, woofers_only);
+        assert_ne!(main_only, with_woofer);
+        assert_eq!(
+            synthesize_room_speaker_responses(&room, &SynthOptions { max_order: Some(0), duration_sec: Some(0.05), ..SynthOptions::default() }, Normalization::None).speakers.len(),
+            3
+        );
     }
 
     #[test]

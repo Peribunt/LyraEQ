@@ -902,12 +902,22 @@ pub fn match_speaker_curves_in_room(
 ) -> Result<SpeakerMatchCurve, String> {
     let options = options.normalized();
     let (frequencies, headphone_levels) = build_frequency_grid(headphone, speaker)?;
-    let room_curve = room_audio::room_pair_response_curve(room, &frequencies);
+    let normalized_room = room.normalized();
+    let has_room_woofers = !normalized_room.woofers.is_empty();
+    let room_curve = if options.add_woofer && has_room_woofers {
+        room_audio::room_source_group_curve(&normalized_room, true, false, &frequencies)
+    } else {
+        room_audio::room_pair_response_curve(&normalized_room, &frequencies)
+    };
     if room_curve.len() != frequencies.len() {
         return Err("Room response curve generation failed.".to_string());
     }
     let woofer_curve = if options.add_woofer {
-        let curve = room_audio::virtual_woofer_room_curve(room, &frequencies);
+        let curve = if has_room_woofers {
+            room_audio::room_source_group_curve(&normalized_room, false, true, &frequencies)
+        } else {
+            room_audio::virtual_woofer_room_curve(&normalized_room, &frequencies)
+        };
         if curve.len() != frequencies.len() {
             return Err("Woofer room response curve generation failed.".to_string());
         }

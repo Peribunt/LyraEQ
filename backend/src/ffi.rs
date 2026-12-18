@@ -525,6 +525,7 @@ fn studio_call(studio: &mut Studio, method: &str, payload: &Value) -> Result<Val
             "originalMixEnabled": studio.original_mix_enabled,
             "originalMixDb": studio.original_mix_db,
             "roomPreampDb": studio.room_preamp_db,
+            "roomBypassEq": studio.room_bypass_eq,
             "headTracking": studio.head_tracking,
             "headphoneCorrection": studio.headphone_correction,
             "dirty": studio.dirty,
@@ -606,6 +607,48 @@ fn studio_call(studio: &mut Studio, method: &str, payload: &Value) -> Result<Val
             };
             studio.set_room_preamp(db);
             Ok(json!(studio.room_preamp_db))
+        }
+        "room.set_bypass_eq" => {
+            let bypass = if let Some(flag) = payload.as_bool() {
+                flag
+            } else if let Some(flag) = payload.get("enabled").and_then(Value::as_bool) {
+                flag
+            } else {
+                payload
+                    .get("bypass")
+                    .and_then(Value::as_bool)
+                    .ok_or_else(|| "missing bypass boolean".to_string())?
+            };
+            studio.set_room_bypass_eq(bypass);
+            Ok(json!(studio.room_bypass_eq))
+        }
+        "room.add_woofer" => {
+            let added = studio.room.add_woofer();
+            if added {
+                studio.mark_dirty();
+            }
+            Ok(json!({
+                "added": added,
+                "woofers": studio.room.woofers,
+            }))
+        }
+        "room.remove_woofer" => {
+            let index = if let Some(number) = payload.as_u64() {
+                number as usize
+            } else {
+                payload
+                    .get("index")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| "missing woofer index".to_string())? as usize
+            };
+            let removed = studio.room.remove_woofer(index);
+            if removed {
+                studio.mark_dirty();
+            }
+            Ok(json!({
+                "removed": removed,
+                "woofers": studio.room.woofers,
+            }))
         }
         "head_tracking.get" => Ok(serde_json::to_value(&studio.head_tracking).unwrap_or(Value::Null)),
         "head_tracking.set" => {

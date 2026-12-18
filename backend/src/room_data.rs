@@ -327,6 +327,28 @@ pub struct RoomState {
     pub max_reflection_time_ms: f64,
     pub listener: Listener,
     pub speakers: Vec<Speaker>,
+    #[serde(default)]
+    pub woofers: Vec<Speaker>,
+}
+
+pub const MAX_WOOFERS: usize = 4;
+
+/// Display label for a room source: main speakers are A and B; movable
+/// woofers are WF, WF2, WF3, WF4.
+pub fn source_label(index: usize) -> String {
+    match index {
+        0 => "A".to_string(),
+        1 => "B".to_string(),
+        index if index >= 2 => {
+            let woofer = index - 1;
+            if woofer == 1 {
+                "WF".to_string()
+            } else {
+                format!("WF{}", woofer)
+            }
+        }
+        _ => "A".to_string(),
+    }
 }
 
 impl Default for RoomState {
@@ -351,7 +373,28 @@ impl Default for RoomState {
                 Speaker { x: 1.25, y: 1.0, z: SPEAKER_HEIGHT_M, gain_db: 0.0, polarity: 1 },
                 Speaker { x: 3.75, y: 1.0, z: SPEAKER_HEIGHT_M, gain_db: 0.0, polarity: 1 },
             ],
+            woofers: Vec::new(),
         }
+    }
+}
+
+pub fn default_woofer_position(width_input: f64, depth_input: f64, height_input: f64, index: usize) -> Speaker {
+    let width = clamp_value(width_input, MIN_ROOM_DIMENSION_M, MAX_ROOM_DIMENSION_M, 5.0);
+    let depth = clamp_value(depth_input, MIN_ROOM_DIMENSION_M, MAX_ROOM_DIMENSION_M, 4.0);
+    let height = clamp_value(height_input, MIN_ROOM_HEIGHT_M, MAX_ROOM_HEIGHT_M, 2.7);
+    let x_fraction = match index % MAX_WOOFERS {
+        0 => 0.5,
+        1 => 0.3,
+        2 => 0.7,
+        _ => 0.5,
+    };
+    let y_fraction = if index % MAX_WOOFERS == 3 { 0.15 } else { 0.25 };
+    Speaker {
+        x: width * x_fraction,
+        y: depth * y_fraction,
+        z: 0.3f64.min(height),
+        gain_db: 0.0,
+        polarity: 1,
     }
 }
 
@@ -402,6 +445,19 @@ fn normalize_speaker(raw: Option<&Value>, index: usize, width: f64, depth: f64, 
     }
 }
 
+fn normalize_woofer(raw: Option<&Value>, index: usize, width: f64, depth: f64, height: f64) -> Speaker {
+    let object = raw.and_then(|v| v.as_object());
+    let fallback = default_woofer_position(width, depth, height, index);
+    let polarity_value = value_f64(object.and_then(|o| o.get("polarity")), 1.0);
+    Speaker {
+        x: clamp_value(value_f64(object.and_then(|o| o.get("x")), fallback.x), 0.0, width, fallback.x),
+        y: clamp_value(value_f64(object.and_then(|o| o.get("y")), fallback.y), 0.0, depth, fallback.y),
+        z: clean_zero(clamp_value(value_f64(object.and_then(|o| o.get("z")), fallback.z), 0.0, height, fallback.z)),
+        gain_db: clean_zero(clamp_value(value_f64(object.and_then(|o| o.get("gainDb")), 0.0), -24.0, 24.0, 0.0)),
+        polarity: if polarity_value == -1.0 { -1 } else { 1 },
+    }
+}
+
 pub fn normalize_room_value(raw: &Value) -> RoomState {
     let source = match raw.as_object() {
         Some(object) => object,
@@ -438,6 +494,12 @@ pub fn normalize_room_value(raw: &Value) -> RoomState {
         normalize_speaker(speaker_list.and_then(|list| list.get(0)), 0, width, depth, height),
         normalize_speaker(speaker_list.and_then(|list| list.get(1)), 1, width, depth, height),
     ];
+    let mut woofers = Vec::new();
+    if let Some(woofer_list) = source.get("woofers").and_then(|v| v.as_array()) {
+        for (index, raw_woofer) in woofer_list.iter().take(MAX_WOOFERS).enumerate() {
+            woofers.push(normalize_woofer(Some(raw_woofer), index, width, depth, height));
+        }
+    }
     let _ = default_speakers;
     RoomState {
         version: 1,
@@ -456,6 +518,7 @@ pub fn normalize_room_value(raw: &Value) -> RoomState {
         max_reflection_time_ms,
         listener,
         speakers,
+        woofers,
     }
 }
 
@@ -475,8 +538,57 @@ impl RoomState {
         normalize_room_value(&serde_json::to_value(self).unwrap_or(Value::Null))
     }
 
+    /// All acoustic sources in the room: the A/B main speakers followed by
+    /// any movable WF woofers.
+    pub fn all_sources(&self) -> Vec<Speaker> {
+        let mut sources = self.speakers.clone();
+        sources.extend(self.woofers.iter().cloned());
+        sources
+    }
+
+    pub fn source_count(&self) -> usize {
+        self.speakers.len() + self.woofers.len()
+    }
+
+    pub fn source(&self, index: usize) -> Option<&Speaker> {
+        if index < self.speakers.len() {
+            self.speakers.get(index)
+        } else {
+            self.woofers.get(index - self.speakers.len())
+        }
+    }
+
+    pub fn source_mut(&mut self, index: usize) -> Option<&mut Speaker> {
+        if index < self.speakers.len() {
+            self.speakers.get_mut(index)
+        } else {
+            self.woofers.get_mut(index - self.speakers.len())
+        }
+    }
+
+    pub fn add_woofer(&mut self) -> bool {
+        if self.woofers.len() >= MAX_WOOFERS {
+            return false;
+        }
+        let index = self.woofers.len();
+        self.woofers.push(default_woofer_position(self.width, self.depth, self.height, index));
+        *self = self.normalized();
+        true
+    }
+
+    pub fn remove_woofer(&mut self, index: usize) -> bool {
+        if index >= self.woofers.len() {
+            return false;
+        }
+        self.woofers.remove(index);
+        *self = self.normalized();
+        true
+    }
+
     /// Apply a dimension change and restore the centered listener / symmetric
-    /// equidistant speakers while preserving facing, gain and polarity.
+    /// equidistant speakers while preserving facing, gain and polarity. Woofers
+    /// are repositioned to their default front-stage locations while preserving
+    /// their gain and polarity.
     pub fn with_dimensions_reset_sources(&self, width: f64, depth: f64, height: f64) -> RoomState {
         let (defaults_listener, defaults_speakers) = default_room_positions(width, depth);
         let mut next = self.clone();
@@ -489,6 +601,12 @@ impl RoomState {
             speaker.x = defaults_speakers[index.min(1)].x;
             speaker.y = defaults_speakers[index.min(1)].y;
             speaker.z = defaults_speakers[index.min(1)].z;
+        }
+        for (index, woofer) in next.woofers.iter_mut().enumerate() {
+            let defaults = default_woofer_position(width, depth, height, index);
+            woofer.x = defaults.x;
+            woofer.y = defaults.y;
+            woofer.z = defaults.z;
         }
         next.normalized()
     }
@@ -737,6 +855,62 @@ mod tests {
         assert_eq!(resized.speakers[1].x, 6.0);
         assert_eq!(resized.speakers[0].gain_db, 3.5);
         assert_eq!(resized.speakers[0].polarity, -1);
+    }
+
+    #[test]
+    fn woofers_are_optional_bounded_and_resettable() {
+        let legacy = normalize_room_value(&serde_json::json!({
+            "width": 5, "depth": 4, "height": 2.7,
+            "speakers": [{"x": 1, "y": 1}, {"x": 4, "y": 1}]
+        }));
+        assert!(legacy.woofers.is_empty());
+
+        let mut room = RoomState::default();
+        assert_eq!(room.add_woofer(), true);
+        assert_eq!(room.woofers.len(), 1);
+        assert!((room.woofers[0].x - room.width * 0.5).abs() < 1e-9);
+        assert!((room.woofers[0].y - room.depth * 0.25).abs() < 1e-9);
+        assert!((room.woofers[0].z - 0.3).abs() < 1e-9);
+        for _ in 1..MAX_WOOFERS {
+            assert!(room.add_woofer());
+        }
+        for index in 1..MAX_WOOFERS {
+            assert_ne!(
+                (room.woofers[index].x, room.woofers[index].y),
+                (room.woofers[0].x, room.woofers[0].y)
+            );
+        }
+        assert_eq!(room.add_woofer(), false);
+        assert_eq!(room.woofers.len(), MAX_WOOFERS);
+        room.woofers[0].gain_db = 3.0;
+        room.woofers[0].polarity = -1;
+        let mut resized = room.with_dimensions_reset_sources(8.0, 6.0, 2.2);
+        assert_eq!(resized.woofers.len(), MAX_WOOFERS);
+        assert!((resized.woofers[0].x - 4.0).abs() < 1e-9);
+        assert!((resized.woofers[0].y - 1.5).abs() < 1e-9);
+        assert!((resized.woofers[0].z - 0.3).abs() < 1e-9);
+        assert_eq!(resized.woofers[0].gain_db, 3.0);
+        assert_eq!(resized.woofers[0].polarity, -1);
+        assert_eq!(resized.remove_woofer(1), true);
+        assert_eq!(resized.woofers.len(), MAX_WOOFERS - 1);
+
+        let raw = serde_json::json!({
+            "width": 5, "depth": 4, "height": 2.7,
+            "woofers": [
+                {"x": 99, "y": -5, "z": 99, "gainDb": 99, "polarity": -1},
+                {"x": 1, "y": 2, "z": 0.5, "gainDb": -99, "polarity": 0},
+                {}, {}, {}, {}
+            ]
+        });
+        let clamped = normalize_room_value(&raw);
+        assert_eq!(clamped.woofers.len(), MAX_WOOFERS);
+        assert_eq!(clamped.woofers[0].x, 5.0);
+        assert_eq!(clamped.woofers[0].y, 0.0);
+        assert_eq!(clamped.woofers[0].z, 2.7);
+        assert_eq!(clamped.woofers[0].gain_db, 24.0);
+        assert_eq!(clamped.woofers[0].polarity, -1);
+        assert_eq!(clamped.woofers[1].gain_db, -24.0);
+        assert_eq!(clamped.woofers[1].polarity, 1);
     }
 
     #[test]

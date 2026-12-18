@@ -114,6 +114,7 @@ pub fn canvas_to_room_unclamped(layout: &TopDownLayout, px: f64, py: f64) -> (f6
 pub enum HitTopDown {
     Listener,
     Speaker(usize),
+    Woofer(usize),
     RoomResize(Vec<EdgeSide>),
     None,
 }
@@ -150,34 +151,39 @@ pub fn hit_test_top_down(
     }
     let radius = hit_radius(&layout);
     let radius_sq = radius * radius;
-    let mut best: Option<(usize, f64)> = None; // 0 listener, 1 speaker
-    let mut consider = |kind: usize, point: (f64, f64), distance_sq: &mut f64| {
+    #[derive(Clone, Copy)]
+    enum Target {
+        Listener,
+        Speaker(usize),
+        Woofer(usize),
+    }
+    let mut best: Option<(Target, f64)> = None;
+    let mut consider = |target: Target, point: (f64, f64), distance_sq: &mut f64| {
         let dx = px - point.0;
         let dy = py - point.1;
         let d = dx * dx + dy * dy;
         if d <= radius_sq && (best.is_none() || d < *distance_sq) {
-            best = Some((kind, d));
+            best = Some((target, d));
             *distance_sq = d;
         }
     };
     let mut best_distance = f64::INFINITY;
     let listener_point = room_to_canvas(&layout, layout.room.listener.x, layout.room.listener.y);
-    consider(0, listener_point, &mut best_distance);
+    consider(Target::Listener, listener_point, &mut best_distance);
     for (index, speaker) in layout.room.speakers.iter().enumerate() {
         let point = room_to_canvas(&layout, speaker.x, speaker.y);
-        let dx = px - point.0;
-        let dy = py - point.1;
-        let d = dx * dx + dy * dy;
-        if d <= radius_sq && d < best_distance {
-            best = Some((1 + index, d));
-            best_distance = d;
-        }
+        consider(Target::Speaker(index), point, &mut best_distance);
     }
-    if let Some((kind, _)) = best {
-        if kind == 0 {
-            return HitTopDown::Listener;
-        }
-        return HitTopDown::Speaker(kind - 1);
+    for (index, woofer) in layout.room.woofers.iter().enumerate() {
+        let point = room_to_canvas(&layout, woofer.x, woofer.y);
+        consider(Target::Woofer(index), point, &mut best_distance);
+    }
+    if let Some((target, _)) = best {
+        return match target {
+            Target::Listener => HitTopDown::Listener,
+            Target::Speaker(index) => HitTopDown::Speaker(index),
+            Target::Woofer(index) => HitTopDown::Woofer(index),
+        };
     }
 
     let rect = layout.room_rect;
@@ -302,6 +308,15 @@ mod tests {
         match hit_test_top_down(listener.0, listener.1, 640.0, 340.0, &room, None) {
             HitTopDown::Listener => {}
             _ => panic!("expected listener hit"),
+        }
+        let mut with_woofer = room.clone();
+        assert!(with_woofer.add_woofer());
+        let woofer_layout = create_top_down_layout(640.0, 340.0, &with_woofer, None);
+        let woofer = with_woofer.woofers[0].clone();
+        let point = room_to_canvas(&woofer_layout, woofer.x, woofer.y);
+        match hit_test_top_down(point.0, point.1, 640.0, 340.0, &with_woofer, None) {
+            HitTopDown::Woofer(index) => assert_eq!(index, 0),
+            _ => panic!("expected woofer hit"),
         }
     }
 }

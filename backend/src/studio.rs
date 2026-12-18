@@ -3,7 +3,7 @@
 //! JSON, room state, room-applied flag and compact room-parameter snapshot
 //! directly.
 
-use crate::dsp::{generate_config, generate_curve_config, EqState};
+use crate::dsp::{generate_config, generate_config_without_curve, generate_curve_config, EqState};
 use crate::head_tracking::HeadTrackingConfig;
 use crate::headphone_eq::{correction_eq_state, HeadphoneCorrection};
 use crate::room_config::generate_room_brir_apo_config;
@@ -124,6 +124,7 @@ pub struct Studio {
     pub original_mix_enabled: bool,
     pub original_mix_db: f64,
     pub room_preamp_db: f64,
+    pub room_bypass_eq: bool,
     pub head_tracking: HeadTrackingConfig,
     head_tracking_path: PathBuf,
     pub headphone_correction: Option<HeadphoneCorrection>,
@@ -414,6 +415,10 @@ impl Studio {
             .and_then(|value| value.get("roomPreampDb").and_then(|v| v.as_f64()))
             .unwrap_or(0.0)
             .clamp(-60.0, 0.0);
+        let room_bypass_eq = room_applied_value
+            .as_ref()
+            .and_then(|value| value.get("bypassEq").and_then(|v| v.as_bool()))
+            .unwrap_or(false);
         let backup_exists = backup_path.exists();
         let mut studio = Studio {
             target_path,
@@ -432,6 +437,7 @@ impl Studio {
             original_mix_enabled,
             original_mix_db,
             room_preamp_db,
+            room_bypass_eq,
             head_tracking,
             head_tracking_path,
             headphone_correction,
@@ -509,6 +515,7 @@ impl Studio {
             "originalMixEnabled": self.original_mix_enabled,
             "originalMixDb": self.original_mix_db,
             "roomPreampDb": self.room_preamp_db,
+            "bypassEq": self.room_bypass_eq,
         })
         .to_string()
     }
@@ -542,7 +549,11 @@ impl Studio {
     }
 
     pub fn room_preview_config(&self) -> String {
-        let mut base = generate_config(&self.eq);
+        let mut base = if self.room_applied && self.room_bypass_eq && !self.eq.bypass {
+            generate_config_without_curve(&self.eq)
+        } else {
+            generate_config(&self.eq)
+        };
         if self.room_applied && !self.eq.bypass {
             let block = generate_room_brir_apo_config(self.original_mix_db());
             base.push_str("# Room simulation circuit (Room Simulator applied to Equalizer APO devices)\r\n");
@@ -679,6 +690,14 @@ impl Studio {
         }
     }
 
+    pub fn set_room_bypass_eq(&mut self, bypass: bool) {
+        if self.room_bypass_eq != bypass {
+            self.room_bypass_eq = bypass;
+            let _ = self.write_room_applied_file();
+            self.mark_dirty();
+        }
+    }
+
     fn write_saved_rooms(&self) -> Result<(), String> {
         let rooms: Vec<Value> = self
             .saved_rooms
@@ -799,6 +818,7 @@ impl Studio {
         write_text_atomic(&self.target_path, &original)?;
         self.eq = EqState::default();
         self.room_applied = false;
+        self.room_bypass_eq = false;
         self.dirty = false;
         self.dirty_since = None;
         write_text_atomic(&self.state_path, &self.eq.to_json_pretty())?;
@@ -995,6 +1015,57 @@ mod tests {
         let output = reloaded.compose_config();
         assert!(output.contains("# Headphone target: Test Speaker — ASR (asr)\r\n"));
         assert!(output.contains("Filter 1: ON PK Fc 1000 Hz Gain -1.5 dB Q 4.3"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn room_bypass_eq_omits_main_curve_but_keeps_room_and_correction() {
+        let _lock = lock_shared_tests();
+        let _public = SharedPublicGuard::new("room-bypass-eq");
+        let root = std::env::temp_dir().join(format!("lyra-studio-bypass-{}", unique_suffix()));
+        let config = root.join("config.txt");
+        let data = root.join("data");
+        let mut studio = Studio::new(Some(config.clone()), Some(data.clone()), true).expect("studio init");
+        studio.eq = EqState::normalize_from_value(&serde_json::json!({
+            "preamp": -2.0,
+            "curveMode": "biquad",
+            "bands": [{"type": "PK", "frequency": 777.0, "gain": 3.0, "q": 1.5, "enabled": true}]
+        }));
+        studio.set_headphone_correction(Some(HeadphoneCorrection {
+            id: "test".to_string(),
+            name: "Test".to_string(),
+            source: "Test".to_string(),
+            preamp_db: -1.0,
+            bands: vec![crate::dsp::Band::new("PK", 1234.0, -2.0, 1.0)],
+            kind: "autoeq".to_string(),
+            target: String::new(),
+            target_id: String::new(),
+            room_signature: String::new(),
+            woofer: None,
+        }));
+        studio.set_room_applied(true).expect("apply room");
+        let normal = studio.compose_config();
+        assert!(normal.contains("Fc 777 Hz"));
+        assert!(normal.contains("DynamicConvolution: LyraEQRoom"));
+        assert!(normal.contains("Fc 1234 Hz"));
+
+        studio.set_room_bypass_eq(true);
+        let bypassed = studio.compose_config();
+        assert!(bypassed.contains("# Room Simulator EQ bypass is ON: main EQ curve omitted"));
+        assert!(!bypassed.contains("Fc 777 Hz"));
+        assert!(!bypassed.contains("Preamp: -2"));
+        assert!(bypassed.contains("DynamicConvolution: LyraEQRoom"));
+        assert!(bypassed.contains("# Headphone correction: Test (Test)"));
+        assert!(bypassed.contains("Fc 1234 Hz"));
+        studio.flush_now().expect("flush bypassed");
+        let saved: Value = serde_json::from_str(&fs::read_to_string(&studio.room_applied_path).unwrap()).unwrap();
+        assert_eq!(saved.get("bypassEq").and_then(Value::as_bool), Some(true));
+        let reloaded = Studio::new(Some(config), Some(data), true).expect("reload");
+        assert_eq!(reloaded.room_bypass_eq, true);
+        studio.set_room_bypass_eq(false);
+        let restored = studio.compose_config();
+        assert!(restored.contains("Fc 777 Hz"));
+        assert!(!restored.contains("# Room Simulator EQ bypass is ON"));
         let _ = fs::remove_dir_all(&root);
     }
 

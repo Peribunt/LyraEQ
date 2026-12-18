@@ -56,6 +56,13 @@ room centre and speakers A/B symmetrically in front at 25%/75% width and 25%
 depth; resizing width, depth, or height restores this layout while preserving
 listener facing, speaker gain, polarity, and height.
 
+Up to four movable woofers (`woofers`, displayed as **WF**, **WF2**, ...) can be
+added alongside A/B. Each woofer has x/y/z, gain and polarity like a main
+speaker, appears as a draggable source in the top-down plan and 3D view, and is
+merged with A/B in BRIR synthesis, reflection summaries, room-aware headphone
+correction targets, and the live room engine. In live stereo processing woofers
+receive the mono `(L+R)/2` sum while A/B continue to receive left/right.
+
 ### Anthropometry and ear resonance
 
 The listener uses average adult anthropometric constants: head width 0.155 m,
@@ -89,8 +96,9 @@ speaker × image-source path × ear with windowed-sinc fractional delay,
 1/d spreading, per-wall frequency-dependent absorption, speaker gain/polarity,
 light base ear resonance, directional pinna cue, head shadow, and a
 deterministic diffuse late tail shaped by RT60. The synthesis is normalized to
-avoid clipping. `synthesizeRoomSpeakerResponses()` produces one stereo ear pair
-per speaker for 4-channel convolution with energy/response normalization.
+avoid clipping. All room sources (A, B and any WF woofers) are synthesized;
+`synthesizeRoomSpeakerResponses()` produces one stereo ear pair per source with
+energy/response normalization.
 Synthesis stays in f64 and uses runtime-dispatched AVX-512/AVX2/scalar kernels
 in `room_simd.rs` (FIR shaping, path accumulation, tail biquads, DIF/DIT FFTs,
 complex multiply and magnitude extraction); all ISA paths are bit-identical.
@@ -106,15 +114,19 @@ single active directive: `DynamicConvolution: LyraEQRoom` (or
 enabled). There are no `Copy:`/`Channel:` routing lines, per-sample-rate
 branches, or WAV filenames. Equalizer APO remains responsible for EQ and curves;
 the C++ `DynamicConvolutionFilter` is a direct real-time room renderer rather
-than a BRIR-convolution player. It takes stereo `L`/`R` (driving speakers A/B),
-renders binaural output internally, and reduces the filter chain to stereo
-`L`/`R`.
+than a BRIR-convolution player. It takes stereo `L`/`R` (A/B drive left/right,
+WF woofers receive the mono sum), renders binaural output internally for all
+active sources, and reduces the filter chain to stereo `L`/`R`. The generated
+config can optionally bypass the main EQ curve while the room circuit is
+applied (`bypassEq` in `room-applied.json`), keeping room simulation and
+headphone correction filters active.
 
 Room changes no longer synthesize BRIRs or rewrite config. Whenever the room
 state changes, Studio publishes a compact 512-byte snapshot to
 `%PUBLIC%\LyraEQ\room-params-v2.bin` (NULL DACL; room dimensions, temperature,
 per-wall/floor/ceiling 7-band absorption, reflection order/time, listener
-x/y/facing, and both speakers' x/y/z/gain/polarity) using a seqlock. The APO filter polls that
+x/y/facing, both speakers' x/y/z/gain/polarity, and up to four extra WF
+woofers with their active count) using a seqlock. The APO filter polls that
 snapshot every 64-sample control block and smooths geometry (~8 ms) and path
 parameters (~6 ms), so dragging the listener, head orientation, or speakers
 updates audio continuously with minimal latency and no bank rebuilds.

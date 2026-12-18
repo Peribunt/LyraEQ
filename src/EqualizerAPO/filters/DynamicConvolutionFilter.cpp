@@ -69,8 +69,11 @@ namespace
 	const double PINNA_REAR_GAIN_DB = 1.8;
 	const double PINNA_FRONT_LOG_WIDTH = 0.28;
 	const double PINNA_REAR_LOG_WIDTH = 0.24;
-	const int ROOM_SPEAKERS = 2;
+	const int ROOM_MAIN_SPEAKERS = 2;
+	const int ROOM_EXTRA_SPEAKERS = 4;
+	const int ROOM_SPEAKERS = ROOM_MAIN_SPEAKERS + ROOM_EXTRA_SPEAKERS;
 	const int ROOM_EARS = 2;
+	const int ROOM_TAIL_CHANNELS = ROOM_SPEAKERS * ROOM_EARS;
 	const int FDN_LINES = 8;
 	const double ROOM_PI = 3.14159265358979323846;
 	const double EAR_HEIGHT_M = 1.2;
@@ -113,14 +116,16 @@ struct ROOM_PARAMS_SHARED
 	volatile FLOAT ListenerX;
 	volatile FLOAT ListenerY;
 	volatile FLOAT ListenerFacingDeg;
-	ROOM_SPEAKER_SHARED Speaker[ROOM_SPEAKERS];
+	ROOM_SPEAKER_SHARED Speaker[ROOM_MAIN_SPEAKERS];
 	volatile FLOAT LeftWallAbsorption[ROOM_BAND_COUNT];
 	volatile FLOAT FloorAbsorption[ROOM_BAND_COUNT];
 	volatile FLOAT CeilingAbsorption[ROOM_BAND_COUNT];
 	volatile FLOAT RightWallAbsorption[ROOM_BAND_COUNT];
 	volatile FLOAT FrontWallAbsorption[ROOM_BAND_COUNT];
 	volatile FLOAT BackWallAbsorption[ROOM_BAND_COUNT];
-	volatile LONG Reserved[63];
+	ROOM_SPEAKER_SHARED ExtraSpeaker[ROOM_EXTRA_SPEAKERS];
+	volatile LONG ExtraSpeakerCount;
+	volatile LONG Reserved[42];
 };
 
 static_assert(sizeof(ROOM_SPEAKER_SHARED) == 20, "room speaker shared layout mismatch");
@@ -133,7 +138,9 @@ static_assert(offsetof(ROOM_PARAMS_SHARED, CeilingAbsorption) == 148, "room para
 static_assert(offsetof(ROOM_PARAMS_SHARED, RightWallAbsorption) == 176, "room params right wall absorption offset mismatch");
 static_assert(offsetof(ROOM_PARAMS_SHARED, FrontWallAbsorption) == 204, "room params front wall absorption offset mismatch");
 static_assert(offsetof(ROOM_PARAMS_SHARED, BackWallAbsorption) == 232, "room params back wall absorption offset mismatch");
-static_assert(offsetof(ROOM_PARAMS_SHARED, Reserved) == 260, "room params reserved offset mismatch");
+static_assert(offsetof(ROOM_PARAMS_SHARED, ExtraSpeaker) == 260, "room params extra speaker offset mismatch");
+static_assert(offsetof(ROOM_PARAMS_SHARED, ExtraSpeakerCount) == 340, "room params extra speaker count offset mismatch");
+static_assert(offsetof(ROOM_PARAMS_SHARED, Reserved) == 344, "room params reserved offset mismatch");
 
 namespace
 {
@@ -187,6 +194,7 @@ namespace
 		double listenerX;
 		double listenerY;
 		double listenerFacingDeg;
+		int speakerCount;
 		double speakerX[ROOM_SPEAKERS];
 		double speakerY[ROOM_SPEAKERS];
 		double speakerZ[ROOM_SPEAKERS];
@@ -201,6 +209,7 @@ namespace
 	static RoomParams defaultRoomParams()
 	{
 		RoomParams params;
+		memset(&params, 0, sizeof(params));
 		params.width = 5.0;
 		params.depth = 4.0;
 		params.height = 2.7;
@@ -210,6 +219,7 @@ namespace
 		params.listenerX = 2.5;
 		params.listenerY = 2.0;
 		params.listenerFacingDeg = 0.0;
+		params.speakerCount = ROOM_MAIN_SPEAKERS;
 		params.speakerX[0] = 1.25;
 		params.speakerY[0] = 1.0;
 		params.speakerZ[0] = 1.2;
@@ -220,6 +230,14 @@ namespace
 		params.speakerZ[1] = 1.2;
 		params.speakerGainDb[1] = 0.0;
 		params.speakerPolarity[1] = 1.0;
+		for (int speaker = ROOM_MAIN_SPEAKERS; speaker < ROOM_SPEAKERS; speaker++)
+		{
+			params.speakerX[speaker] = 2.5;
+			params.speakerY[speaker] = 1.0;
+			params.speakerZ[speaker] = 0.3;
+			params.speakerGainDb[speaker] = 0.0;
+			params.speakerPolarity[speaker] = 1.0;
+		}
 		for (int wall = 0; wall < 4; wall++)
 		{
 			for (int i = 0; i < ROOM_BAND_COUNT; i++)
@@ -381,6 +399,11 @@ public:
 		return true;
 	}
 
+	unsigned activeChannelCount() const
+	{
+		return channelCount;
+	}
+
 	void processChannel(unsigned channel, const float* input, float* output, unsigned frameCount)
 	{
 		if (filters == NULL || channel >= channelCount || frameCount == 0)
@@ -491,7 +514,7 @@ namespace
 	static bool generateTailChannels(
 		const RoomParams& params,
 		double sampleRate,
-		std::vector<float> outputChannels[4],
+		std::vector<float> outputChannels[ROOM_TAIL_CHANNELS],
 		unsigned& outputLength
 		)
 	{
@@ -563,7 +586,8 @@ namespace
 		}
 
 		const unsigned fadeSamples = max(1u, min((unsigned)llround(sampleRate * 0.01), max(1u, tailLength / 4)));
-		for (int speaker = 0; speaker < ROOM_SPEAKERS; speaker++)
+		const int activeSpeakers = max(ROOM_MAIN_SPEAKERS, min(params.speakerCount, ROOM_SPEAKERS));
+		for (int speaker = 0; speaker < activeSpeakers; speaker++)
 		{
 			const uint32_t salt = ((uint32_t)(speaker + 1) * 0x13579bdfu) & 0x7fffffffu;
 			const uint32_t seeds[2] = { 0x1a2b3c4du + salt, 0x5e6f7a8bu + salt };
@@ -635,7 +659,7 @@ namespace
 		snapshot.listenerY = clampDouble(finiteFloat(sharedHeader->ListenerY, 2.0f), 0.0, snapshot.depth);
 		snapshot.listenerFacingDeg = clampDouble(finiteFloat(sharedHeader->ListenerFacingDeg, 0.0f), -360.0, 720.0);
 		const RoomParams speakerDefaults = defaultRoomParams();
-		for (int speaker = 0; speaker < ROOM_SPEAKERS; speaker++)
+		for (int speaker = 0; speaker < ROOM_MAIN_SPEAKERS; speaker++)
 		{
 			snapshot.speakerX[speaker] = clampDouble(finiteFloat(sharedHeader->Speaker[speaker].X, (float)speakerDefaults.speakerX[speaker]), 0.0, snapshot.width);
 			snapshot.speakerY[speaker] = clampDouble(finiteFloat(sharedHeader->Speaker[speaker].Y, (float)speakerDefaults.speakerY[speaker]), 0.0, snapshot.depth);
@@ -643,6 +667,21 @@ namespace
 			snapshot.speakerGainDb[speaker] = clampDouble(finiteFloat(sharedHeader->Speaker[speaker].GainDb, 0.0f), -24.0, 24.0);
 			snapshot.speakerPolarity[speaker] = sharedHeader->Speaker[speaker].Polarity < 0 ? -1.0 : 1.0;
 		}
+		const int extraCount = (int)clampDouble((double)sharedHeader->ExtraSpeakerCount, 0.0, (double)ROOM_EXTRA_SPEAKERS);
+		for (int extra = 0; extra < ROOM_EXTRA_SPEAKERS; extra++)
+		{
+			const int speaker = ROOM_MAIN_SPEAKERS + extra;
+			volatile ROOM_SPEAKER_SHARED* source = &sharedHeader->ExtraSpeaker[extra];
+			const float fallbackX = (float)speakerDefaults.speakerX[speaker];
+			const float fallbackY = (float)speakerDefaults.speakerY[speaker];
+			const float fallbackZ = (float)speakerDefaults.speakerZ[speaker];
+			snapshot.speakerX[speaker] = clampDouble(finiteFloat(source->X, fallbackX), 0.0, snapshot.width);
+			snapshot.speakerY[speaker] = clampDouble(finiteFloat(source->Y, fallbackY), 0.0, snapshot.depth);
+			snapshot.speakerZ[speaker] = clampDouble(finiteFloat(source->Z, fallbackZ), 0.0, snapshot.height);
+			snapshot.speakerGainDb[speaker] = clampDouble(finiteFloat(source->GainDb, 0.0f), -24.0, 24.0);
+			snapshot.speakerPolarity[speaker] = source->Polarity < 0 ? -1.0 : 1.0;
+		}
+		snapshot.speakerCount = ROOM_MAIN_SPEAKERS + extraCount;
 		for (int band = 0; band < ROOM_BAND_COUNT; band++)
 		{
 			snapshot.wallAbsorption[0][band] = clampDouble(finiteFloat(sharedHeader->LeftWallAbsorption[band], 0.1f), 0.001, 0.99);
@@ -691,6 +730,7 @@ struct DynamicConvolutionFilter::Engine
 	unsigned historyMask;
 	std::vector<float> historyLeft;
 	std::vector<float> historyRight;
+	std::vector<float> historyMono;
 	unsigned long long historyWritePos;
 
 	ImageCell cells[MAX_IMAGE_CELLS];
@@ -729,6 +769,7 @@ struct DynamicConvolutionFilter::Engine
 	unsigned tailFadeLength;
 	unsigned tailFadePos;
 	std::vector<float> tailChannelScratch;
+	std::vector<float> tailMonoScratch;
 	std::vector<float> tailCurrentLeft;
 	std::vector<float> tailCurrentRight;
 	std::vector<float> tailNextLeft;
@@ -953,6 +994,7 @@ DynamicConvolutionFilter::Engine::Engine(float sampleRateInput, unsigned maxFram
 	historyMask = capacity - 1;
 	historyLeft.assign(capacity, 0.0f);
 	historyRight.assign(capacity, 0.0f);
+	historyMono.assign(capacity, 0.0f);
 
 	// Ear-resonance FIR (equivalent to the Rust room preview ear curve, made causal).
 	const unsigned earHalfRaw = (unsigned)llround(32.0 * (double)sampleRate / 48000.0);
@@ -1031,6 +1073,7 @@ DynamicConvolutionFilter::Engine::Engine(float sampleRateInput, unsigned maxFram
 	if (tailFadeLength < 1)
 		tailFadeLength = 1;
 	tailChannelScratch.assign((size_t)4 * maxFrameCount, 0.0f);
+	tailMonoScratch.assign(maxFrameCount, 0.0f);
 	tailCurrentLeft.assign(maxFrameCount, 0.0f);
 	tailCurrentRight.assign(maxFrameCount, 0.0f);
 	tailNextLeft.assign(maxFrameCount, 0.0f);
@@ -1115,18 +1158,20 @@ void DynamicConvolutionFilter::Engine::retireTail(TailConvolutionBank* bank)
 
 TailConvolutionBank* DynamicConvolutionFilter::Engine::buildTailBank(const RoomParams& params)
 {
-	std::vector<float> channels[4];
+	std::vector<float> channels[ROOM_TAIL_CHANNELS];
 	unsigned length = 0;
 	if (!generateTailChannels(params, (double)sampleRate, channels, length))
 		return NULL;
 
-	float* pointers[4];
-	for (int channel = 0; channel < 4; channel++)
+	const int activeSpeakers = max(ROOM_MAIN_SPEAKERS, min(params.speakerCount, ROOM_SPEAKERS));
+	const int activeChannels = activeSpeakers * ROOM_EARS;
+	float* pointers[ROOM_TAIL_CHANNELS] = { NULL };
+	for (int channel = 0; channel < activeChannels; channel++)
 		pointers[channel] = channels[channel].data();
 	TailConvolutionBank* bank = new (std::nothrow) TailConvolutionBank();
 	if (bank == NULL)
 		return NULL;
-	if (!bank->initialize(maxFrameCount, pointers, 4, length, 4))
+	if (!bank->initialize(maxFrameCount, pointers, activeChannels, length, activeChannels))
 	{
 		delete bank;
 		return NULL;
@@ -1136,6 +1181,8 @@ TailConvolutionBank* DynamicConvolutionFilter::Engine::buildTailBank(const RoomP
 
 static bool tailShapeMatches(const RoomParams& a, const RoomParams& b)
 {
+	if (a.speakerCount != b.speakerCount)
+		return false;
 	if (fabs(a.width - b.width) > 1e-4 || fabs(a.depth - b.depth) > 1e-4 || fabs(a.height - b.height) > 1e-4
 		|| fabs(a.temperatureC - b.temperatureC) > 1e-3 || fabs(a.maxReflectionTimeMs - b.maxReflectionTimeMs) > 1e-3)
 		return false;
@@ -1229,20 +1276,29 @@ void DynamicConvolutionFilter::Engine::processTailBank(
 {
 	if (bank == NULL || frameCount == 0)
 		return;
-	float* channel0 = tailChannelScratch.data();
-	float* channel1 = channel0 + maxFrameCount;
-	float* channel2 = channel1 + maxFrameCount;
-	float* channel3 = channel2 + maxFrameCount;
-	bank->processChannel(0, inLeft, channel0, frameCount);
-	bank->processChannel(1, inLeft, channel1, frameCount);
-	bank->processChannel(2, inRight, channel2, frameCount);
-	bank->processChannel(3, inRight, channel3, frameCount);
-	const float gainA = tailGain[0];
-	const float gainB = tailGain[1];
-	for (unsigned i = 0; i < frameCount; i++)
+	memset(outLeft, 0, frameCount * sizeof(float));
+	memset(outRight, 0, frameCount * sizeof(float));
+	const unsigned bankSpeakers = bank->activeChannelCount() / ROOM_EARS;
+	const unsigned activeSpeakers = (unsigned)max(0, min(smoothParams.speakerCount, (int)bankSpeakers));
+	const bool needMono = activeSpeakers > ROOM_MAIN_SPEAKERS;
+	if (needMono)
 	{
-		outLeft[i] = gainA * channel0[i] + gainB * channel2[i];
-		outRight[i] = gainA * channel1[i] + gainB * channel3[i];
+		for (unsigned i = 0; i < frameCount; i++)
+			tailMonoScratch[i] = 0.5f * (inLeft[i] + inRight[i]);
+	}
+	float* channelLeft = tailChannelScratch.data();
+	float* channelRight = channelLeft + maxFrameCount;
+	for (unsigned speaker = 0; speaker < activeSpeakers; speaker++)
+	{
+		const float* input = speaker == 0 ? inLeft : (speaker == 1 ? inRight : tailMonoScratch.data());
+		bank->processChannel(speaker * ROOM_EARS, input, channelLeft, frameCount);
+		bank->processChannel(speaker * ROOM_EARS + 1, input, channelRight, frameCount);
+		const float gain = tailGain[speaker];
+		for (unsigned i = 0; i < frameCount; i++)
+		{
+			outLeft[i] += gain * channelLeft[i];
+			outRight[i] += gain * channelRight[i];
+		}
 	}
 }
 
@@ -1484,8 +1540,19 @@ void DynamicConvolutionFilter::Engine::updateControl(unsigned chunkFrames, bool 
 		smooth.listenerFacingDeg += facingDelta * geometryAlpha;
 		while (smooth.listenerFacingDeg >= 360.0) smooth.listenerFacingDeg -= 360.0;
 		while (smooth.listenerFacingDeg < 0.0) smooth.listenerFacingDeg += 360.0;
-		for (int speaker = 0; speaker < ROOM_SPEAKERS; speaker++)
+		const int previousSpeakerCount = smooth.speakerCount;
+		smooth.speakerCount = target.speakerCount;
+		for (int speaker = 0; speaker < target.speakerCount; speaker++)
 		{
+			if (speaker >= previousSpeakerCount)
+			{
+				smooth.speakerX[speaker] = target.speakerX[speaker];
+				smooth.speakerY[speaker] = target.speakerY[speaker];
+				smooth.speakerZ[speaker] = target.speakerZ[speaker];
+				smooth.speakerGainDb[speaker] = target.speakerGainDb[speaker];
+				smooth.speakerPolarity[speaker] = target.speakerPolarity[speaker];
+				continue;
+			}
 			smooth.speakerX[speaker] += (target.speakerX[speaker] - smooth.speakerX[speaker]) * geometryAlpha;
 			smooth.speakerY[speaker] += (target.speakerY[speaker] - smooth.speakerY[speaker]) * geometryAlpha;
 			smooth.speakerZ[speaker] += (target.speakerZ[speaker] - smooth.speakerZ[speaker]) * geometryAlpha;
@@ -1548,7 +1615,7 @@ void DynamicConvolutionFilter::Engine::updateControl(unsigned chunkFrames, bool 
 	const double headHfExponent = 14.0 * (hfFrac4k - hfFrac1k);
 	double nearestCenterDistance = 1.0e30;
 
-	for (int speaker = 0; speaker < ROOM_SPEAKERS; speaker++)
+	for (int speaker = 0; speaker < smooth.speakerCount; speaker++)
 	{
 		const double speakerGain = pow(10.0, smooth.speakerGainDb[speaker] / 20.0) * smooth.speakerPolarity[speaker];
 		const double sourceX = smooth.speakerX[speaker];
@@ -1669,7 +1736,7 @@ void DynamicConvolutionFilter::Engine::updateControl(unsigned chunkFrames, bool 
 	}
 
 	// Tail level: same 25% energy ratio relative to each speaker's early response as the 0.0.8 synth.
-	for (int speaker = 0; speaker < ROOM_SPEAKERS; speaker++)
+	for (int speaker = 0; speaker < smooth.speakerCount; speaker++)
 	{
 		double earlyEnergy = 0.0;
 		for (int ear = 0; ear < ROOM_EARS; ear++)
@@ -1695,6 +1762,8 @@ void DynamicConvolutionFilter::Engine::updateControl(unsigned chunkFrames, bool 
 		else
 			tailGain[speaker] += (target - tailGain[speaker]) * (float)fdnAlpha;
 	}
+	for (int speaker = smooth.speakerCount; speaker < ROOM_SPEAKERS; speaker++)
+		tailGain[speaker] = 0.0f;
 }
 
 void DynamicConvolutionFilter::Engine::processChunk(
@@ -1734,12 +1803,13 @@ void DynamicConvolutionFilter::Engine::processChunk(
 		const unsigned index = (unsigned)((chunkStart + (unsigned long long)i) & (unsigned long long)historyMask);
 		historyLeft[index] = inputLeft[i];
 		historyRight[index] = inputRight[i];
+		historyMono[index] = 0.5f * (inputLeft[i] + inputRight[i]);
 	}
 
 	// Render the fractional-delay direct and early-reflection image paths.
-	for (int speaker = 0; speaker < ROOM_SPEAKERS; speaker++)
+	for (int speaker = 0; speaker < smoothParams.speakerCount; speaker++)
 	{
-		const float* ring = speaker == 0 ? historyLeft.data() : historyRight.data();
+		const float* ring = speaker == 0 ? historyLeft.data() : (speaker == 1 ? historyRight.data() : historyMono.data());
 		for (int ear = 0; ear < ROOM_EARS; ear++)
 		{
 			float* early = ear == 0 ? earlyLeft : earlyRight;
@@ -2164,7 +2234,7 @@ vector<wstring> DynamicConvolutionFilter::initialize(float sampleRate, unsigned 
 			header->ListenerX = (float)defaults.listenerX;
 			header->ListenerY = (float)defaults.listenerY;
 			header->ListenerFacingDeg = (float)defaults.listenerFacingDeg;
-			for (int speaker = 0; speaker < ROOM_SPEAKERS; speaker++)
+			for (int speaker = 0; speaker < ROOM_MAIN_SPEAKERS; speaker++)
 			{
 				header->Speaker[speaker].X = (float)defaults.speakerX[speaker];
 				header->Speaker[speaker].Y = (float)defaults.speakerY[speaker];
@@ -2172,6 +2242,16 @@ vector<wstring> DynamicConvolutionFilter::initialize(float sampleRate, unsigned 
 				header->Speaker[speaker].GainDb = (float)defaults.speakerGainDb[speaker];
 				header->Speaker[speaker].Polarity = (LONG)defaults.speakerPolarity[speaker];
 			}
+			for (int extra = 0; extra < ROOM_EXTRA_SPEAKERS; extra++)
+			{
+				const int speaker = ROOM_MAIN_SPEAKERS + extra;
+				header->ExtraSpeaker[extra].X = (float)defaults.speakerX[speaker];
+				header->ExtraSpeaker[extra].Y = (float)defaults.speakerY[speaker];
+				header->ExtraSpeaker[extra].Z = (float)defaults.speakerZ[speaker];
+				header->ExtraSpeaker[extra].GainDb = (float)defaults.speakerGainDb[speaker];
+				header->ExtraSpeaker[extra].Polarity = (LONG)defaults.speakerPolarity[speaker];
+			}
+			header->ExtraSpeakerCount = 0;
 			for (int band = 0; band < ROOM_BAND_COUNT; band++)
 			{
 				header->LeftWallAbsorption[band] = (float)defaults.wallAbsorption[0][band];
@@ -2181,7 +2261,7 @@ vector<wstring> DynamicConvolutionFilter::initialize(float sampleRate, unsigned 
 				header->FloorAbsorption[band] = (float)defaults.floorAbsorption[band];
 				header->CeilingAbsorption[band] = (float)defaults.ceilingAbsorption[band];
 			}
-			for (int i = 0; i < 63; i++)
+			for (int i = 0; i < 42; i++)
 				header->Reserved[i] = 0;
 			MemoryBarrier();
 			InterlockedExchange(&header->Version, ROOM_PARAMS_VERSION);

@@ -416,18 +416,37 @@ pub fn generate_curve_config(state: &EqState) -> String {
     format!("{}\r\n", lines.join("\r\n"))
 }
 
-/// Generate the Equalizer APO configuration for an EQ state (without room block).
-pub fn generate_config(state: &EqState) -> String {
-    let mut lines: Vec<String> = vec![
+fn config_header_lines() -> Vec<String> {
+    vec![
         "# Lyra EQ".to_string(),
         "# Generated file. Manual edits may be replaced by Lyra EQ.".to_string(),
         "# One-time pre-Lyra EQ backup suffix: .eapo-studio-backup".to_string(),
-    ];
+    ]
+}
+
+/// Generate the Equalizer APO configuration for an EQ state (without room block).
+pub fn generate_config(state: &EqState) -> String {
+    let mut lines = config_header_lines();
     if state.bypass {
         lines.push("# Lyra EQ bypass is ON: audio passes without Lyra EQ filters or preamp.".to_string());
         return format!("{}\r\n", lines.join("\r\n"));
     }
     append_curve_lines(state, &mut lines);
+    format!("{}\r\n", lines.join("\r\n"))
+}
+
+/// Generate a header-only configuration when the main EQ curve is bypassed
+/// while room simulation remains active.
+pub fn generate_config_without_curve(state: &EqState) -> String {
+    let mut lines = config_header_lines();
+    if state.bypass {
+        lines.push("# Lyra EQ bypass is ON: audio passes without Lyra EQ filters or preamp.".to_string());
+    } else {
+        lines.push(
+            "# Room Simulator EQ bypass is ON: main EQ curve omitted; room circuit and headphone correction remain active."
+                .to_string(),
+        );
+    }
     format!("{}\r\n", lines.join("\r\n"))
 }
 

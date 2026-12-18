@@ -86,11 +86,25 @@ Speaker-target headphone matching is exposed through `speakers.catalog`
 measurements), `speakers.curve` (downloads/caches the selected on-axis FR
 curve), and `speakers.match` (combines the headphone FR, the measured speaker
 on-axis curve, and the current Room Simulator pair's binaural response at the
-listener; optionally applies the resulting correction). Speaker matching also
-supports an optional virtual woofer in the room simulation (`addWoofer`,
-`crossoverHz` 40..300 Hz, `wooferGainDb` -18..+12 dB): a front-center floor
-subwoofer is synthesized in the current room and crossed over with the
-high-passed main pair so targets retain bass when a measured speaker rolls off.
+listener; optionally applies the resulting correction). Room `RoomState` now supports up to four movable `woofers` (labelled `WF`,
+`WF2`, ... in the UI) alongside main speakers A/B. Woofers participate in
+offline BRIR synthesis, reflection summaries, the published 512-byte live room
+snapshot and the C++ `DynamicConvolution` room engine (where they receive the
+mono L/R sum and merge with the room output). `room.add_woofer` and
+`room.remove_woofer` manage them, and `RoomState.woofers` round-trips through
+`room.set`/`room.get` and saved rooms.
+Speaker matching uses the actual room woofers when present (`addWoofer`,
+`crossoverHz` 40..300 Hz, `wooferGainDb` -18..+12 dB): the main group is
+high-passed and the summed room woofers are low-passed with a complementary
+second-order crossover so targets retain bass when a measured speaker rolls
+off. If `addWoofer` is requested with no room woofers, the backend falls back
+to a virtual front-center floor woofer for API compatibility.
+
+Room simulation includes a persisted **Bypass EQ curve for room simulation**
+option (`room.set_bypass_eq`; stored as `bypassEq` in `room-applied.json`).
+When enabled and the room circuit is applied, the generated APO config omits
+the main EQ bands and preamp while keeping the room circuit and headphone
+correction filters active, so the correction is unaffected by the EQ curve.
 Speaker data is cached under `<data-dir>/speaker-curves/`. The resulting
 correction persists through the same `headphone-correction.json` file and
 carries `kind: "speaker"`, the target speaker ID/name, woofer settings and a

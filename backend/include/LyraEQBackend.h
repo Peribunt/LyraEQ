@@ -121,6 +121,9 @@ LYRA_BACKEND_API void lyra_studio_destroy(LyraStudio* studio);
  *  room.set_applied             payload: true | {"applied":true}
  *  room.set_original_mix        payload: {"enabled":false,"db":-6.0}
  *  room.set_preamp              payload: -6.0 | {"db":-6.0}
+ *  room.set_bypass_eq           payload: true | {"enabled":true}
+ *  room.add_woofer              append a movable WF woofer source (max 4)
+ *  room.remove_woofer           payload: 0 | {"index":0}
  *  config.compose               full Equalizer APO config
  *  config.preview               EQ plus room circuit preview
  *  head_tracking.get | head_tracking.set
@@ -131,7 +134,7 @@ LYRA_BACKEND_API void lyra_studio_destroy(LyraStudio* studio);
  *  headphones.clear            -> null
  *  speakers.catalog            payload: {"refresh":false} -> [{id,name,brand,model,measurement,origin,shape,speakerType,displayName}]
  *  speakers.curve              payload: "entry id" | {"entry":{...},"refresh":false} -> measured on-axis FR curve
- *  speakers.match              payload: {"headphone":"id"|{...},"speaker":"id"|{...},"apply":false,"options":{"addWoofer":false,"crossoverHz":80,"wooferGainDb":0}} -> room-aware speaker match (optional virtual room woofer), optionally applied
+ *  speakers.match              payload: {"headphone":"id"|{...},"speaker":"id"|{...},"apply":false,"options":{"addWoofer":false,"crossoverHz":80,"wooferGainDb":0}} -> room-aware speaker match (uses room WF woofers when present), optionally applied
  *  saved_rooms.list | saved_rooms.load | saved_rooms.save | saved_rooms.delete
  *  saved_configs.list | saved_configs.load | saved_configs.save | saved_configs.delete
  *

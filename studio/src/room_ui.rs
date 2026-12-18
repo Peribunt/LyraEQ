@@ -26,10 +26,11 @@ use lyra_eq_backend::room_audio::{
     render_test_stimulus, synthesize_room_response, RoomResponse, SynthOptions,
 };
 use lyra_eq_backend::room_data::{
-    compute_room_metrics, ear_resonance_curve, EarCurve, RoomMetrics, RoomState, UnitSystem,
-    WallSide, EAR_TO_EAR_M, MAX_REFLECTION_ORDER, MAX_REFLECTION_TIME_MS,
-    MAX_ROOM_DIMENSION_M, MAX_ROOM_HEIGHT_M, MAX_TEMPERATURE_C, MATERIALS, MIN_REFLECTION_ORDER,
-    MIN_REFLECTION_TIME_MS, MIN_ROOM_DIMENSION_M, MIN_ROOM_HEIGHT_M, MIN_TEMPERATURE_C,
+    compute_room_metrics, ear_resonance_curve, source_label, EarCurve, RoomMetrics, RoomState,
+    UnitSystem, WallSide, EAR_TO_EAR_M, MAX_REFLECTION_ORDER, MAX_REFLECTION_TIME_MS,
+    MAX_ROOM_DIMENSION_M, MAX_ROOM_HEIGHT_M, MAX_TEMPERATURE_C, MAX_WOOFERS, MATERIALS,
+    MIN_REFLECTION_ORDER, MIN_REFLECTION_TIME_MS, MIN_ROOM_DIMENSION_M, MIN_ROOM_HEIGHT_M,
+    MIN_TEMPERATURE_C,
 };
 use lyra_eq_backend::studio::{play_preview_wav, stop_preview, Studio};
 use eframe::egui;
@@ -96,6 +97,7 @@ enum TopDrag {
     None,
     Listener,
     Speaker(usize),
+    Woofer(usize),
     RoomResize {
         edges: Vec<EdgeSide>,
         base_room: RoomState,
@@ -173,7 +175,6 @@ pub struct RoomUi {
     sp_selected: Option<String>,
     sp_curve: Option<SpeakerCurve>,
     sp_match: Option<SpeakerMatchCurve>,
-    sp_add_woofer: bool,
     sp_woofer_crossover_hz: f64,
     sp_woofer_gain_db: f64,
     audio_status: String,
@@ -216,7 +217,6 @@ impl RoomUi {
             sp_selected: None,
             sp_curve: None,
             sp_match: None,
-            sp_add_woofer: false,
             sp_woofer_crossover_hz: 80.0,
             sp_woofer_gain_db: 0.0,
             audio_status: "Idle".to_string(),
@@ -948,7 +948,7 @@ impl RoomUi {
             card(ui, |ui| {
                 ui.label(heading_text("Room geometry and sources", 15.0, text_header()));
                 ui.label(body_text(
-                    "Drag room edges/corners to resize (resets listener to centre and speakers to symmetric defaults); drag A/B or the listener on the plan. Right-click a wall in the plan or 3D view to assign its material.",
+                    "Drag room edges/corners to resize (resets listener to centre and speakers to symmetric defaults); drag A/B, WF or the listener on the plan. Right-click a wall in the plan or 3D view to assign its material.",
                     10.5,
                     text_faint(),
                 ));
@@ -1249,6 +1249,151 @@ impl RoomUi {
                         }
                     }
                 });
+                ui.add_space(10.0);
+                let mut add_woofer = false;
+                let mut remove_woofer: Option<usize> = None;
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(heading_text("Woofers (WF)", 12.0, text_header()));
+                    ui.add_space(4.0);
+                    ui.add_enabled_ui(studio.room.woofers.len() < MAX_WOOFERS, |ui| {
+                        if styled_button(ui, "Add woofer", ButtonKind::Normal, false).clicked() {
+                            add_woofer = true;
+                        }
+                    });
+                    ui.label(body_text(
+                        format!("{}/{}", studio.room.woofers.len(), MAX_WOOFERS),
+                        10.0,
+                        text_faint(),
+                    ));
+                });
+                if add_woofer && studio.room.add_woofer() {
+                    studio.mark_dirty();
+                }
+                if studio.room.woofers.is_empty() {
+                    ui.label(body_text(
+                        "No woofers. Added woofers become movable WF sources mixed with A/B in the room simulation.",
+                        10.5,
+                        text_faint(),
+                    ));
+                }
+                for index in 0..studio.room.woofers.len() {
+                    let mut woofer = studio.room.woofers[index].clone();
+                    let before = woofer.clone();
+                    let label = woofer_label(index);
+                    ui.add_space(6.0);
+                    egui::Frame::new()
+                        .fill(surface_soft())
+                        .stroke(Stroke::new(1.0, border()))
+                        .corner_radius(8)
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.label(heading_text(format!("{} · Woofer", label), 12.0, warning()));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if styled_button(ui, "Remove", ButtonKind::Danger, false).clicked() {
+                                        remove_woofer = Some(index);
+                                    }
+                                });
+                            });
+                            let content_width = ui.available_width().max(120.0);
+                            let half = ((content_width - 8.0) / 2.0).max(70.0);
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.set_width(half);
+                                    field_label(ui, "Gain (dB)");
+                                    styled_drag_value(ui, &mut woofer.gain_db, -24.0..=24.0, 0.5, 1, half);
+                                });
+                                ui.vertical(|ui| {
+                                    ui.set_width(half);
+                                    field_label(ui, "Polarity");
+                                    egui::ComboBox::from_id_salt(("room_woofer_polarity", index))
+                                        .selected_text(if woofer.polarity == -1 { "Invert" } else { "Normal" })
+                                        .width(half - 4.0)
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(&mut woofer.polarity, 1, "Normal");
+                                            ui.selectable_value(&mut woofer.polarity, -1, "Invert");
+                                        });
+                                });
+                            });
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.set_width(half);
+                                    let x_initial = units.length_from_meters(woofer.x);
+                                    let mut x_display = x_initial;
+                                    field_label(ui, &format!("X ({})", units.length_symbol()));
+                                    styled_drag_value(
+                                        ui,
+                                        &mut x_display,
+                                        0.0..=units.length_from_meters(studio.room.width.max(0.1)),
+                                        units.length_from_meters(0.05),
+                                        2,
+                                        half,
+                                    );
+                                    if x_display != x_initial {
+                                        woofer.x = units.length_to_meters(x_display);
+                                    }
+                                });
+                                ui.vertical(|ui| {
+                                    ui.set_width(half);
+                                    let y_initial = units.length_from_meters(woofer.y);
+                                    let mut y_display = y_initial;
+                                    field_label(ui, &format!("Y ({})", units.length_symbol()));
+                                    styled_drag_value(
+                                        ui,
+                                        &mut y_display,
+                                        0.0..=units.length_from_meters(studio.room.depth.max(0.1)),
+                                        units.length_from_meters(0.05),
+                                        2,
+                                        half,
+                                    );
+                                    if y_display != y_initial {
+                                        woofer.y = units.length_to_meters(y_display);
+                                    }
+                                });
+                            });
+                            ui.add_space(6.0);
+                            let z_initial = units.length_from_meters(woofer.z);
+                            let mut z_display = z_initial;
+                            field_label(ui, &format!("Height ({})", units.length_symbol()));
+                            styled_drag_value(
+                                ui,
+                                &mut z_display,
+                                0.0..=units.length_from_meters(studio.room.height.max(0.1)),
+                                units.length_from_meters(0.05),
+                                2,
+                                content_width,
+                            );
+                            if z_display != z_initial {
+                                woofer.z = units.length_to_meters(z_display);
+                            }
+                            ui.add_space(6.0);
+                            ui.label(body_text(
+                                format!(
+                                    "{} · x {} · y {} · z {} · gain {:.1} dB",
+                                    label,
+                                    format_length(units, woofer.x, 2),
+                                    format_length(units, woofer.y, 2),
+                                    format_length(units, woofer.z, 2),
+                                    woofer.gain_db
+                                ),
+                                11.0,
+                                text_soft(),
+                            ));
+                        });
+                    if woofer != before {
+                        studio.room.woofers[index] = woofer;
+                        studio.room = studio.room.normalized();
+                        studio.mark_dirty();
+                    }
+                }
+                if let Some(index) = remove_woofer {
+                    if studio.room.remove_woofer(index) {
+                        studio.mark_dirty();
+                    }
+                }
             });
             ui.add_space(16.0);
             self.ui_head_tracking(ui, studio, calibration_space);
@@ -1281,7 +1426,7 @@ impl RoomUi {
                 });
                 ui.add_space(4.0);
                 ui.label(body_text(
-                    "Drag background: orbit · Wheel: zoom · Shift+drag: rotate room · Ctrl+drag: roll · Drag W/D/H handles to resize · Drag speaker icons vertically to set height · Right-click a wall to set its material",
+                    "Drag background: orbit · Wheel: zoom · Shift+drag: rotate room · Ctrl+drag: roll · Drag W/D/H handles to resize · Drag A/B/WF icons vertically to set height · Right-click a wall to set its material",
                     10.5,
                     text_faint(),
                 ));
@@ -1337,6 +1482,7 @@ impl RoomUi {
                 match hit_test_top_down(lx, ly, width, height, &studio.room, None) {
                     HitTopDown::Listener => self.top_drag = TopDrag::Listener,
                     HitTopDown::Speaker(index) => self.top_drag = TopDrag::Speaker(index),
+                    HitTopDown::Woofer(index) => self.top_drag = TopDrag::Woofer(index),
                     HitTopDown::RoomResize(edges) => {
                         let layout = create_top_down_layout(width, height, &studio.room, None);
                         if layout.scale_px_per_m > 0.0 && layout.room_rect.w > 0.0 && layout.room_rect.h > 0.0 {
@@ -1388,6 +1534,21 @@ impl RoomUi {
                             }
                         }
                         self.top_drag = TopDrag::Speaker(index);
+                    }
+                    TopDrag::Woofer(index) => {
+                        if index < studio.room.woofers.len() {
+                            let layout = create_top_down_layout(width, height, &studio.room, None);
+                            let (rx, ry) = canvas_to_room(&layout, lx, ly);
+                            let x = (rx * 100.0).round() / 100.0;
+                            let y = (ry * 100.0).round() / 100.0;
+                            if studio.room.woofers[index].x != x || studio.room.woofers[index].y != y {
+                                studio.room.woofers[index].x = x;
+                                studio.room.woofers[index].y = y;
+                                studio.room = studio.room.normalized();
+                                studio.mark_dirty();
+                            }
+                        }
+                        self.top_drag = TopDrag::Woofer(index);
                     }
                     TopDrag::RoomResize { edges, base_room, start_scale, start_rect, current_stage } => {
                         if start_scale > 0.0 && start_rect.w > 0.0 && start_rect.h > 0.0 {
@@ -1532,6 +1693,38 @@ impl RoomUi {
                 painter.circle_stroke(position, 8.0, Stroke::new(1.0, Color32::from_rgba_unmultiplied(speaker_rgb[index % 2][0], speaker_rgb[index % 2][1], speaker_rgb[index % 2][2], 90)));
                 painter.text(position, Align2::CENTER_CENTER, if index == 0 { "A" } else { "B" }, FontId::proportional(11.0), color);
             }
+            let woofer_color = warning();
+            for (index, woofer) in layout.room.woofers.iter().enumerate() {
+                let sp = room_to_canvas(&layout, woofer.x, woofer.y);
+                let position = to_screen(sp.0, sp.1);
+                let dx = listener_screen.x - position.x;
+                let dy = listener_screen.y - position.y;
+                let distance = (dx * dx + dy * dy).sqrt();
+                let angle = if distance > 1e-3 { dy.atan2(dx) } else { -std::f32::consts::FRAC_PI_2 };
+                let radius = (distance.min(rect_room.w as f32 * 0.2) * 0.35).clamp(9.0, 40.0);
+                let half = std::f32::consts::FRAC_PI_8;
+                let p1 = Pos2::new(position.x + (angle - half).cos() * radius, position.y + (angle - half).sin() * radius);
+                let p2 = Pos2::new(position.x + (angle + half).cos() * radius, position.y + (angle + half).sin() * radius);
+                painter.add(Shape::convex_polygon(
+                    vec![position, p1, p2],
+                    Color32::from_rgba_unmultiplied(woofer_color.r(), woofer_color.g(), woofer_color.b(), 32),
+                    Stroke::new(1.0, Color32::from_rgba_unmultiplied(woofer_color.r(), woofer_color.g(), woofer_color.b(), 96)),
+                ));
+                painter.circle_filled(position, 12.0, room_floor());
+                painter.circle_stroke(position, 12.0, Stroke::new(2.0, woofer_color));
+                painter.circle_stroke(
+                    position,
+                    7.0,
+                    Stroke::new(1.0, with_alpha(woofer_color, 100)),
+                );
+                painter.text(
+                    position,
+                    Align2::CENTER_CENTER,
+                    woofer_label(index),
+                    FontId::proportional(if index == 0 { 10.0 } else { 8.5 }),
+                    woofer_color,
+                );
+            }
             // Listener head, ears, facing arrow.
             let head_r = ((EAR_TO_EAR_M * 0.5 * layout.scale_px_per_m * 1.5) as f32).clamp(7.0, 18.0);
             let ear_r = (head_r * 0.42).max(2.5);
@@ -1593,7 +1786,9 @@ impl RoomUi {
                         (false, true) => egui::CursorIcon::ResizeVertical,
                         _ => egui::CursorIcon::Default,
                     },
-                    HitTopDown::Speaker(_) | HitTopDown::Listener => egui::CursorIcon::Grab,
+                    HitTopDown::Speaker(_) | HitTopDown::Woofer(_) | HitTopDown::Listener => {
+                        egui::CursorIcon::Grab
+                    }
                     HitTopDown::None => egui::CursorIcon::Default,
                 };
                 ui.ctx().set_cursor_icon(cursor);
@@ -1649,7 +1844,7 @@ impl RoomUi {
                     Hit3D::Speaker(index) => {
                         let (dx, dy) = get_speaker_height_drag_vector(index, &studio.room, &self.view3d, width, height);
                         if (dx * dx + dy * dy).sqrt() > 0.5 {
-                            let base_value = studio.room.speakers.get(index).map(|s| s.z).unwrap_or(0.0);
+                            let base_value = studio.room.source(index).map(|s| s.z).unwrap_or(0.0);
                             self.view_drag = ViewDrag::SpeakerHeight {
                                 index,
                                 base_room: studio.room.clone(),
@@ -1720,7 +1915,7 @@ impl RoomUi {
                             if value != last_value {
                                 new_last = value;
                                 let mut next = base_room.clone();
-                                if let Some(speaker) = next.speakers.get_mut(index) {
+                                if let Some(speaker) = next.source_mut(index) {
                                     speaker.z = value;
                                     let next_room = next.normalized();
                                     if next_room != studio.room {
@@ -1837,7 +2032,7 @@ impl RoomUi {
             painter.circle_filled(base, (speaker.radius as f32 * 0.34).max(2.0), Color32::from_rgba_unmultiplied(speaker.color[0], speaker.color[1], speaker.color[2], 90));
             painter.circle_filled(top, speaker.radius as f32, room_speaker_fill());
             painter.circle_stroke(top, speaker.radius as f32, Stroke::new(2.0, color));
-            painter.text(top, Align2::CENTER_CENTER, speaker.label, FontId::proportional(11.0), color);
+            painter.text(top, Align2::CENTER_CENTER, &speaker.label, FontId::proportional(11.0), color);
         }
         if let Some(listener) = &scene.listener {
             let head = to_screen(listener.head);
@@ -1919,9 +2114,9 @@ impl RoomUi {
         }
     }
 
-    fn speaker_match_options(&self) -> SpeakerMatchOptions {
+    fn speaker_match_options(&self, room: &RoomState) -> SpeakerMatchOptions {
         SpeakerMatchOptions {
-            add_woofer: self.sp_add_woofer,
+            add_woofer: !room.woofers.is_empty(),
             crossover_hz: self.sp_woofer_crossover_hz,
             woofer_gain_db: self.sp_woofer_gain_db,
         }
@@ -1929,7 +2124,7 @@ impl RoomUi {
     }
 
     fn compute_speaker_preview(&mut self, studio: &Studio) -> bool {
-        let options = self.speaker_match_options();
+        let options = self.speaker_match_options(&studio.room);
         let result = match (&self.hp_curve, &self.sp_curve) {
             (Some(headphone), Some(speaker)) => Some(speaker_eq::match_speaker_curves_in_room(
                 headphone,
@@ -1968,7 +2163,6 @@ impl RoomUi {
                         self.sp_selected = Some(target_id);
                     }
                     if let Some(woofer) = &active.woofer {
-                        self.sp_add_woofer = true;
                         self.sp_woofer_crossover_hz = woofer.crossover_hz;
                         self.sp_woofer_gain_db = woofer.gain_db;
                     }
@@ -2005,7 +2199,7 @@ impl RoomUi {
             .map(|correction| correction.room_signature.clone())
             .unwrap_or_default();
         let current_room_signature =
-            speaker_eq::room_signature(&studio.room, &self.speaker_match_options());
+            speaker_eq::room_signature(&studio.room, &self.speaker_match_options(&studio.room));
         let hp_catalog_len = self.hp_catalog.len();
         let sp_catalog_len = self.sp_catalog.len();
         let mode_before = self.hp_target_mode;
@@ -2019,6 +2213,7 @@ impl RoomUi {
         let mut hp_search_clear = false;
         let mut sp_search_clear = false;
         let mut woofer_changed = false;
+        let mut add_woofer_requested = false;
         card(ui, |ui| {
             ui.label(heading_text("Advanced", 15.0, text_header()));
             ui.label(body_text("Headphone correction", 11.0, text_faint()));
@@ -2471,6 +2666,7 @@ impl RoomUi {
                             }
                         }
                         ui.add_space(8.0);
+                        let woofer_count = studio.room.woofers.len();
                         egui::Frame::new()
                             .fill(surface_soft())
                             .stroke(Stroke::new(1.0, border()))
@@ -2478,24 +2674,55 @@ impl RoomUi {
                             .inner_margin(Margin::same(10))
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
-                                if ui
-                                    .checkbox(
-                                        &mut self.sp_add_woofer,
-                                        "Add woofer to room simulation",
-                                    )
-                                    .changed()
-                                {
-                                    woofer_changed = true;
-                                }
-                                ui.label(body_text(
-                                    "Extends bass below a speaker's measured roll-off with a virtual front-center floor woofer and complementary crossover.",
-                                    10.0,
-                                    text_faint(),
-                                ));
-                                if self.sp_add_woofer {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(body_text("ROOM WOOFERS", 9.5, text_faint()));
+                                    ui.add_enabled_ui(woofer_count < MAX_WOOFERS, |ui| {
+                                        if styled_button(
+                                            ui,
+                                            if woofer_count == 0 {
+                                                "Add woofer WF"
+                                            } else {
+                                                "Add another woofer"
+                                            },
+                                            ButtonKind::Normal,
+                                            false,
+                                        )
+                                        .clicked()
+                                        {
+                                            add_woofer_requested = true;
+                                        }
+                                    });
+                                    ui.label(body_text(
+                                        format!("{}/{}", woofer_count, MAX_WOOFERS),
+                                        10.0,
+                                        text_faint(),
+                                    ));
+                                });
+                                if woofer_count == 0 {
+                                    ui.label(body_text(
+                                        "No room woofers. Adding one creates a movable WF source in the room plan and 3D view; it merges with A/B in the room simulation.",
+                                        10.0,
+                                        text_faint(),
+                                    ));
+                                } else {
+                                    let labels: Vec<String> =
+                                        (0..woofer_count).map(woofer_label).collect();
+                                    ui.label(body_text(
+                                        format!(
+                                            "Active room sources merged with A/B: {}",
+                                            labels.join(", ")
+                                        ),
+                                        10.5,
+                                        text_soft(),
+                                    ));
+                                    ui.label(body_text(
+                                        "Move or remove WF sources in Room setup. Crossover shapes the speaker-match target only.",
+                                        10.0,
+                                        text_faint(),
+                                    ));
                                     ui.add_space(4.0);
                                     ui.horizontal(|ui| {
-                                        ui.label(body_text("Crossover", 10.5, text_soft()));
+                                        ui.label(body_text("Target crossover", 10.5, text_soft()));
                                         let response = ui.add(
                                             egui::Slider::new(
                                                 &mut self.sp_woofer_crossover_hz,
@@ -2509,7 +2736,7 @@ impl RoomUi {
                                         }
                                     });
                                     ui.horizontal(|ui| {
-                                        ui.label(body_text("Woofer level", 10.5, text_soft()));
+                                        ui.label(body_text("Woofer trim", 10.5, text_soft()));
                                         let response = ui.add(
                                             egui::Slider::new(
                                                 &mut self.sp_woofer_gain_db,
@@ -2548,7 +2775,7 @@ impl RoomUi {
                                     &matched.correction_db,
                                     "Headphone FR",
                                     if matched.options.add_woofer {
-                                        "Speaker + room + woofer"
+                                        "Speaker + room + WF"
                                     } else {
                                         "Speaker + room target"
                                     },
@@ -2618,7 +2845,8 @@ impl RoomUi {
                                 ui.label(body_text(
                                     if matched.options.add_woofer {
                                         format!(
-                                            "Target: speaker on-axis (A/B) + room pair + virtual woofer {:.0} Hz ({:+.1} dB).",
+                                            "Target: speaker on-axis (A/B) + room pair + {} room woofer(s), crossover {:.0} Hz ({:+.1} dB trim).",
+                                            studio.room.woofers.len(),
                                             matched.options.crossover_hz,
                                             matched.options.woofer_gain_db
                                         )
@@ -2691,6 +2919,17 @@ impl RoomUi {
             self.sp_match = None;
             if self.hp_target_mode == HeadphoneTargetMode::SpeakerRoom {
                 self.compute_speaker_preview(studio);
+            }
+        }
+        if add_woofer_requested {
+            if studio.room.add_woofer() {
+                let label = woofer_label(studio.room.woofers.len().saturating_sub(1));
+                studio.mark_dirty();
+                self.sp_match = None;
+                self.hp_notice = Some((format!("Added room woofer {} in Room setup.", label), false));
+                if self.hp_curve.is_some() && self.sp_curve.is_some() {
+                    self.compute_speaker_preview(studio);
+                }
             }
         }
         if woofer_changed {
@@ -2792,7 +3031,7 @@ impl RoomUi {
             if let (Some(headphone), Some(speaker)) =
                 (self.hp_curve.clone(), self.sp_curve.clone())
             {
-                let options = self.speaker_match_options();
+                let options = self.speaker_match_options(&studio.room);
                 match speaker_eq::match_speaker_curves_in_room(
                     &headphone,
                     &speaker,
@@ -2943,7 +3182,13 @@ impl RoomUi {
                 });
                 ui.add_space(8.0);
                 for speaker in &summary.speakers {
-                    let label = if speaker.index == 0 { "Speaker A" } else { "Speaker B" };
+                    let label = if speaker.index == 0 {
+                        "Speaker A".to_string()
+                    } else if speaker.index == 1 {
+                        "Speaker B".to_string()
+                    } else {
+                        format!("Woofer {}", source_label(speaker.index))
+                    };
                     let nearest = speaker
                         .nearest_reflection_ms
                         .map(|v| format!("{:.1} ms", v))
@@ -3120,6 +3365,7 @@ impl RoomUi {
                 ui.label(heading_text("Equalizer APO room circuit (BRIR convolution)", 13.0, text_soft()));
                 ui.add_space(6.0);
                 let mut apply_action: Option<bool> = None;
+                let mut bypass_eq_action: Option<bool> = None;
                 let mut copy_snippet = false;
                 egui::Frame::new()
                     .fill(accent_alpha(10))
@@ -3140,13 +3386,49 @@ impl RoomUi {
                                 copy_snippet = true;
                             }
                         });
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            let mut bypass_eq = studio.room_bypass_eq;
+                            if ui
+                                .checkbox(
+                                    &mut bypass_eq,
+                                    "Bypass EQ curve for room simulation",
+                                )
+                                .changed()
+                            {
+                                bypass_eq_action = Some(bypass_eq);
+                            }
+                        });
                         ui.add_space(4.0);
                         ui.label(body_text(
-                            "4-channel per-speaker BRIR convolution (early reflections plus frequency-dependent RT60 echo tail), built for 44.1/48/96/192 kHz devices. BRIR WAVs are written beside the active Lyra EQ config for Equalizer APO's audio service; Lyra EQ bypass mutes it.",
+                            "Bypass omits the main EQ bands and preamp from the generated config while the room circuit is applied; the room simulation and headphone correction remain active and unaffected by the EQ curve.",
+                            10.5,
+                            text_faint(),
+                        ));
+                        ui.add_space(4.0);
+                        ui.label(body_text(
+                            "Per-source BRIR convolution for A, B and any WF woofers (early reflections plus frequency-dependent RT60 echo tail), built for 44.1/48/96/192 kHz devices. BRIR WAVs are written beside the active Lyra EQ config for Equalizer APO's audio service; Lyra EQ bypass mutes it.",
                             10.5,
                             text_faint(),
                         ));
                     });
+                if let Some(bypass_eq) = bypass_eq_action {
+                    studio.set_room_bypass_eq(bypass_eq);
+                    match studio.flush_now() {
+                        Ok(()) => self.notify(
+                            if bypass_eq {
+                                "Room simulation will bypass the main EQ curve."
+                            } else {
+                                "Room simulation will use the main EQ curve."
+                            },
+                            false,
+                        ),
+                        Err(error) => self.notify(
+                            format!("Could not update EQ bypass: {}", error),
+                            true,
+                        ),
+                    }
+                }
                 if let Some(applied) = apply_action {
                     self.audio_status = if applied { "Generating BRIRs...".to_string() } else { "Not applied".to_string() };
                     match studio.set_room_applied(applied) {
@@ -3455,6 +3737,10 @@ fn draw_order_chart(painter: &egui::Painter, rect: Rect, summary: &ReflectionSum
             painter.text(Pos2::new((x0 + x1) * 0.5, plot.bottom() - h - 4.0), Align2::CENTER_BOTTOM, format!("{}", entry.count), FontId::proportional(9.0), text_soft());
         }
     }
+}
+
+fn woofer_label(index: usize) -> String {
+    source_label(2 + index)
 }
 
 fn suggestion_row(

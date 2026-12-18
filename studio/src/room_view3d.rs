@@ -1,8 +1,8 @@
 //! 3D perspective room projection, view-frustum math, dimension handles and
 //! hit testing. Pure math (no UI dependency).
 
-use lyra_eq_backend::room_data::{clamp, RoomState, WallSide, EAR_HEIGHT_M};
-use crate::ui_theme::{accent, accent_strong, selected, success};
+use lyra_eq_backend::room_data::{clamp, source_label, RoomState, WallSide, EAR_HEIGHT_M};
+use crate::ui_theme::{accent, accent_strong, selected, success, warning};
 use std::f64::consts::PI;
 
 pub const FOV_DEG: f64 = 44.0;
@@ -313,7 +313,7 @@ pub struct GridSegment3D {
 #[derive(Clone, Debug)]
 pub struct Speaker3D {
     pub index: usize,
-    pub label: &'static str,
+    pub label: String,
     pub color: [u8; 3],
     pub base: ScreenPoint,
     pub top: ScreenPoint,
@@ -421,21 +421,25 @@ pub fn build_scene_3d(room_input: &RoomState, view_input: &View3DState, css_widt
     }
     let speaker_a = accent_strong();
     let speaker_b = selected();
-    let speaker_meta: [(&'static str, [u8; 3]); 2] = [
-        ("A", [speaker_a.r(), speaker_a.g(), speaker_a.b()]),
-        ("B", [speaker_b.r(), speaker_b.g(), speaker_b.b()]),
-    ];
+    let woofer_color = warning();
+    let sources = room.all_sources();
     let mut speakers = Vec::new();
-    for (index, speaker) in room.speakers.iter().enumerate() {
-        let meta = speaker_meta[index % 2];
+    for (index, speaker) in sources.iter().enumerate() {
+        let color = if index == 0 {
+            speaker_a
+        } else if index == 1 {
+            speaker_b
+        } else {
+            woofer_color
+        };
         let base = project_local_point(&camera, speaker.x, speaker.y, 0.0);
         let top = project_local_point(&camera, speaker.x, speaker.y, speaker.z);
         if let (Some(base), Some(top)) = (base, top) {
             let radius = (0.16 * perspective_pixels_per_meter(&camera, top.depth)).clamp(5.0, 15.0);
             speakers.push(Speaker3D {
                 index,
-                label: meta.0,
-                color: meta.1,
+                label: source_label(index),
+                color: [color.r(), color.g(), color.b()],
                 base,
                 top,
                 radius,
@@ -598,7 +602,7 @@ pub fn get_speaker_height_drag_vector(
 ) -> (f64, f64) {
     let room = room_input.normalized();
     let view = view_input.normalized();
-    let Some(speaker) = room.speakers.get(speaker_index) else {
+    let Some(speaker) = room.source(speaker_index) else {
         return (0.0, 0.0);
     };
     let camera = create_camera(&room, &view, css_width.max(1.0), css_height.max(1.0));
@@ -676,6 +680,24 @@ mod tests {
             assert!(dx.is_finite() && dy.is_finite());
             assert!((dx * dx + dy * dy).sqrt() > 0.5);
         }
+    }
+
+    #[test]
+    fn woofers_render_and_drag_in_3d_scene() {
+        let mut room = RoomState::default();
+        assert!(room.add_woofer());
+        let view = View3DState::default();
+        let scene = build_scene_3d(&room, &view, 640.0, 360.0);
+        assert_eq!(scene.speakers.len(), 3);
+        let woofer = scene.speakers.iter().find(|speaker| speaker.index == 2).unwrap();
+        assert_eq!(woofer.label, "WF");
+        match hit_test_room_3d(woofer.top.x, woofer.top.y, 640.0, 360.0, &room, &view) {
+            Hit3D::Speaker(index) => assert_eq!(index, 2),
+            _ => panic!("expected woofer hit"),
+        }
+        let (dx, dy) = get_speaker_height_drag_vector(2, &room, &view, 640.0, 360.0);
+        assert!(dx.is_finite() && dy.is_finite());
+        assert!((dx * dx + dy * dy).sqrt() > 0.5);
     }
 
     #[test]

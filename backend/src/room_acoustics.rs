@@ -257,8 +257,9 @@ pub fn compute_reflection_summary(room_input: &RoomState, options: &EnumerateOpt
     let mut speakers = Vec::new();
     let mut total_paths = 0usize;
     let mut total_reflections = 0usize;
+    let sources = room.all_sources();
 
-    for (index, speaker) in room.speakers.iter().enumerate() {
+    for (index, speaker) in sources.iter().enumerate() {
         let source = [speaker.x, speaker.y, speaker.z];
         let paths = enumerate_image_sources(&room, source, listener_center, &enumerate_options);
         let direct = paths.iter().find(|path| path.order == 0);
@@ -310,7 +311,7 @@ pub fn compute_reflection_summary(room_input: &RoomState, options: &EnumerateOpt
     let ear_summary = |receiver: [f64; 3]| -> EarSummary {
         let mut path_count = 0usize;
         let mut reflection_count = 0usize;
-        for speaker in &room.speakers {
+        for speaker in &sources {
             let source = [speaker.x, speaker.y, speaker.z];
             let paths = enumerate_image_sources(&room, source, receiver, &enumerate_options);
             path_count += paths.len();
@@ -336,6 +337,19 @@ pub fn compute_reflection_summary(room_input: &RoomState, options: &EnumerateOpt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reflection_summary_includes_movable_woofers() {
+        let mut room = RoomState::default();
+        let baseline = compute_reflection_summary(&room, &EnumerateOptions::default());
+        assert_eq!(baseline.speakers.len(), 2);
+        assert!(room.add_woofer());
+        assert!(room.add_woofer());
+        let with_woofers = compute_reflection_summary(&room, &EnumerateOptions::default());
+        assert_eq!(with_woofers.speakers.len(), 4);
+        assert!(with_woofers.total_paths > baseline.total_paths);
+        assert!(with_woofers.ears_left.path_count > baseline.ears_left.path_count);
+    }
 
     #[test]
     fn image_sources_include_direct_and_higher_orders() {
