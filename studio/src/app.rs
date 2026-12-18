@@ -17,7 +17,7 @@ use egui::{
 };
 use std::time::{Duration, Instant};
 
-const GRAPH_TICKS: [f64; 10] = [20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0, 20000.0];
+const GRAPH_TICKS: [f64; 14] = [1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0, 20000.0];
 const UNDO_LIMIT: usize = 100;
 const UNDO_COALESCE_MS: u64 = 600;
 
@@ -1512,8 +1512,12 @@ impl StudioApp {
                 ui.vertical(|ui| {
                     ui.label(heading_text("Frequency response", 15.0, text_header()));
                     let subtitle = match self.studio.eq.curve_mode {
-                        CurveMode::Biquad => "PEQ · live per-band filter magnitude · 20 Hz–20 kHz",
-                        CurveMode::Clamped => "GEQ · graphic point curve clamped to next point",
+                        CurveMode::Biquad => format!(
+                            "PEQ · live per-band filter magnitude · {:.0} Hz–{:.0} kHz",
+                            MIN_FREQUENCY,
+                            MAX_FREQUENCY / 1000.0
+                        ),
+                        CurveMode::Clamped => "GEQ · graphic point curve clamped to next point".to_string(),
                     };
                     ui.label(body_text(subtitle, 11.0, text_soft()));
                 });
@@ -1741,13 +1745,14 @@ impl StudioApp {
             return;
         }
         let range = self.studio.eq.range as f64;
+        let frequency_ratio = MAX_FREQUENCY / MIN_FREQUENCY;
         let freq_to_x = |freq: f64| -> f64 {
-            let ratio = (freq.clamp(MIN_FREQUENCY, MAX_FREQUENCY) / MIN_FREQUENCY).ln() / 1000.0f64.ln();
+            let ratio = (freq.clamp(MIN_FREQUENCY, MAX_FREQUENCY) / MIN_FREQUENCY).ln() / frequency_ratio.ln();
             metrics.left + ratio * (metrics.right - metrics.left)
         };
         let x_to_freq = |x: f64| -> f64 {
             let ratio = ((x - metrics.left) / (metrics.right - metrics.left)).clamp(0.0, 1.0);
-            MIN_FREQUENCY * 1000.0f64.powf(ratio)
+            MIN_FREQUENCY * frequency_ratio.powf(ratio)
         };
         let gain_to_y = |gain: f64| -> f64 {
             let ratio = (range - gain.clamp(-range, range)) / (range * 2.0);

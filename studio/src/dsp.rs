@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const FILTER_TYPES: [&str; 8] = ["PK", "LSC", "HSC", "LPQ", "HPQ", "BP", "NO", "AP"];
-pub const MIN_FREQUENCY: f64 = 20.0;
+pub const MIN_FREQUENCY: f64 = 1.0;
 pub const MAX_FREQUENCY: f64 = 20000.0;
 pub const MAX_GAIN: f64 = 60.0;
 pub const MIN_Q: f64 = 0.01;
@@ -1216,6 +1216,29 @@ mod tests {
     }
 
     #[test]
+    fn frequencies_below_20hz_are_accepted() {
+        let raw = serde_json::json!({
+            "bands": [
+                {"type": "PK", "frequency": 10.0, "gain": 3.0, "q": 1.0}
+            ]
+        });
+        let state = EqState::normalize_from_value(&raw);
+        assert_eq!(state.bands[0].frequency, 10.0);
+
+        let band = Band::new("PK", 5.0, 6.0, 2.0);
+        assert!((response_at(&band, 5.0, 48000.0) - 6.0).abs() < 1e-6);
+        let export_state = EqState {
+            bands: vec![Band::new("PK", 10.0, 6.0, 1.0)],
+            ..EqState::default()
+        };
+        assert!(generate_config(&export_state).contains("Filter 1: ON PK Fc 10 Hz Gain 6 dB Q 1\r\n"));
+        let imported = import_eq_curve("Filter 1: ON PK Fc 10 Hz Gain 3 dB Q 1.0\n").expect("import low band");
+        assert_eq!(imported.state.bands[0].frequency, 10.0);
+        let curve = response_curve(&export_state, 48000.0, 600);
+        assert!(curve.iter().all(|value| value.is_finite()));
+    }
+
+    #[test]
     fn q_modes_transform_effective_q_and_persist() {
         let boost = Band::new("PK", 1000.0, 12.0, 2.0);
         assert_eq!(effective_q(&boost, QMode::Constant), 2.0);
@@ -1306,7 +1329,7 @@ mod tests {
         assert_eq!(state.preamp, 60.0);
         assert_eq!(state.range, 12);
         assert_eq!(state.bands[0].kind, "PK");
-        assert_eq!(state.bands[0].frequency, 20.0);
+        assert_eq!(state.bands[0].frequency, 1.0);
         assert_eq!(state.bands[0].gain, 60.0);
         assert_eq!(state.bands[0].q, 0.01);
         assert_ne!(state.bands[0].id, state.bands[1].id);
@@ -1335,7 +1358,7 @@ mod tests {
         assert_eq!(graphic.state.bands[1].frequency, 100.0);
         assert_eq!(graphic.state.bands[1].gain, 2.0);
         let config = generate_config(&graphic.state);
-        assert!(config.contains("GraphicEQ: 20 -3; 100 2; 1000 -1.5; 20000 0\r\n"));
+        assert!(config.contains("GraphicEQ: 1 0; 20 -3; 100 2; 1000 -1.5; 20000 0\r\n"));
     }
 
     #[test]
@@ -1411,7 +1434,7 @@ mod tests {
         let mid_expected = 2.0 + 0.5 * (6.0 - 2.0);
         assert!((at(316.2277) - mid_expected).abs() < 0.06);
         // Graph edges return to 0 dB baseline; no bell overshoot.
-        assert!(at(20.0).abs() < 0.06);
+        assert!(at(MIN_FREQUENCY).abs() < 0.06);
         assert!(at(20000.0).abs() < 0.06);
         assert!(curve.iter().all(|value| *value <= 6.06 && *value >= -3.06));
     }
