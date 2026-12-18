@@ -151,17 +151,6 @@ namespace
 		return (double)(index + 1) * length - source;
 	}
 
-	inline float softLimitRoom(float value)
-	{
-		const float threshold = 0.92f;
-		const float magnitude = fabs(value);
-		if (magnitude <= threshold)
-			return value;
-		const float span = 1.0f - threshold;
-		const float limited = threshold + span * tanh((magnitude - threshold) / span);
-		return value >= 0.0f ? limited : -limited;
-	}
-
 	inline float sampleHistoryLinear(const float* ring, unsigned mask, unsigned long long currentIndex, float delaySamples)
 	{
 		double position = (double)currentIndex - (double)delaySamples;
@@ -1822,8 +1811,8 @@ void DynamicConvolutionFilter::Engine::processChunk(
 			dryLeft = dryGain * sampleHistoryLinear(historyLeft.data(), historyMask, currentIndex, dryDelay);
 			dryRight = dryGain * sampleHistoryLinear(historyRight.data(), historyMask, currentIndex, dryDelay);
 		}
-		const float wetLeft = softLimitRoom(roomLeft[i] * preampGain) + dryLeft;
-		const float wetRight = softLimitRoom(roomRight[i] * preampGain) + dryRight;
+		const float wetLeft = roomLeft[i] * preampGain + dryLeft;
+		const float wetRight = roomRight[i] * preampGain + dryRight;
 		float outputLeft = inputLeft[i] * (1.0f - fade) + wetLeft * fade;
 		float outputRight = inputRight[i] * (1.0f - fade) + wetRight * fade;
 		if (!isfinite(outputLeft))

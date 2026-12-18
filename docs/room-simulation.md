@@ -132,9 +132,10 @@ or maximum reflection time change (80 ms debounce) and crossfaded over 100 ms;
 listener/speaker movement does not rebuild it — early path delays/gains update
 continuously and the tail level tracks each speaker's current early energy.
 This reproduces the 0.0.8 treble decay and diffuse texture while keeping motion
-direct and low-latency. A gentle soft limiter protects the room wet signal near
-speakers. The optional dry mix is applied from the directive parameter and
-time-aligned to the room: both dry channels are delayed by the nearest
+direct and low-latency. The room wet output has no automatic limiter; use the
+**Room preamp** to attenuate the simulation if near-field speakers make it loud
+or risk clipping. The optional dry mix is applied from the directive parameter
+and time-aligned to the room: both dry channels are delayed by the nearest
 speaker-to-listener propagation delay plus the direct-kernel and ear-FIR group
 delays (read from the same input-history ring with fractional interpolation,
 smoothed while the listener or speakers move). This places the original
@@ -185,8 +186,9 @@ Open the **Room Simulator** tab in Lyra EQ:
   parameters live through shared memory without rewriting the config. Use
   **Room preamp** (-60..0 dB, default 0 dB) to down-amplify only the room
   simulation output (early reflections and late tail); the original channels
-  and original-channel dry mix are unaffected. The preamp is applied live via
-  shared memory and in the Play preview.
+  and original-channel dry mix are unaffected. There is no automatic limiter
+  on room volume, so lower the preamp if near-field output would clip. The
+  preamp is applied live via shared memory and in the Play preview.
 
 ## Persistence
 
