@@ -5,6 +5,7 @@
 //! `{"ok": false, "error": "..."}`. Free returned strings with
 //! `lyra_backend_string_free`.
 
+use crate::audio_devices::{self, AudioDevice, DeviceUpdate};
 use crate::dsp::{
     effective_q, generate_config, generate_curve_config, import_eq_curve, preset_bands,
     response_curve, Band, EqState, QMode, DEFAULT_SAMPLE_RATE, FILTER_TYPES, MAX_FREQUENCY,
@@ -195,6 +196,24 @@ fn reflection_summary_json(summary: &ReflectionSummary) -> Value {
             "reflectionCount": summary.ears_right.reflection_count,
         },
     })
+}
+
+fn device_json(device: &AudioDevice) -> Value {
+    json!({
+        "id": device.id,
+        "name": device.name,
+        "input": device.input,
+        "installed": device.installed,
+        "disabled": device.disabled,
+        "unplugged": device.unplugged,
+        "kind": device.kind_label(),
+        "state": device.state_label(),
+        "active": device.is_active(),
+    })
+}
+
+fn devices_json() -> Value {
+    Value::Array(audio_devices::enumerate_devices().iter().map(device_json).collect())
 }
 
 fn stateless_call(method: &str, payload: &Value) -> Result<Value, String> {
@@ -402,6 +421,38 @@ fn stateless_call(method: &str, payload: &Value) -> Result<Value, String> {
                     .unwrap_or(0.0) as f32,
             };
             Ok(serde_json::to_value(apply_calibration(&config, &result)).unwrap_or(Value::Null))
+        }
+        "devices.list" => Ok(devices_json()),
+        "devices.is_elevated" => Ok(json!(audio_devices::is_elevated())),
+        "devices.apply" => {
+            let updates_value = if let Some(array) = payload.as_array() {
+                Value::Array(array.clone())
+            } else {
+                payload
+                    .get("updates")
+                    .cloned()
+                    .ok_or_else(|| "missing updates array".to_string())?
+            };
+            let updates: Vec<DeviceUpdate> = serde_json::from_value(updates_value)
+                .map_err(|error| format!("invalid device updates: {error}"))?;
+            audio_devices::apply_device_updates_direct(&updates)?;
+            Ok(devices_json())
+        }
+        "devices.set_enabled" => {
+            let update = DeviceUpdate {
+                id: payload
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "missing device id".to_string())?
+                    .to_string(),
+                input: payload.get("input").and_then(Value::as_bool).unwrap_or(false),
+                enabled: payload
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .ok_or_else(|| "missing enabled boolean".to_string())?,
+            };
+            audio_devices::apply_device_updates_direct(&[update])?;
+            Ok(devices_json())
         }
         "sound.render_stimulus" => {
             let kind = payload
@@ -1151,6 +1202,11 @@ mod tests {
         assert!(metrics["result"]["volumeM3"].as_f64().unwrap() > 0.0);
         let materials = call_backend("room.materials", Value::Null);
         assert!(materials["result"].as_array().unwrap().len() >= 9);
+        let devices = call_backend("devices.list", Value::Null);
+        assert_eq!(devices["ok"], true);
+        assert!(devices["result"].is_array());
+        let elevated = call_backend("devices.is_elevated", Value::Null);
+        assert!(elevated["result"].is_boolean());
     }
 
     #[test]

@@ -73,4 +73,10 @@ All `*_call` functions use a JSON request/response envelope:
 sample overhead. Free every returned string with `lyra_backend_string_free` and
 WAV bytes with `lyra_backend_bytes_free`.
 
+Audio-device processing management is exposed through `devices.list`,
+`devices.is_elevated`, `devices.apply` and `devices.set_enabled`. Changing
+endpoint FxProperties requires the calling UI to run elevated (or to relaunch
+itself with `runas`); `devices.list` and `devices.is_elevated` are read-only and
+work without elevation.
+
 See `include/LyraEQBackend.h` for the full method list and payload shapes.

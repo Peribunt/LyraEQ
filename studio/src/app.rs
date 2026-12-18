@@ -4,6 +4,9 @@
 use crate::peak_meter_ui;
 use crate::room_ui::RoomUi;
 use crate::ui_theme::*;
+use lyra_eq_backend::audio_devices::{
+    apply_device_updates_elevated, enumerate_devices, AudioDevice, DeviceUpdate,
+};
 use lyra_eq_backend::dsp::{
     distributed_frequencies, effective_q, format_frequency, generate_config, generate_curve_config,
     import_eq_curve, preset_bands, response_curve, Band, CurveMode, QMode, FILTER_TYPES,
@@ -146,6 +149,12 @@ pub struct Notice {
     pub error: bool,
 }
 
+#[derive(Clone)]
+struct DeviceChoice {
+    device: AudioDevice,
+    selected: bool,
+}
+
 pub struct StudioApp {
     pub studio: Studio,
     pub tab: Tab,
@@ -171,6 +180,9 @@ pub struct StudioApp {
     update_receiver: Option<std::sync::mpsc::Receiver<lyra_eq_backend::update::UpdateEvent>>,
     manual_update_check: bool,
     pending_update: Option<(String, std::path::PathBuf)>,
+    device_manager_open: bool,
+    device_choices: Vec<DeviceChoice>,
+    device_notice: Option<(String, bool)>,
     peak_meter: PeakMeter,
 }
 
@@ -242,6 +254,9 @@ impl StudioApp {
             update_receiver,
             manual_update_check: false,
             pending_update: None,
+            device_manager_open: false,
+            device_choices: Vec::new(),
+            device_notice: None,
             peak_meter,
         };
         app.ensure_curve();
@@ -729,6 +744,159 @@ impl StudioApp {
         self.confirm = Some(ConfirmAction::Reset);
     }
 
+    fn refresh_device_choices(&mut self) {
+        self.device_choices = enumerate_devices()
+            .into_iter()
+            .filter(|device| device.is_active())
+            .map(|device| {
+                let selected = device.installed;
+                DeviceChoice { device, selected }
+            })
+            .collect();
+    }
+
+    fn open_device_manager(&mut self) {
+        self.device_manager_open = true;
+        self.device_notice = None;
+        self.refresh_device_choices();
+    }
+
+    fn ui_device_manager(&mut self, ctx: &egui::Context) {
+        if !self.device_manager_open {
+            return;
+        }
+        let mut open = self.device_manager_open;
+        let mut refresh_requested = false;
+        let mut apply_requested = false;
+        egui::Window::new("Device Management")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(620.0)
+            .show(ctx, |ui| {
+                ui.set_min_width(560.0);
+                ui.label(heading_text("Audio device processing", 15.0, text_header()));
+                ui.label(body_text(
+                    "Select the active playback and capture devices that should run Lyra EQ / Equalizer APO processing. Changes require administrator privileges and are applied immediately; restart playback if a device does not refresh right away.",
+                    11.5,
+                    text_soft(),
+                ));
+                ui.add_space(6.0);
+                if let Some((text, error)) = self.device_notice.clone() {
+                    ui.label(body_text(text, 11.5, if error { error_text() } else { info_text() }));
+                    ui.add_space(4.0);
+                }
+                let changed = self
+                    .device_choices
+                    .iter()
+                    .filter(|choice| choice.selected != choice.device.installed)
+                    .count();
+                let apply_label = if changed > 0 {
+                    format!("Apply changes ({})", changed)
+                } else {
+                    "Apply changes".to_string()
+                };
+                ui.horizontal(|ui| {
+                    if styled_button(ui, "Refresh", ButtonKind::Normal, false).clicked() {
+                        refresh_requested = true;
+                    }
+                    ui.add_enabled_ui(changed > 0, |ui| {
+                        if styled_button(ui, &apply_label, ButtonKind::Primary, false).clicked() {
+                            apply_requested = true;
+                        }
+                    });
+                    ui.label(body_text(
+                        format!("{} active device(s)", self.device_choices.len()),
+                        10.5,
+                        text_faint(),
+                    ));
+                });
+                ui.separator();
+                if self.device_choices.is_empty() {
+                    ui.label(body_text(
+                        "No active playback or capture devices were found.",
+                        12.0,
+                        text_soft(),
+                    ));
+                    return;
+                }
+                for input in [false, true] {
+                    let label = if input { "Capture devices" } else { "Playback devices" };
+                    let has_devices = self.device_choices.iter().any(|choice| choice.device.input == input);
+                    if !has_devices {
+                        continue;
+                    }
+                    ui.label(heading_text(label, 12.5, text_header()));
+                    ui.add_space(2.0);
+                    for choice in self.device_choices.iter_mut().filter(|choice| choice.device.input == input) {
+                        ui.horizontal(|ui| {
+                            ui.checkbox(&mut choice.selected, "");
+                            ui.vertical(|ui| {
+                                ui.label(body_text(choice.device.name.clone(), 12.0, text()));
+                                ui.label(body_text(
+                                    format!(
+                                        "{} · {}",
+                                        choice.device.kind_label(),
+                                        if choice.selected != choice.device.installed {
+                                            if choice.selected {
+                                                "Enable on apply"
+                                            } else {
+                                                "Disable on apply"
+                                            }
+                                        } else if choice.device.installed {
+                                            "Processing enabled"
+                                        } else {
+                                            "Processing disabled"
+                                        }
+                                    ),
+                                    10.5,
+                                    text_faint(),
+                                ));
+                            });
+                        });
+                    }
+                    ui.add_space(8.0);
+                }
+            });
+        self.device_manager_open = open;
+        if refresh_requested {
+            self.refresh_device_choices();
+            self.device_notice = None;
+        }
+        if apply_requested {
+            let updates: Vec<DeviceUpdate> = self
+                .device_choices
+                .iter()
+                .filter(|choice| choice.selected != choice.device.installed)
+                .map(|choice| DeviceUpdate {
+                    id: choice.device.id.clone(),
+                    input: choice.device.input,
+                    enabled: choice.selected,
+                })
+                .collect();
+            if updates.is_empty() {
+                self.device_notice = Some(("No device changes to apply.".to_string(), false));
+            } else {
+                match apply_device_updates_elevated(&updates) {
+                    Ok(()) => {
+                        self.device_notice = Some((
+                            format!(
+                                "Updated {} audio device{}.",
+                                updates.len(),
+                                if updates.len() == 1 { "" } else { "s" }
+                            ),
+                            false,
+                        ));
+                    }
+                    Err(error) => {
+                        self.device_notice = Some((error, true));
+                    }
+                }
+                self.refresh_device_choices();
+            }
+        }
+    }
+
     fn request_restore(&mut self) {
         if self.studio.backup_exists {
             self.confirm = Some(ConfirmAction::RestoreBackup);
@@ -862,6 +1030,7 @@ impl eframe::App for StudioApp {
             }
         }
         self.ui_curve_paste_window(ctx);
+        self.ui_device_manager(ctx);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -881,6 +1050,7 @@ impl StudioApp {
         let mut do_copy_config = false;
         let mut do_check_release_updates = false;
         let mut do_check_beta_updates = false;
+        let mut do_open_devices = false;
         egui::TopBottomPanel::top("studio_menu_bar")
             .frame(
                 egui::Frame::new()
@@ -922,6 +1092,12 @@ impl StudioApp {
                             ui.close_menu();
                         }
                     });
+                    ui.menu_button("Device Management", |ui| {
+                        if ui.button("Select active audio devices...").clicked() {
+                            do_open_devices = true;
+                            ui.close_menu();
+                        }
+                    });
                     ui.menu_button("Help", |ui| {
                         if ui.button("Look for release updates").clicked() {
                             do_check_release_updates = true;
@@ -958,6 +1134,9 @@ impl StudioApp {
         }
         if do_check_beta_updates {
             self.start_update_check(ctx, lyra_eq_backend::update::UpdateChannel::Beta);
+        }
+        if do_open_devices {
+            self.open_device_manager();
         }
     }
 

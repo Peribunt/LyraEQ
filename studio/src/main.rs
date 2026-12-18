@@ -15,6 +15,16 @@ fn window_icon() -> eframe::egui::IconData {
 }
 
 fn main() -> eframe::Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(index) = args.iter().position(|arg| arg == "--device-job") {
+        let Some(path) = args.get(index + 1) else {
+            std::process::exit(2);
+        };
+        match lyra_eq_backend::audio_devices::run_device_job_file(std::path::Path::new(path)) {
+            Ok(()) => std::process::exit(0),
+            Err(_) => std::process::exit(1),
+        }
+    }
     let cli = parse_cli();
     if cli.help {
         println!("{}", usage());

@@ -77,6 +77,10 @@ LYRA_BACKEND_API void lyra_backend_bytes_free(uint8_t* data, size_t length);
  *  sound.render_stimulus        payload: {"kind":"click|noise|sweep","sampleRate":48000}
  *  sound.play_file              payload: {"path":"..."}
  *  sound.stop
+ *  devices.list                 -> [{id,name,input,installed,disabled,unplugged,kind,state,active}]
+ *  devices.is_elevated          -> boolean
+ *  devices.apply                payload: {"updates":[{"id":"...","input":false,"enabled":true}]}
+ *  devices.set_enabled          payload: {"id":"...","input":false,"enabled":true}
  *  update.check                 payload: {"currentVersion":"0.2.4","channel":"release|beta"}
  *  update.launch_installer      payload: {"path":"LyraEQ-Setup.exe"}
  */

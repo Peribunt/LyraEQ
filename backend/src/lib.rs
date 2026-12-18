@@ -1,5 +1,6 @@
 //! Lyra EQ backend: EQ DSP, room simulation, persistence, live updates and C ABI.
 
+pub mod audio_devices;
 pub mod audio_endpoint;
 pub mod dsp;
 pub mod ffi;
