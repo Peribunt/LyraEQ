@@ -16,7 +16,7 @@ use crate::head_tracking::{
     HeadPose, HeadTrackingConfig, HeadTrackingState, HeadTrackingStatus, HeadTracker,
 };
 use crate::headphone_eq::{self, HeadphoneCorrection, HeadphoneEntry};
-use crate::speaker_eq::{self, SpeakerEntry};
+use crate::speaker_eq::{self, SpeakerEntry, SpeakerMatchOptions};
 use crate::peak_meter::{linear_to_db, PeakMeter};
 use crate::room_acoustics::{compute_reflection_summary, EnumerateOptions, ReflectionSummary};
 use crate::room_audio::{
@@ -776,10 +776,33 @@ fn studio_call(studio: &mut Studio, method: &str, payload: &Value) -> Result<Val
             };
             let headphone_curve = headphone_eq::load_curve(&studio.data_dir, &headphone_entry, false)?;
             let speaker_curve = speaker_eq::load_curve(&studio.data_dir, &speaker_entry, false)?;
+            let options = if let Some(value) = payload.get("options") {
+                serde_json::from_value::<SpeakerMatchOptions>(value.clone())
+                    .map_err(|error| format!("invalid speaker match options: {}", error))?
+                    .normalized()
+            } else {
+                SpeakerMatchOptions {
+                    add_woofer: payload
+                        .get("woofer")
+                        .or_else(|| payload.get("addWoofer"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    crossover_hz: payload
+                        .get("crossoverHz")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(80.0),
+                    woofer_gain_db: payload
+                        .get("wooferGainDb")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0),
+                }
+                .normalized()
+            };
             let matched = speaker_eq::match_speaker_curves_in_room(
                 &headphone_curve,
                 &speaker_curve,
                 &studio.room,
+                options,
             )?;
             let apply = payload
                 .get("apply")

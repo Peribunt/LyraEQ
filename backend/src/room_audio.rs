@@ -6,7 +6,7 @@
 use crate::room_acoustics::{ear_positions, enumerate_image_sources, EnumerateOptions};
 use crate::room_data::{
     absorption_at_frequency, compute_room_metrics, ear_resonance_curve, speed_of_sound, EarCurve,
-    RoomMetrics, RoomState, WallSide, EAR_HEIGHT_M,
+    RoomMetrics, RoomState, Speaker, WallSide, EAR_HEIGHT_M,
 };
 use crate::room_simd::{self, TailBand};
 use std::collections::HashMap;
@@ -842,6 +842,46 @@ pub fn room_pair_response_curve(room_input: &RoomState, frequencies: &[f64]) -> 
     }
     let room = room_input.normalized();
     let response = synthesize_room_response(&room, &SynthOptions::default());
+    room_response_curve(&response, frequencies)
+}
+
+/// Synthesize a virtual front-center floor woofer in the current room and
+/// return its normalized binaural magnitude response. The subwoofer sits at
+/// the average horizontal position of the current main speakers, 30 cm above
+/// the floor, so room modes and material absorption match the constructed room.
+pub fn virtual_woofer_room_curve(room_input: &RoomState, frequencies: &[f64]) -> Vec<f64> {
+    if frequencies.is_empty() {
+        return Vec::new();
+    }
+    let room = room_input.normalized();
+    let mut sum_x = 0.0;
+    let mut sum_y = 0.0;
+    let mut count = 0usize;
+    for speaker in &room.speakers {
+        sum_x += speaker.x;
+        sum_y += speaker.y;
+        count += 1;
+    }
+    let x = if count > 0 {
+        (sum_x / count as f64).clamp(0.0, room.width)
+    } else {
+        room.width * 0.5
+    };
+    let y = if count > 0 {
+        (sum_y / count as f64).clamp(0.0, room.depth)
+    } else {
+        room.depth * 0.5
+    };
+    let woofer = Speaker {
+        x,
+        y,
+        z: 0.3f64.min(room.height),
+        gain_db: 0.0,
+        polarity: 1,
+    };
+    let mut woofer_room = room;
+    woofer_room.speakers = vec![woofer.clone(), woofer];
+    let response = synthesize_room_response(&woofer_room, &SynthOptions::default());
     room_response_curve(&response, frequencies)
 }
 

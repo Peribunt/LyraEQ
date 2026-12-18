@@ -983,6 +983,7 @@ mod tests {
             target: "Test Speaker — ASR (asr)".to_string(),
             target_id: "Test Speaker|asr".to_string(),
             room_signature: "0123456789abcdef".to_string(),
+            woofer: None,
         };
         studio.set_headphone_correction(Some(correction));
         studio.flush_now().expect("flush");

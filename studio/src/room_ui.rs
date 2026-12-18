@@ -11,7 +11,9 @@ use crate::room_view3d::{
 };
 use crate::ui_theme::*;
 use lyra_eq_backend::headphone_eq::{self, HeadphoneCorrection, HeadphoneCurve, HeadphoneEntry};
-use lyra_eq_backend::speaker_eq::{self, SpeakerCurve, SpeakerEntry, SpeakerMatchCurve};
+use lyra_eq_backend::speaker_eq::{
+    self, SpeakerCurve, SpeakerEntry, SpeakerMatchCurve, SpeakerMatchOptions,
+};
 use lyra_eq_backend::head_tracking::{
     apply_calibration, apply_tracking_pose, centered_yaw_deg, facing_from_yaw, normalize_facing,
     recenter_config, CalibrationCapture, CalibrationStep, HeadCalibration, HeadTracker,
@@ -171,6 +173,9 @@ pub struct RoomUi {
     sp_selected: Option<String>,
     sp_curve: Option<SpeakerCurve>,
     sp_match: Option<SpeakerMatchCurve>,
+    sp_add_woofer: bool,
+    sp_woofer_crossover_hz: f64,
+    sp_woofer_gain_db: f64,
     audio_status: String,
     playing: bool,
     preview_config_copy: Option<&'static str>,
@@ -211,6 +216,9 @@ impl RoomUi {
             sp_selected: None,
             sp_curve: None,
             sp_match: None,
+            sp_add_woofer: false,
+            sp_woofer_crossover_hz: 80.0,
+            sp_woofer_gain_db: 0.0,
             audio_status: "Idle".to_string(),
             playing: false,
             preview_config_copy: None,
@@ -1911,12 +1919,23 @@ impl RoomUi {
         }
     }
 
+    fn speaker_match_options(&self) -> SpeakerMatchOptions {
+        SpeakerMatchOptions {
+            add_woofer: self.sp_add_woofer,
+            crossover_hz: self.sp_woofer_crossover_hz,
+            woofer_gain_db: self.sp_woofer_gain_db,
+        }
+        .normalized()
+    }
+
     fn compute_speaker_preview(&mut self, studio: &Studio) -> bool {
+        let options = self.speaker_match_options();
         let result = match (&self.hp_curve, &self.sp_curve) {
             (Some(headphone), Some(speaker)) => Some(speaker_eq::match_speaker_curves_in_room(
                 headphone,
                 speaker,
                 &studio.room,
+                options,
             )),
             _ => None,
         };
@@ -1947,6 +1966,11 @@ impl RoomUi {
                     self.sp_curve = speaker_eq::cached_curve(&studio.data_dir, &target_id);
                     if self.sp_curve.is_some() {
                         self.sp_selected = Some(target_id);
+                    }
+                    if let Some(woofer) = &active.woofer {
+                        self.sp_add_woofer = true;
+                        self.sp_woofer_crossover_hz = woofer.crossover_hz;
+                        self.sp_woofer_gain_db = woofer.gain_db;
                     }
                 }
             }
@@ -1980,7 +2004,8 @@ impl RoomUi {
             .as_ref()
             .map(|correction| correction.room_signature.clone())
             .unwrap_or_default();
-        let current_room_signature = speaker_eq::room_signature(&studio.room);
+        let current_room_signature =
+            speaker_eq::room_signature(&studio.room, &self.speaker_match_options());
         let hp_catalog_len = self.hp_catalog.len();
         let sp_catalog_len = self.sp_catalog.len();
         let mode_before = self.hp_target_mode;
@@ -1991,164 +2016,224 @@ impl RoomUi {
         let mut apply_autoeq = false;
         let mut apply_speaker = false;
         let mut clear_requested = false;
+        let mut hp_search_clear = false;
+        let mut sp_search_clear = false;
+        let mut woofer_changed = false;
         card(ui, |ui| {
             ui.label(heading_text("Advanced", 15.0, text_header()));
+            ui.label(body_text("Headphone correction", 11.0, text_faint()));
+            ui.add_space(6.0);
             ui.label(body_text(
-                "Headphone correction · selectable targets",
-                10.5,
-                text_faint(),
-            ));
-            ui.add_space(4.0);
-            ui.label(body_text(
-                "Choose an AutoEq headphone-target correction or match the headphone to a measured speaker pair in the current room. AutoEq and Spinorama curves are cached locally under the data directory so applied corrections work offline.",
+                "Match your headphones to an AutoEq target or to a measured speaker pair in this room. Curves are cached locally.",
                 11.0,
                 text_soft(),
             ));
+            ui.add_space(8.0);
+            ui.separator();
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label(body_text("Correction target", 10.5, text_faint()));
-                let mode_label = match self.hp_target_mode {
-                    HeadphoneTargetMode::AutoEq => "AutoEq headphone target",
-                    HeadphoneTargetMode::SpeakerRoom => "Measured speaker pair + room",
-                };
-                egui::ComboBox::from_id_salt("headphone_target_mode")
-                    .selected_text(mode_label)
-                    .width(ui.available_width())
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(
-                            &mut self.hp_target_mode,
-                            HeadphoneTargetMode::AutoEq,
-                            "AutoEq headphone target",
-                        );
-                        ui.selectable_value(
-                            &mut self.hp_target_mode,
-                            HeadphoneTargetMode::SpeakerRoom,
-                            "Measured speaker pair + room",
-                        );
-                    });
-            });
+            ui.label(body_text("CORRECTION TARGET", 10.0, accent()));
+            ui.add_space(4.0);
+            let autoeq_selected = self.hp_target_mode == HeadphoneTargetMode::AutoEq;
+            if styled_button(
+                ui,
+                if autoeq_selected {
+                    "✓  AutoEq headphone target"
+                } else {
+                    "AutoEq headphone target"
+                },
+                if autoeq_selected { ButtonKind::Primary } else { ButtonKind::Normal },
+                true,
+            )
+            .clicked()
+            {
+                self.hp_target_mode = HeadphoneTargetMode::AutoEq;
+            }
+            ui.add_space(4.0);
+            let speaker_selected = self.hp_target_mode == HeadphoneTargetMode::SpeakerRoom;
+            if styled_button(
+                ui,
+                if speaker_selected {
+                    "✓  Measured speaker pair + room"
+                } else {
+                    "Measured speaker pair + room"
+                },
+                if speaker_selected { ButtonKind::Primary } else { ButtonKind::Normal },
+                true,
+            )
+            .clicked()
+            {
+                self.hp_target_mode = HeadphoneTargetMode::SpeakerRoom;
+            }
             ui.add_space(4.0);
             ui.label(body_text(
                 match self.hp_target_mode {
                     HeadphoneTargetMode::AutoEq =>
-                        "Uses the headphone measurement source's precomputed AutoEq parametric correction.",
+                        "Applies the precomputed AutoEq parametric correction for the headphone measurement source.",
                     HeadphoneTargetMode::SpeakerRoom =>
-                        "Matches the headphone's measured FR to the selected speaker model (used for both room speakers) from its high-quality Spinorama on-axis measurement plus this room's current binaural pair response at the listener. Re-apply after changing the room or speaker positions.",
+                        "Matches the headphone to the selected speaker model (both room speakers) plus this room's pair response at the listener.",
                 },
                 10.5,
                 text_faint(),
             ));
+            if let Some((text, error)) = self.hp_notice.clone() {
+                ui.add_space(6.0);
+                let color = if error { danger() } else { info_text() };
+                egui::Frame::new()
+                    .fill(surface_soft())
+                    .stroke(Stroke::new(1.0, if error { danger() } else { border() }))
+                    .corner_radius(6)
+                    .inner_margin(Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.add(egui::Label::new(body_text(text, 11.0, color)).wrap());
+                    });
+            }
+            ui.add_space(8.0);
+            ui.separator();
             ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                let label = if hp_catalog_len == 0 {
-                    "Download headphone catalog"
-                } else {
-                    "Refresh headphone catalog"
-                };
-                if styled_button(ui, label, ButtonKind::Normal, false).clicked() {
+            ui.label(body_text("HEADPHONE", 10.0, accent()));
+            ui.add_space(4.0);
+            if hp_catalog_len == 0 {
+                ui.label(body_text(
+                    "Download the AutoEq index to search measured headphones.",
+                    11.0,
+                    text_soft(),
+                ));
+                ui.add_space(4.0);
+                if styled_button(
+                    ui,
+                    "Download AutoEq headphone catalog",
+                    ButtonKind::Primary,
+                    true,
+                )
+                .clicked()
+                {
                     download_hp_catalog = true;
                 }
-                if hp_catalog_len > 0 {
+            } else {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(body_text(
-                        format!("{} headphones", hp_catalog_len),
+                        format!("AutoEq catalog · {} headphones", hp_catalog_len),
                         10.5,
                         text_faint(),
                     ));
-                }
-            });
-            if let Some((text, error)) = self.hp_notice.clone() {
-                ui.add_space(4.0);
-                ui.label(body_text(
-                    text,
-                    11.0,
-                    if error { error_text() } else { info_text() },
-                ));
-            }
-            if hp_catalog_len == 0 {
-                ui.add_space(4.0);
-                ui.label(body_text(
-                    "No headphone catalog is cached yet. Download it to list all measured AutoEq headphones.",
-                    11.0,
-                    text_faint(),
-                ));
-            } else {
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.label(body_text("Search headphones", 10.5, text_faint()));
-                    ui.add_sized(
-                        [ui.available_width().max(120.0), 26.0],
-                        egui::TextEdit::singleline(&mut self.hp_search)
-                            .hint_text(placeholder_text("e.g. STAX, HD 650, Audeze, IEM"))
-                            .vertical_align(Align::Center),
-                    );
+                    if styled_button(ui, "Refresh", ButtonKind::Normal, false).clicked() {
+                        download_hp_catalog = true;
+                    }
                 });
                 ui.add_space(4.0);
+                let has_query = !self.hp_search.trim().is_empty();
+                ui.horizontal(|ui| {
+                    let clear_width = if has_query { 58.0 } else { 0.0 };
+                    let gap = if has_query { 6.0 } else { 0.0 };
+                    let field_width = (ui.available_width() - clear_width - gap).max(140.0);
+                    ui.add_sized(
+                        [field_width, 30.0],
+                        egui::TextEdit::singleline(&mut self.hp_search)
+                            .hint_text(placeholder_text("Type model or source, e.g. HD 650"))
+                            .vertical_align(Align::Center),
+                    );
+                    if has_query
+                        && styled_button(ui, "Clear", ButtonKind::Normal, false).clicked()
+                    {
+                        self.hp_search.clear();
+                    }
+                });
                 let query = self.hp_search.trim().to_lowercase();
-                let selected_label = self
-                    .hp_selected
-                    .as_ref()
-                    .and_then(|id| self.hp_catalog.iter().find(|entry| &entry.id == id))
-                    .map(|entry| entry.display_name.clone())
-                    .unwrap_or_else(|| "Select headphone".to_string());
-                let current_selected = self.hp_selected.clone();
-                let mut shown = 0usize;
-                let mut truncated = false;
-                egui::ComboBox::from_id_salt("headphone_correction_model")
-                    .selected_text(selected_label)
-                    .width(ui.available_width())
-                    .show_ui(ui, |ui| {
-                        ui.set_min_width(540.0);
-                        egui::ScrollArea::vertical()
-                            .max_height(280.0)
+                if !query.is_empty() {
+                    let mut total = 0usize;
+                    let mut suggestions: Vec<&HeadphoneEntry> = Vec::new();
+                    for entry in self
+                        .hp_catalog
+                        .iter()
+                        .filter(|entry| headphone_matches_query(entry, &query))
+                    {
+                        total += 1;
+                        if suggestions.len() < 8 {
+                            suggestions.push(entry);
+                        }
+                    }
+                    ui.add_space(4.0);
+                    if total == 0 {
+                        ui.label(body_text(
+                            "No matching headphones. Try a shorter model name or source.",
+                            11.0,
+                            text_faint(),
+                        ));
+                    } else {
+                        egui::Frame::new()
+                            .fill(surface_soft())
+                            .stroke(Stroke::new(1.0, border()))
+                            .corner_radius(8)
+                            .inner_margin(Margin::same(6))
                             .show(ui, |ui| {
-                                for entry in self
-                                    .hp_catalog
-                                    .iter()
-                                    .filter(|entry| headphone_matches_query(entry, &query))
-                                {
-                                    if shown >= 250 {
-                                        truncated = true;
-                                        break;
-                                    }
-                                    shown += 1;
+                                ui.set_width(ui.available_width());
+                                for entry in suggestions {
+                                    let subtitle = if entry.measurement.is_empty() {
+                                        entry.source.clone()
+                                    } else {
+                                        format!("{} · {}", entry.source, entry.measurement)
+                                    };
                                     let selected =
-                                        current_selected.as_deref() == Some(entry.id.as_str());
-                                    if ui.selectable_label(selected, &entry.display_name).clicked() {
+                                        self.hp_selected.as_deref() == Some(entry.id.as_str());
+                                    if suggestion_row(ui, &entry.name, &subtitle, selected).clicked() {
                                         hp_selected_changed = Some(entry.id.clone());
-                                        ui.close_menu();
+                                        hp_search_clear = true;
                                     }
                                 }
-                                if shown == 0 {
+                                if total > 8 {
                                     ui.label(body_text(
-                                        "No matching headphones.",
-                                        11.0,
-                                        text_faint(),
-                                    ));
-                                } else if truncated {
-                                    ui.label(body_text(
-                                        "Showing first 250 matches; refine the search to narrow the list.",
-                                        10.5,
+                                        format!("{} matches · keep typing to narrow the list", total),
+                                        10.0,
                                         text_faint(),
                                     ));
                                 }
                             });
-                    });
-                match self.hp_target_mode {
+                    }
+                }
+                let selected_entry = self
+                    .hp_selected
+                    .as_ref()
+                    .and_then(|id| self.hp_catalog.iter().find(|entry| &entry.id == id));
+                if let Some(entry) = selected_entry {
+                    let points = self
+                        .hp_curve
+                        .as_ref()
+                        .filter(|curve| curve.entry.id == entry.id)
+                        .map(|curve| curve.frequencies.len());
+                    let mut subtitle = if entry.measurement.is_empty() {
+                        entry.source.clone()
+                    } else {
+                        format!("{} · {}", entry.source, entry.measurement)
+                    };
+                    if let Some(points) = points {
+                        subtitle.push_str(&format!(" · {} points", points));
+                    }
+                    ui.add_space(6.0);
+                    egui::Frame::new()
+                        .fill(surface_soft())
+                        .stroke(Stroke::new(1.0, border()))
+                        .corner_radius(8)
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(body_text("SELECTED HEADPHONE", 9.5, text_faint()));
+                            ui.label(body_text(&entry.name, 12.5, text_header()));
+                            ui.label(body_text(subtitle, 10.5, text_faint()));
+                        });
+                } else if query.is_empty() {
+                    ui.add_space(4.0);
+                    ui.label(body_text(
+                        "Start typing above to see matching headphones.",
+                        10.5,
+                        text_faint(),
+                    ));
+                }
+            }
+            match self.hp_target_mode {
                     HeadphoneTargetMode::AutoEq => {
                         if let Some(curve) = &self.hp_curve {
                             ui.add_space(8.0);
-                            ui.separator();
-                            ui.label(body_text(
-                                format!(
-                                    "{} · {} · {} points",
-                                    curve.entry.display_name,
-                                    curve.entry.measurement,
-                                    curve.frequencies.len()
-                                ),
-                                11.5,
-                                text_soft(),
-                            ));
-                            ui.add_space(4.0);
                             draw_fr_graph(
                                 ui,
                                 &curve.frequencies,
@@ -2158,25 +2243,34 @@ impl RoomUi {
                                 "Headphone FR",
                                 "AutoEq target",
                             );
-                            ui.add_space(4.0);
+                            ui.add_space(6.0);
                             let applied = active_kind != "speaker"
                                 && active_id.as_deref() == Some(curve.entry.id.as_str());
-                            ui.horizontal_wrapped(|ui| {
-                                ui.add_enabled_ui(!applied, |ui| {
-                                    if styled_button(
-                                        ui,
-                                        "Apply AutoEq correction",
-                                        ButtonKind::Primary,
-                                        false,
-                                    )
-                                    .clicked()
-                                    {
-                                        apply_autoeq = true;
-                                    }
+                            if applied {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(body_text("✓  Correction applied", 11.5, success()));
+                                    ui.label(body_text(
+                                        format!(
+                                            "{} filters · preamp {:.1} dB",
+                                            curve.correction.bands.len(),
+                                            curve.correction.preamp_db
+                                        ),
+                                        10.5,
+                                        text_faint(),
+                                    ));
                                 });
-                                if applied {
-                                    ui.label(body_text("Correction applied", 11.0, success()));
+                            } else {
+                                if styled_button(
+                                    ui,
+                                    "Apply AutoEq correction",
+                                    ButtonKind::Primary,
+                                    true,
+                                )
+                                .clicked()
+                                {
+                                    apply_autoeq = true;
                                 }
+                                ui.add_space(2.0);
                                 ui.label(body_text(
                                     format!(
                                         "{} filters · preamp {:.1} dB",
@@ -2186,11 +2280,11 @@ impl RoomUi {
                                     10.5,
                                     text_faint(),
                                 ));
-                            });
+                            }
                         } else if active_correction.is_some() {
                             ui.add_space(6.0);
                             ui.label(body_text(
-                                "Selected headphone curve is not cached locally; select the headphone again to download it.",
+                                "Curve not cached locally; choose the headphone again to load it.",
                                 11.0,
                                 text_soft(),
                             ));
@@ -2199,184 +2293,282 @@ impl RoomUi {
                     HeadphoneTargetMode::SpeakerRoom => {
                         ui.add_space(8.0);
                         ui.separator();
-                        ui.horizontal_wrapped(|ui| {
-                            let label = if sp_catalog_len == 0 {
-                                "Download speaker catalog"
-                            } else {
-                                "Refresh speaker catalog"
-                            };
-                            if styled_button(ui, label, ButtonKind::Normal, false).clicked() {
+                        ui.add_space(6.0);
+                        ui.label(body_text("SPEAKER PAIR TARGET", 10.0, accent()));
+                        ui.add_space(4.0);
+                        if sp_catalog_len == 0 {
+                            ui.label(body_text(
+                                "Download the Spinorama index to list accurately measured speakers.",
+                                11.0,
+                                text_soft(),
+                            ));
+                            ui.add_space(4.0);
+                            if styled_button(
+                                ui,
+                                "Download Spinorama speaker catalog",
+                                ButtonKind::Normal,
+                                true,
+                            )
+                            .clicked()
+                            {
                                 download_sp_catalog = true;
                             }
-                            if sp_catalog_len > 0 {
+                        } else {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.label(body_text(
-                                    format!("{} accurately measured speakers", sp_catalog_len),
+                                    format!(
+                                        "Spinorama catalog · {} accurately measured speakers",
+                                        sp_catalog_len
+                                    ),
                                     10.5,
                                     text_faint(),
                                 ));
-                            }
-                        });
-                        if sp_catalog_len == 0 {
+                                if styled_button(ui, "Refresh", ButtonKind::Normal, false).clicked() {
+                                    download_sp_catalog = true;
+                                }
+                            });
                             ui.add_space(4.0);
-                            ui.label(body_text(
-                                "Download the Spinorama speaker index to list speakers with high-quality anechoic measurements.",
-                                11.0,
-                                text_faint(),
-                            ));
-                        } else {
-                            ui.add_space(6.0);
+                            let has_sp_query = !self.sp_search.trim().is_empty();
                             ui.horizontal(|ui| {
-                                ui.label(body_text("Search speakers", 10.5, text_faint()));
+                                let clear_width = if has_sp_query { 58.0 } else { 0.0 };
+                                let gap = if has_sp_query { 6.0 } else { 0.0 };
+                                let field_width =
+                                    (ui.available_width() - clear_width - gap).max(140.0);
                                 ui.add_sized(
-                                    [ui.available_width().max(120.0), 26.0],
+                                    [field_width, 30.0],
                                     egui::TextEdit::singleline(&mut self.sp_search)
                                         .hint_text(placeholder_text(
-                                            "e.g. Genelec, KEF, Neumann, bookshelf",
+                                            "Type brand or model, e.g. Genelec 8341A",
                                         ))
                                         .vertical_align(Align::Center),
                                 );
+                                if has_sp_query
+                                    && styled_button(ui, "Clear", ButtonKind::Normal, false).clicked()
+                                {
+                                    self.sp_search.clear();
+                                }
                             });
-                            ui.add_space(4.0);
                             let sp_query = self.sp_search.trim().to_lowercase();
-                            let sp_selected_label = self
+                            if !sp_query.is_empty() {
+                                let mut total = 0usize;
+                                let mut suggestions: Vec<&SpeakerEntry> = Vec::new();
+                                for entry in self
+                                    .sp_catalog
+                                    .iter()
+                                    .filter(|entry| speaker_matches_query(entry, &sp_query))
+                                {
+                                    total += 1;
+                                    if suggestions.len() < 8 {
+                                        suggestions.push(entry);
+                                    }
+                                }
+                                ui.add_space(4.0);
+                                if total == 0 {
+                                    ui.label(body_text(
+                                        "No matching speakers. Try a shorter brand or model name.",
+                                        11.0,
+                                        text_faint(),
+                                    ));
+                                } else {
+                                    egui::Frame::new()
+                                        .fill(surface_soft())
+                                        .stroke(Stroke::new(1.0, border()))
+                                        .corner_radius(8)
+                                        .inner_margin(Margin::same(6))
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            for entry in suggestions {
+                                                let origin_label = entry
+                                                    .origin
+                                                    .strip_prefix("Vendors-")
+                                                    .unwrap_or(&entry.origin);
+                                                let kind_label = if entry.shape.is_empty() {
+                                                    entry.speaker_type.as_str()
+                                                } else {
+                                                    entry.shape.as_str()
+                                                };
+                                                let subtitle = format!(
+                                                    "{} · {} · {}",
+                                                    origin_label, entry.measurement, kind_label
+                                                );
+                                                let selected = self.sp_selected.as_deref()
+                                                    == Some(entry.id.as_str());
+                                                if suggestion_row(
+                                                    ui,
+                                                    &entry.name,
+                                                    &subtitle,
+                                                    selected,
+                                                )
+                                                .clicked()
+                                                {
+                                                    sp_selected_changed = Some(entry.id.clone());
+                                                    sp_search_clear = true;
+                                                }
+                                            }
+                                            if total > 8 {
+                                                ui.label(body_text(
+                                                    format!(
+                                                        "{} matches · keep typing to narrow the list",
+                                                        total
+                                                    ),
+                                                    10.0,
+                                                    text_faint(),
+                                                ));
+                                            }
+                                        });
+                                }
+                            }
+                            let selected_speaker = self
                                 .sp_selected
                                 .as_ref()
                                 .and_then(|id| {
                                     self.sp_catalog.iter().find(|entry| &entry.id == id)
                                 })
-                                .map(|entry| entry.display_name.clone())
                                 .or_else(|| {
-                                    self.sp_curve
-                                        .as_ref()
-                                        .map(|curve| curve.entry.display_name.clone())
-                                })
-                                .unwrap_or_else(|| "Select measured speaker".to_string());
-                            let current_sp = self.sp_selected.clone();
-                            let mut sp_shown = 0usize;
-                            let mut sp_truncated = false;
-                            egui::ComboBox::from_id_salt("speaker_correction_model")
-                                .selected_text(sp_selected_label)
-                                .width(ui.available_width())
-                                .show_ui(ui, |ui| {
-                                    ui.set_min_width(560.0);
-                                    egui::ScrollArea::vertical()
-                                        .max_height(300.0)
-                                        .show(ui, |ui| {
-                                            for entry in self.sp_catalog.iter().filter(|entry| {
-                                                speaker_matches_query(entry, &sp_query)
-                                            }) {
-                                                if sp_shown >= 250 {
-                                                    sp_truncated = true;
-                                                    break;
-                                                }
-                                                sp_shown += 1;
-                                                let selected = current_sp.as_deref()
-                                                    == Some(entry.id.as_str());
-                                                if ui
-                                                    .selectable_label(selected, &entry.display_name)
-                                                    .clicked()
-                                                {
-                                                    sp_selected_changed = Some(entry.id.clone());
-                                                    ui.close_menu();
-                                                }
-                                            }
-                                            if sp_shown == 0 {
-                                                ui.label(body_text(
-                                                    "No matching speakers.",
-                                                    11.0,
-                                                    text_faint(),
-                                                ));
-                                            } else if sp_truncated {
-                                                ui.label(body_text(
-                                                    "Showing first 250 matches; refine the search to narrow the list.",
-                                                    10.5,
-                                                    text_faint(),
-                                                ));
-                                            }
-                                        });
+                                    self.sp_curve.as_ref().map(|curve| &curve.entry)
                                 });
-                            if let Some(curve) = &self.sp_curve {
+                            if let Some(entry) = selected_speaker {
+                                let points = self
+                                    .sp_curve
+                                    .as_ref()
+                                    .filter(|curve| curve.entry.id == entry.id)
+                                    .map(|curve| curve.frequencies.len());
+                                let origin_label = entry
+                                    .origin
+                                    .strip_prefix("Vendors-")
+                                    .unwrap_or(&entry.origin);
+                                let mut subtitle =
+                                    format!("{} · {}", origin_label, entry.measurement);
+                                if !entry.speaker_type.is_empty() {
+                                    subtitle.push_str(&format!(" · {}", entry.speaker_type));
+                                }
+                                if let Some(points) = points {
+                                    subtitle.push_str(&format!(" · {} points", points));
+                                }
                                 ui.add_space(6.0);
+                                egui::Frame::new()
+                                    .fill(surface_soft())
+                                    .stroke(Stroke::new(1.0, border()))
+                                    .corner_radius(8)
+                                    .inner_margin(Margin::same(10))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.label(body_text(
+                                            "SELECTED SPEAKER MODEL (A/B)",
+                                            9.5,
+                                            text_faint(),
+                                        ));
+                                        ui.label(body_text(&entry.name, 12.5, text_header()));
+                                        ui.label(body_text(subtitle, 10.5, text_faint()));
+                                    });
+                            } else if sp_query.is_empty() {
+                                ui.add_space(4.0);
                                 ui.label(body_text(
-                                    format!(
-                                        "{} · {} · {} measured points",
-                                        curve.entry.display_name,
-                                        curve.entry.speaker_type,
-                                        curve.frequencies.len()
-                                    ),
-                                    11.0,
-                                    text_soft(),
+                                    "Start typing above to see matching speakers.",
+                                    10.5,
+                                    text_faint(),
                                 ));
                             }
-                            if self.hp_curve.is_none() {
-                                ui.add_space(6.0);
+                        }
+                        ui.add_space(8.0);
+                        egui::Frame::new()
+                            .fill(surface_soft())
+                            .stroke(Stroke::new(1.0, border()))
+                            .corner_radius(8)
+                            .inner_margin(Margin::same(10))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                if ui
+                                    .checkbox(
+                                        &mut self.sp_add_woofer,
+                                        "Add woofer to room simulation",
+                                    )
+                                    .changed()
+                                {
+                                    woofer_changed = true;
+                                }
                                 ui.label(body_text(
-                                    "Select a headphone above to build a room speaker match.",
+                                    "Extends bass below a speaker's measured roll-off with a virtual front-center floor woofer and complementary crossover.",
+                                    10.0,
+                                    text_faint(),
+                                ));
+                                if self.sp_add_woofer {
+                                    ui.add_space(4.0);
+                                    ui.horizontal(|ui| {
+                                        ui.label(body_text("Crossover", 10.5, text_soft()));
+                                        let response = ui.add(
+                                            egui::Slider::new(
+                                                &mut self.sp_woofer_crossover_hz,
+                                                40.0..=200.0,
+                                            )
+                                            .suffix(" Hz")
+                                            .fixed_decimals(0),
+                                        );
+                                        if slider_committed(&response) {
+                                            woofer_changed = true;
+                                        }
+                                    });
+                                    ui.horizontal(|ui| {
+                                        ui.label(body_text("Woofer level", 10.5, text_soft()));
+                                        let response = ui.add(
+                                            egui::Slider::new(
+                                                &mut self.sp_woofer_gain_db,
+                                                -12.0..=6.0,
+                                            )
+                                            .suffix(" dB")
+                                            .fixed_decimals(1),
+                                        );
+                                        if slider_committed(&response) {
+                                            woofer_changed = true;
+                                        }
+                                    });
+                                }
+                            });
+                            if self.hp_curve.is_none() {
+                                ui.add_space(8.0);
+                                ui.label(body_text(
+                                    "Choose a headphone above to build a speaker match.",
                                     11.0,
                                     text_faint(),
                                 ));
-                            } else if self.sp_curve.is_some() {
-                                if let Some(matched) = &self.sp_match {
-                                    ui.add_space(8.0);
-                                    ui.label(body_text(
-                                        format!(
-                                            "{} → {} · room-aware target",
-                                            matched.headphone.name, matched.speaker.name
-                                        ),
-                                        11.5,
-                                        text_soft(),
-                                    ));
-                                    ui.add_space(4.0);
-                                    draw_fr_graph(
-                                        ui,
-                                        &matched.frequencies,
-                                        &matched.headphone_db,
-                                        &matched.target_db,
-                                        &matched.correction_db,
-                                        "Headphone FR",
-                                        "Speaker + room target",
-                                    );
-                                    ui.add_space(4.0);
-                                    let preview_stale =
-                                        matched.room_signature != current_room_signature;
-                                    let active_target_selected = active_kind == "speaker"
-                                        && active_id.as_deref()
-                                            == Some(matched.headphone.id.as_str())
-                                        && active_target_id == matched.speaker.id;
-                                    let active_room_current = active_target_selected
-                                        && active_room_signature == current_room_signature;
-                                    let applied = active_room_current;
+                            } else if self.sp_curve.is_none() {
+                                ui.add_space(8.0);
+                                ui.label(body_text(
+                                    "Choose a measured speaker model above to compute the room-aware target for the A/B pair.",
+                                    11.0,
+                                    text_faint(),
+                                ));
+                            } else if let Some(matched) = &self.sp_match {
+                                ui.add_space(8.0);
+                                draw_fr_graph(
+                                    ui,
+                                    &matched.frequencies,
+                                    &matched.headphone_db,
+                                    &matched.target_db,
+                                    &matched.correction_db,
+                                    "Headphone FR",
+                                    if matched.options.add_woofer {
+                                        "Speaker + room + woofer"
+                                    } else {
+                                        "Speaker + room target"
+                                    },
+                                );
+                                ui.add_space(6.0);
+                                let preview_stale =
+                                    matched.room_signature != current_room_signature;
+                                let active_target_selected = active_kind == "speaker"
+                                    && active_id.as_deref()
+                                        == Some(matched.headphone.id.as_str())
+                                    && active_target_id == matched.speaker.id;
+                                let active_room_current = active_target_selected
+                                    && active_room_signature == current_room_signature;
+                                if active_room_current {
                                     ui.horizontal_wrapped(|ui| {
-                                        ui.add_enabled_ui(!applied, |ui| {
-                                            let button_label = if active_target_selected && !applied {
-                                                "Re-apply for current room"
-                                            } else {
-                                                "Apply speaker match"
-                                            };
-                                            if styled_button(
-                                                ui,
-                                                button_label,
-                                                ButtonKind::Primary,
-                                                false,
-                                            )
-                                            .clicked()
-                                            {
-                                                apply_speaker = true;
-                                            }
-                                        });
-                                        if applied {
-                                            ui.label(body_text(
-                                                "Correction applied",
-                                                11.0,
-                                                success(),
-                                            ));
-                                        } else if active_target_selected {
-                                            ui.label(body_text(
-                                                "Room changed — apply again to update",
-                                                11.0,
-                                                warning(),
-                                            ));
-                                        }
+                                        ui.label(body_text(
+                                            "✓  Correction applied",
+                                            11.5,
+                                            success(),
+                                        ));
                                         ui.label(body_text(
                                             format!(
                                                 "{} filters · preamp {:.1} dB",
@@ -2387,63 +2579,123 @@ impl RoomUi {
                                             text_faint(),
                                         ));
                                     });
-                                    if preview_stale {
+                                } else {
+                                    if active_target_selected {
                                         ui.label(body_text(
-                                            "Preview uses an earlier room state; applying uses the current room geometry, materials and speaker positions.",
-                                            10.5,
+                                            "Room or woofer settings changed — apply again to update.",
+                                            11.0,
                                             warning(),
                                         ));
-                                    } else {
-                                        ui.label(body_text(
-                                            "Target = selected speaker on-axis FR (both A/B) + current room pair response at the listener.",
-                                            10.5,
-                                            text_faint(),
-                                        ));
+                                        ui.add_space(4.0);
                                     }
-                                } else {
-                                    ui.add_space(6.0);
+                                    let button_label = if active_target_selected {
+                                        "Re-apply for current room"
+                                    } else {
+                                        "Apply speaker match"
+                                    };
+                                    if styled_button(
+                                        ui,
+                                        button_label,
+                                        ButtonKind::Primary,
+                                        true,
+                                    )
+                                    .clicked()
+                                    {
+                                        apply_speaker = true;
+                                    }
+                                    ui.add_space(2.0);
                                     ui.label(body_text(
-                                        "Room match preview is not ready; select the speaker again to compute it.",
-                                        11.0,
+                                        format!(
+                                            "{} filters · preamp {:.1} dB",
+                                            matched.correction.bands.len(),
+                                            matched.correction.preamp_db
+                                        ),
+                                        10.5,
                                         text_faint(),
                                     ));
                                 }
-                            } else {
-                                ui.add_space(6.0);
+                                ui.add_space(4.0);
                                 ui.label(body_text(
-                                    "Select a measured speaker model to compute the room-aware headphone target for the A/B room pair.",
+                                    if matched.options.add_woofer {
+                                        format!(
+                                            "Target: speaker on-axis (A/B) + room pair + virtual woofer {:.0} Hz ({:+.1} dB).",
+                                            matched.options.crossover_hz,
+                                            matched.options.woofer_gain_db
+                                        )
+                                    } else {
+                                        "Target: speaker on-axis (A/B) + current room pair response at the listener."
+                                            .to_string()
+                                    },
+                                    10.5,
+                                    text_faint(),
+                                ));
+                                if preview_stale {
+                                    ui.label(body_text(
+                                        "Preview uses earlier room/woofer settings; applying recomputes using current settings.",
+                                        10.5,
+                                        warning(),
+                                    ));
+                                }
+                            } else {
+                                ui.add_space(8.0);
+                                ui.label(body_text(
+                                    "Room match preview is not ready. Adjust the woofer or reselect the speaker to compute it.",
                                     11.0,
                                     text_faint(),
                                 ));
                             }
                         }
                     }
-                }
-            }
             if let Some(active) = &active_correction {
-                ui.add_space(8.0);
+                ui.add_space(10.0);
                 ui.separator();
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(body_text(
-                        format!(
-                            "Active: {} · {} filters · preamp {:.1} dB",
-                            active.name,
+                ui.add_space(6.0);
+                ui.label(body_text("ACTIVE CORRECTION", 10.0, accent()));
+                ui.add_space(4.0);
+                egui::Frame::new()
+                    .fill(surface_soft())
+                    .stroke(Stroke::new(1.0, border()))
+                    .corner_radius(8)
+                    .inner_margin(Margin::same(10))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(body_text(&active.name, 12.0, text_header()));
+                        let mut details = format!(
+                            "{} filters · preamp {:.1} dB",
                             active.bands.len(),
                             active.preamp_db
-                        ),
-                        10.5,
-                        text_soft(),
-                    ));
-                    if styled_button(ui, "Clear correction", ButtonKind::Normal, false).clicked() {
-                        clear_requested = true;
-                    }
-                });
+                        );
+                        if let Some(woofer) = &active.woofer {
+                            details.push_str(&format!(
+                                " · woofer {:.0} Hz ({:+.1} dB)",
+                                woofer.crossover_hz, woofer.gain_db
+                            ));
+                        }
+                        ui.label(body_text(details, 10.5, text_faint()));
+                        ui.add_space(6.0);
+                        if styled_button(ui, "Clear correction", ButtonKind::Normal, true).clicked()
+                        {
+                            clear_requested = true;
+                        }
+                    });
             }
         });
+        if hp_search_clear {
+            self.hp_search.clear();
+        }
+        if sp_search_clear {
+            self.sp_search.clear();
+        }
         if mode_before != self.hp_target_mode {
             self.hp_notice = None;
             self.sp_match = None;
             if self.hp_target_mode == HeadphoneTargetMode::SpeakerRoom {
+                self.compute_speaker_preview(studio);
+            }
+        }
+        if woofer_changed {
+            self.sp_match = None;
+            if self.hp_curve.is_some() && self.sp_curve.is_some() {
                 self.compute_speaker_preview(studio);
             }
         }
@@ -2540,7 +2792,13 @@ impl RoomUi {
             if let (Some(headphone), Some(speaker)) =
                 (self.hp_curve.clone(), self.sp_curve.clone())
             {
-                match speaker_eq::match_speaker_curves_in_room(&headphone, &speaker, &studio.room) {
+                let options = self.speaker_match_options();
+                match speaker_eq::match_speaker_curves_in_room(
+                    &headphone,
+                    &speaker,
+                    &studio.room,
+                    options,
+                ) {
                     Ok(matched) => {
                         studio.set_headphone_correction(Some(matched.correction.clone()));
                         match studio.flush_now() {
@@ -3197,6 +3455,58 @@ fn draw_order_chart(painter: &egui::Painter, rect: Rect, summary: &ReflectionSum
             painter.text(Pos2::new((x0 + x1) * 0.5, plot.bottom() - h - 4.0), Align2::CENTER_BOTTOM, format!("{}", entry.count), FontId::proportional(9.0), text_soft());
         }
     }
+}
+
+fn suggestion_row(
+    ui: &mut egui::Ui,
+    title: &str,
+    subtitle: &str,
+    selected: bool,
+) -> egui::Response {
+    let width = ui.available_width().max(120.0);
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 40.0), Sense::click());
+    let hovered = response.hovered();
+    let fill = if selected {
+        accent_alpha(30)
+    } else if hovered {
+        blend(input_bg(), accent(), 0.14)
+    } else {
+        input_bg()
+    };
+    let stroke_color = if selected || hovered {
+        accent_dim()
+    } else {
+        border()
+    };
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, CornerRadius::same(6), fill);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(6),
+        Stroke::new(1.0, stroke_color),
+        StrokeKind::Inside,
+    );
+    painter.text(
+        Pos2::new(rect.left() + 10.0, rect.top() + 5.0),
+        Align2::LEFT_TOP,
+        title,
+        FontId::proportional(12.0),
+        if selected { accent() } else { text() },
+    );
+    painter.text(
+        Pos2::new(rect.left() + 10.0, rect.top() + 22.0),
+        Align2::LEFT_TOP,
+        subtitle,
+        FontId::proportional(10.0),
+        text_faint(),
+    );
+    response.on_hover_text(format!("{}\n{}", title, subtitle))
+}
+
+fn slider_committed(response: &egui::Response) -> bool {
+    response.drag_stopped()
+        || response.lost_focus()
+        || (response.changed() && !response.dragged())
 }
 
 fn headphone_matches_query(entry: &HeadphoneEntry, query: &str) -> bool {

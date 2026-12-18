@@ -32,6 +32,13 @@ fn default_correction_kind() -> String {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct WooferConfig {
+    pub crossover_hz: f64,
+    pub gain_db: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct HeadphoneCorrection {
     pub id: String,
     pub name: String,
@@ -46,6 +53,8 @@ pub struct HeadphoneCorrection {
     pub target_id: String,
     #[serde(default)]
     pub room_signature: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub woofer: Option<WooferConfig>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -338,6 +347,7 @@ pub fn load_curve(
         target: String::new(),
         target_id: String::new(),
         room_signature: String::new(),
+        woofer: None,
     };
     let curve = HeadphoneCurve {
         entry: entry.clone(),
@@ -441,6 +451,7 @@ mod tests {
         assert!(correction.target.is_empty());
         assert!(correction.target_id.is_empty());
         assert!(correction.room_signature.is_empty());
+        assert!(correction.woofer.is_none());
     }
 
     #[test]
@@ -455,6 +466,7 @@ mod tests {
             target: String::new(),
             target_id: String::new(),
             room_signature: String::new(),
+            woofer: None,
         };
         let mut left = vec![0.25f32; 256];
         let mut right = vec![-0.25f32; 256];

@@ -86,11 +86,16 @@ Speaker-target headphone matching is exposed through `speakers.catalog`
 measurements), `speakers.curve` (downloads/caches the selected on-axis FR
 curve), and `speakers.match` (combines the headphone FR, the measured speaker
 on-axis curve, and the current Room Simulator pair's binaural response at the
-listener; optionally applies the resulting correction). Speaker data is cached
-under `<data-dir>/speaker-curves/`. The resulting correction persists through
-the same `headphone-correction.json` file and carries `kind: "speaker"`, the
-target speaker ID/name and a room signature so the UI can flag stale room
-matches after room edits. Network downloads use Windows `curl.exe`.
+listener; optionally applies the resulting correction). Speaker matching also
+supports an optional virtual woofer in the room simulation (`addWoofer`,
+`crossoverHz` 40..300 Hz, `wooferGainDb` -18..+12 dB): a front-center floor
+subwoofer is synthesized in the current room and crossed over with the
+high-passed main pair so targets retain bass when a measured speaker rolls off.
+Speaker data is cached under `<data-dir>/speaker-curves/`. The resulting
+correction persists through the same `headphone-correction.json` file and
+carries `kind: "speaker"`, the target speaker ID/name, woofer settings and a
+room signature (including woofer options) so the UI can flag stale room
+matches after room or woofer edits. Network downloads use Windows `curl.exe`.
 
 Audio-device processing management is exposed through `devices.list`,
 `devices.is_elevated`, `devices.apply` and `devices.set_enabled`. Changing

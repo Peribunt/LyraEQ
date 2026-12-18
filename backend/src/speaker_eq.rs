@@ -10,7 +10,7 @@
 use crate::dsp::{response_at, Band};
 use crate::headphone_eq::{
     fnv1a64, http_get_text, percent_encode_segment, HeadphoneCorrection, HeadphoneCurve,
-    HeadphoneEntry,
+    HeadphoneEntry, WooferConfig,
 };
 use crate::room_audio;
 use crate::room_data::RoomState;
@@ -54,6 +54,49 @@ pub struct SpeakerCurve {
     pub on_axis_db: Vec<f64>,
 }
 
+fn default_speaker_crossover_hz() -> f64 {
+    80.0
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeakerMatchOptions {
+    #[serde(default)]
+    pub add_woofer: bool,
+    #[serde(default = "default_speaker_crossover_hz")]
+    pub crossover_hz: f64,
+    #[serde(default)]
+    pub woofer_gain_db: f64,
+}
+
+impl Default for SpeakerMatchOptions {
+    fn default() -> Self {
+        SpeakerMatchOptions {
+            add_woofer: false,
+            crossover_hz: default_speaker_crossover_hz(),
+            woofer_gain_db: 0.0,
+        }
+    }
+}
+
+impl SpeakerMatchOptions {
+    pub fn normalized(self) -> Self {
+        SpeakerMatchOptions {
+            add_woofer: self.add_woofer,
+            crossover_hz: if self.crossover_hz.is_finite() {
+                self.crossover_hz.clamp(40.0, 300.0)
+            } else {
+                default_speaker_crossover_hz()
+            },
+            woofer_gain_db: if self.woofer_gain_db.is_finite() {
+                self.woofer_gain_db.clamp(-18.0, 12.0)
+            } else {
+                0.0
+            },
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpeakerMatchCurve {
@@ -65,6 +108,7 @@ pub struct SpeakerMatchCurve {
     pub correction_db: Vec<f64>,
     pub correction: HeadphoneCorrection,
     pub room_signature: String,
+    pub options: SpeakerMatchOptions,
 }
 
 fn cache_dir(data_dir: &Path) -> PathBuf {
@@ -701,10 +745,24 @@ fn max_response_db(bands: &[Band]) -> f64 {
     maximum
 }
 
-pub fn room_signature(room: &RoomState) -> String {
+pub fn room_signature(room: &RoomState, options: &SpeakerMatchOptions) -> String {
     let normalized = room.normalized();
-    let json = serde_json::to_string(&normalized).unwrap_or_default();
+    let options = options.normalized();
+    let mut json = serde_json::to_string(&normalized).unwrap_or_default();
+    if options.add_woofer {
+        json.push_str(&format!(
+            "|woofer|{:.3}|{:.3}",
+            options.crossover_hz, options.woofer_gain_db
+        ));
+    }
     format!("{:016x}", fnv1a64(&json))
+}
+
+fn crossover_power_weights(frequency: f64, crossover_hz: f64) -> (f64, f64) {
+    let ratio = (frequency.max(1.0) / crossover_hz.max(1.0)).powi(4);
+    let low = 1.0 / (1.0 + ratio);
+    let high = ratio / (1.0 + ratio);
+    (high, low)
 }
 
 fn build_speaker_match(
@@ -713,8 +771,11 @@ fn build_speaker_match(
     frequencies: Vec<f64>,
     headphone_levels: Vec<f64>,
     room_curve: &[f64],
+    woofer_room_curve: Option<&[f64]>,
+    options: SpeakerMatchOptions,
     room_signature: String,
 ) -> Result<SpeakerMatchCurve, String> {
+    let options = options.normalized();
     if frequencies.len() != headphone_levels.len() || frequencies.len() != room_curve.len() {
         return Err("Speaker target curve data lengths did not match.".to_string());
     }
@@ -727,11 +788,37 @@ fn build_speaker_match(
             interpolate_log(&speaker.frequencies, &speaker.on_axis_db, *frequency)
         })
         .collect();
-    let target_raw: Vec<f64> = speaker_at
-        .iter()
-        .zip(room_curve.iter())
-        .map(|(speaker_level, room_level)| speaker_level + room_level)
-        .collect();
+    let target_raw: Vec<f64> = if options.add_woofer {
+        let woofer_curve = woofer_room_curve
+            .ok_or_else(|| "Woofer room response was not available.".to_string())?;
+        if woofer_curve.len() != frequencies.len() {
+            return Err("Woofer room response length did not match the target grid.".to_string());
+        }
+        let speaker_normalized = normalize_mean(&frequencies, &speaker_at, 100.0, 10000.0);
+        let crossover_hz = options.crossover_hz.max(1.0);
+        frequencies
+            .iter()
+            .enumerate()
+            .map(|(index, frequency)| {
+                let (high_power, low_power) = crossover_power_weights(*frequency, crossover_hz);
+                let main_db = speaker_normalized[index]
+                    + room_curve[index]
+                    + 10.0 * high_power.max(1e-15).log10();
+                let woofer_db = options.woofer_gain_db
+                    + woofer_curve[index]
+                    + 10.0 * low_power.max(1e-15).log10();
+                let main_power = 10.0f64.powf(main_db.clamp(-80.0, 40.0) / 10.0);
+                let woofer_power = 10.0f64.powf(woofer_db.clamp(-80.0, 40.0) / 10.0);
+                10.0 * (main_power + woofer_power).max(1e-24).log10()
+            })
+            .collect()
+    } else {
+        speaker_at
+            .iter()
+            .zip(room_curve.iter())
+            .map(|(speaker_level, room_level)| speaker_level + room_level)
+            .collect()
+    };
     let target_smoothed = smooth_log_curve(&frequencies, &target_raw, 0.33);
     let target_normalized = normalize_mean(&frequencies, &target_smoothed, 100.0, 10000.0);
     let headphone_normalized = normalize_mean(&frequencies, &headphone_levels, 100.0, 10000.0);
@@ -755,19 +842,39 @@ fn build_speaker_match(
             0.0
         }
     };
+    let mut target_label = speaker.entry.display_name.clone();
+    let mut name = format!("{} → {}", headphone.entry.name, speaker.entry.name);
+    let mut source = format!(
+        "{} + {} · room speaker match",
+        headphone.entry.source, speaker.entry.origin
+    );
+    if options.add_woofer {
+        target_label.push_str(&format!(" + woofer {:.0} Hz", options.crossover_hz));
+        name.push_str(&format!(" + woofer {:.0} Hz", options.crossover_hz));
+        source.push_str(&format!(
+            " · woofer {:.0} Hz {:+.1} dB",
+            options.crossover_hz, options.woofer_gain_db
+        ));
+    }
+    let woofer = if options.add_woofer {
+        Some(WooferConfig {
+            crossover_hz: options.crossover_hz,
+            gain_db: options.woofer_gain_db,
+        })
+    } else {
+        None
+    };
     let correction = HeadphoneCorrection {
         id: headphone.entry.id.clone(),
-        name: format!("{} → {}", headphone.entry.name, speaker.entry.name),
-        source: format!(
-            "{} + {} · room speaker match",
-            headphone.entry.source, speaker.entry.origin
-        ),
+        name,
+        source,
         preamp_db,
         bands,
         kind: "speaker".to_string(),
-        target: speaker.entry.display_name.clone(),
+        target: target_label,
         target_id: speaker.entry.id.clone(),
         room_signature: room_signature.clone(),
+        woofer,
     };
     Ok(SpeakerMatchCurve {
         headphone: headphone.entry.clone(),
@@ -778,29 +885,45 @@ fn build_speaker_match(
         correction_db,
         correction,
         room_signature,
+        options,
     })
 }
 
 /// Build a speaker-room correction using an already-loaded speaker curve.
 /// The current room is synthesized to obtain the speaker pair's binaural
-/// in-room magnitude response at the listener.
+/// in-room magnitude response at the listener. When requested, a virtual
+/// front-center floor woofer is added to the room simulation with a
+/// complementary second-order crossover and independently adjustable level.
 pub fn match_speaker_curves_in_room(
     headphone: &HeadphoneCurve,
     speaker: &SpeakerCurve,
     room: &RoomState,
+    options: SpeakerMatchOptions,
 ) -> Result<SpeakerMatchCurve, String> {
+    let options = options.normalized();
     let (frequencies, headphone_levels) = build_frequency_grid(headphone, speaker)?;
     let room_curve = room_audio::room_pair_response_curve(room, &frequencies);
     if room_curve.len() != frequencies.len() {
         return Err("Room response curve generation failed.".to_string());
     }
+    let woofer_curve = if options.add_woofer {
+        let curve = room_audio::virtual_woofer_room_curve(room, &frequencies);
+        if curve.len() != frequencies.len() {
+            return Err("Woofer room response curve generation failed.".to_string());
+        }
+        Some(curve)
+    } else {
+        None
+    };
     build_speaker_match(
         headphone,
         speaker,
         frequencies,
         headphone_levels,
         &room_curve,
-        room_signature(room),
+        woofer_curve.as_deref(),
+        options,
+        room_signature(room, &options),
     )
 }
 
@@ -811,9 +934,10 @@ pub fn match_speaker_in_room(
     headphone: &HeadphoneCurve,
     speaker_entry: &SpeakerEntry,
     room: &RoomState,
+    options: SpeakerMatchOptions,
 ) -> Result<SpeakerMatchCurve, String> {
     let speaker_curve = load_curve(data_dir, speaker_entry, false)?;
-    match_speaker_curves_in_room(headphone, &speaker_curve, room)
+    match_speaker_curves_in_room(headphone, &speaker_curve, room, options)
 }
 
 #[cfg(test)]
@@ -956,6 +1080,7 @@ mod tests {
                 target: String::new(),
                 target_id: String::new(),
                 room_signature: String::new(),
+                woofer: None,
             },
         }
     }
@@ -999,6 +1124,8 @@ mod tests {
             frequencies.clone(),
             headphone_levels.clone(),
             &flat_room,
+            None,
+            SpeakerMatchOptions::default(),
             "flat".to_string(),
         )
         .unwrap();
@@ -1018,6 +1145,8 @@ mod tests {
             frequencies.clone(),
             headphone_levels,
             &shaped_room,
+            None,
+            SpeakerMatchOptions::default(),
             "shaped".to_string(),
         )
         .unwrap();
@@ -1075,11 +1204,98 @@ mod tests {
     }
 
     #[test]
-    fn room_signature_changes_with_room_state() {
+    fn woofer_option_extends_bass_for_rolled_off_speaker() {
+        let headphone = synthetic_headphone();
+        let mut speaker = synthetic_speaker();
+        for (frequency, level) in speaker
+            .frequencies
+            .iter()
+            .zip(speaker.on_axis_db.iter_mut())
+        {
+            let rolloff = -30.0 / (1.0 + (*frequency / 120.0).powf(2.0));
+            *level = rolloff + 1.5 * (*frequency / 2000.0).log10();
+        }
+        let (frequencies, headphone_levels) =
+            build_frequency_grid(&headphone, &speaker).unwrap();
+        let flat_room = vec![0.0; frequencies.len()];
+        let no_woofer = build_speaker_match(
+            &headphone,
+            &speaker,
+            frequencies.clone(),
+            headphone_levels.clone(),
+            &flat_room,
+            None,
+            SpeakerMatchOptions::default(),
+            "no-woofer".to_string(),
+        )
+        .unwrap();
+        let options = SpeakerMatchOptions {
+            add_woofer: true,
+            crossover_hz: 80.0,
+            woofer_gain_db: 0.0,
+        };
+        let with_woofer = build_speaker_match(
+            &headphone,
+            &speaker,
+            frequencies.clone(),
+            headphone_levels,
+            &flat_room,
+            Some(&flat_room),
+            options,
+            "woofer".to_string(),
+        )
+        .unwrap();
+        let low_index = frequencies
+            .iter()
+            .position(|frequency| *frequency >= 25.0)
+            .unwrap();
+        assert!(
+            with_woofer.target_db[low_index] > no_woofer.target_db[low_index] + 12.0,
+            "woofer target at 25 Hz should extend rolled-off speaker bass: {} vs {}",
+            with_woofer.target_db[low_index],
+            no_woofer.target_db[low_index]
+        );
+        assert_eq!(
+            with_woofer.correction.woofer,
+            Some(WooferConfig {
+                crossover_hz: 80.0,
+                gain_db: 0.0,
+            })
+        );
+        assert!(with_woofer.correction.name.contains("woofer 80 Hz"));
+        assert!(with_woofer.correction.target.contains("woofer 80 Hz"));
+        assert!(no_woofer.correction.woofer.is_none());
+        assert_eq!(with_woofer.options, options);
+    }
+
+    #[test]
+    fn room_signature_changes_with_room_state_and_woofer_options() {
         let room = RoomState::default();
         let mut modified = room.clone();
         modified.width += 0.5;
-        assert_ne!(room_signature(&room), room_signature(&modified));
-        assert_eq!(room_signature(&room), room_signature(&room));
+        let none = SpeakerMatchOptions::default();
+        assert_ne!(
+            room_signature(&room, &none),
+            room_signature(&modified, &none)
+        );
+        assert_eq!(room_signature(&room, &none), room_signature(&room, &none));
+        let woofer = SpeakerMatchOptions {
+            add_woofer: true,
+            crossover_hz: 80.0,
+            woofer_gain_db: 0.0,
+        };
+        let woofer_other = SpeakerMatchOptions {
+            add_woofer: true,
+            crossover_hz: 120.0,
+            woofer_gain_db: 0.0,
+        };
+        assert_ne!(
+            room_signature(&room, &none),
+            room_signature(&room, &woofer)
+        );
+        assert_ne!(
+            room_signature(&room, &woofer),
+            room_signature(&room, &woofer_other)
+        );
     }
 }

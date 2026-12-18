@@ -131,7 +131,7 @@ LYRA_BACKEND_API void lyra_studio_destroy(LyraStudio* studio);
  *  headphones.clear            -> null
  *  speakers.catalog            payload: {"refresh":false} -> [{id,name,brand,model,measurement,origin,shape,speakerType,displayName}]
  *  speakers.curve              payload: "entry id" | {"entry":{...},"refresh":false} -> measured on-axis FR curve
- *  speakers.match              payload: {"headphone":"id"|{...},"speaker":"id"|{...},"apply":false} -> room-aware speaker match, optionally applied
+ *  speakers.match              payload: {"headphone":"id"|{...},"speaker":"id"|{...},"apply":false,"options":{"addWoofer":false,"crossoverHz":80,"wooferGainDb":0}} -> room-aware speaker match (optional virtual room woofer), optionally applied
  *  saved_rooms.list | saved_rooms.load | saved_rooms.save | saved_rooms.delete
  *  saved_configs.list | saved_configs.load | saved_configs.save | saved_configs.delete
  *
