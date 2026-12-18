@@ -4,18 +4,22 @@ Lyra EQ includes a deterministic native room acoustic simulator implemented in
 Rust (`studio/src/room_*.rs`). It models a rectangular listening room, surface
 absorption, listener and speaker geometry, early reflections, and a simplified
 outer-ear response, then synthesizes a stereo/4-channel binaural room impulse
-response (BRIR) for native preview, WAV export, and Equalizer APO convolution
-snippets. No audio, image, web, or network assets are used.
+response (BRIR) for native preview, WAV export, and static reference responses;
+the live Equalizer APO room filter renders the same physics model directly in
+C++ for continuous listener/speaker motion. No audio, image, web, or network
+assets are used.
 
 ## Modules
 
 | Module | Role |
 | --- | --- |
+| `studio/src/audio_endpoint.rs` | Default output endpoint WASAPI sample-rate detection and rate prioritization |
+| `studio/src/room_shared.rs` | Compact shared-memory room parameter publisher (`%PUBLIC%\LyraEQ\room-params-v1.bin`) for the direct APO room engine |
 | `studio/src/room_data.rs` | Constants, material data, room state normalization, speed of sound, ear curve, Sabine/Eyring metrics |
 | `studio/src/room_acoustics.rs` | Rectangular-room 3D image-source enumeration, reflection counts, ear geometry |
 | `studio/src/room_audio.rs` | Discrete multi-channel BRIR synthesis, float32 WAV encoding, test stimuli, native playback |
 | `studio/src/room_simd.rs` | Runtime-dispatched AVX-512/AVX2/scalar f64 kernels for FIR, path accumulation, tail bank and FFTs |
-| `studio/src/room_config.rs` | Equalizer APO BRIR convolution config generator |
+| `studio/src/room_config.rs` | Static Equalizer APO dynamic-convolution circuit generator |
 | `studio/src/room_topdown.rs` | Top-down room layout transforms and drag hit-testing |
 | `studio/src/room_view3d.rs` | 3D perspective projection, view-frustum math, dimension handles and hit-testing |
 | `studio/src/room_ui.rs` | Native egui Room Simulator controls, 2D/3D views, preview, saved rooms, persistence |
@@ -85,15 +89,59 @@ BRIRs for Equalizer APO.
 
 ### Equalizer APO room circuit
 
-Enabling the applied room circuit writes a 4-channel BRIR per supported sample
-rate (44.1, 48, 96, 192 kHz) beside the active config
-(`<config dir>/room-brir-<rate>.wav`). The generated snippet uses `If:` /
-`ElseIf:` sample-rate branches to copy `L`/`R` to virtual speaker channels,
-apply `Convolution: room-brir-<rate>.wav`, and mix the binaural speaker outputs
-back to `L`/`R`. BRIR files must stay in the config directory because Equalizer
-APO runs in `audiodg` under LocalService, which cannot read user profile data
-directly. Optional original-channel mix settings add the dry L/R channels over
-the BRIR output at a configurable gain.
+Enabling the applied room circuit writes one static Equalizer APO circuit with a
+single active directive: `DynamicConvolution: LyraEQRoom` (or
+`DynamicConvolution: LyraEQRoom <dB>` when the original-channel dry mix is
+enabled). There are no `Copy:`/`Channel:` routing lines, per-sample-rate
+branches, or WAV filenames. Equalizer APO remains responsible for EQ and curves;
+the C++ `DynamicConvolutionFilter` is a direct real-time room renderer rather
+than a BRIR-convolution player. It takes stereo `L`/`R` (driving speakers A/B),
+renders binaural output internally, and reduces the filter chain to stereo
+`L`/`R`.
+
+Room changes no longer synthesize BRIRs or rewrite config. Whenever the room
+state changes, Studio publishes a compact 256-byte snapshot to
+`%PUBLIC%\LyraEQ\room-params-v1.bin` (NULL DACL; room dimensions, temperature,
+materials' 7-band absorption, reflection order/time, listener x/y/facing, and
+both speakers' x/y/z/gain/polarity) using a seqlock. The APO filter polls that
+snapshot every 64-sample control block and smooths geometry (~8 ms) and path
+parameters (~6 ms), so dragging the listener, head orientation, or speakers
+updates audio continuously with minimal latency and no bank rebuilds.
+
+The C++ engine renders early reflections directly from the room geometry:
+direct sound plus image sources up to order 4 (order 3 at 90–150 kHz, order 2 at
+≥150 kHz to bound CPU) with fractional-delay reads from a per-speaker
+input-history ring and distance attenuation. The direct path uses the exact
+head-shadow and spectral pinna kernel design from the 0.0.8 synthesis (combined
+into one causal FIR per speaker/ear), and each reflection is grouped by its
+wall/floor/ceiling bounce combination (35 combinations for order 4) and filtered
+through a short FIR designed from the full 7-band material absorption curves, so
+each surface's material colors reflection gain, low-frequency rolloff, and
+high-frequency loss like the offline BRIR synthesis. The ear-resonance FIR is
+applied to the combined early + tail signal.
+
+The late diffuse tail matches the 0.0.8 generator: a background thread builds
+four deterministic 7-band decaying-noise tail impulse responses in C++ (same
+Mulberry32 seeds, 125–8000 Hz bandpass filters with Q 1.4, per-band Sabine RT60
+decay, `reflection * sqrt(rt/max_rt) / sqrt(f/1000)` weights, 10 ms fades, and
+duration rules), normalized to the 25% early-energy ratio, and convolves them
+with the stereo speaker feeds using libHybridConv/FFTW. The tail bank is rebuilt
+off the audio thread only when room dimensions, surface materials, temperature,
+or maximum reflection time change (80 ms debounce) and crossfaded over 100 ms;
+listener/speaker movement does not rebuild it — early path delays/gains update
+continuously and the tail level tracks each speaker's current early energy.
+This reproduces the 0.0.8 treble decay and diffuse texture while keeping motion
+direct and low-latency. A gentle soft limiter protects the room wet signal near
+speakers. The optional dry mix is applied from the directive parameter and
+time-aligned to the room: both dry channels are delayed by the nearest
+speaker-to-listener propagation delay plus the direct-kernel and ear-FIR group
+delays (read from the same input-history ring with fractional interpolation,
+smoothed while the listener or speakers move). This places the original
+transients on top of the direct room arrival instead of flamming/doubling kicks,
+while sharing one delay for L/R preserves the dry stereo image. Native preview,
+WAV export, and the reflection charts still use the full offline Rust BRIR
+synthesis for high-detail static responses. Room metrics and 2D/3D views stay
+synchronous.
 
 ## UI workflow
 
@@ -112,7 +160,8 @@ Open the **Room Simulator** tab in Lyra EQ:
   snippet.
 - Save/load/delete named rooms in the Saved rooms card.
 - Toggle **Apply room circuit to all Equalizer APO audio devices** and the
-  original-channel mix option; changes are debounced and written atomically.
+  original-channel mix option; applied room changes publish compact room
+  parameters live through shared memory without rewriting the config.
 
 ## Persistence
 
@@ -122,7 +171,8 @@ Open the **Room Simulator** tab in Lyra EQ:
   applied-circuit, original-mix, and preview settings.
 - `ui/data/saved-rooms.json` or `%LOCALAPPDATA%\Lyra EQ\saved-rooms.json` —
   named saved rooms.
-- `<active config dir>/room-brir-<rate>.wav` — BRIR convolution files.
+- `%PUBLIC%\LyraEQ\room-params-v1.bin` — compact live room parameter snapshot
+  read by Equalizer APO's direct room simulation filter.
 
 ## Tests
 
@@ -142,7 +192,8 @@ cargo test
 - The late tail is a deterministic stochastic approximation, not a full wave
   or ray-traced simulation.
 - The applied circuit maps stereo `L`/`R` to virtual speakers A/B and replaces
-  `L`/`R` with binaural room output; only 44.1/48/96/192 kHz branches are
-  generated (other sample rates pass through dry).
+  `L`/`R` with binaural room output. The live APO engine caps geometric early
+  reflections at order 3 (2 at ≥150 kHz) and uses an FDN late tail for speed;
+  static preview/export uses the full offline BRIR synthesis.
 - Values are design/educational estimates, not medical or room-certification
   measurements.

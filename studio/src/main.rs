@@ -1,12 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod audio_endpoint;
 mod dsp;
 mod peak_meter;
 mod room_acoustics;
 mod room_audio;
 mod room_config;
 mod room_data;
+mod room_shared;
 mod room_simd;
 mod room_topdown;
 mod room_ui;

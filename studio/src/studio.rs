@@ -1,22 +1,19 @@
 //! Native Lyra EQ persistence and live config writer.
 //! No HTTP server is involved; the app reads/writes the target config, state
-//! JSON, room state, room-applied flag and BRIR WAV files directly.
+//! JSON, room state, room-applied flag and compact room-parameter snapshot
+//! directly.
 
 use crate::dsp::{generate_config, EqState};
-use crate::room_audio::{
-    encode_float32_wav, synthesize_room_speaker_responses, Normalization, SynthOptions,
-};
 use crate::room_config::generate_room_brir_apo_config;
 use crate::room_data::{normalize_room_value, RoomState};
+use crate::room_shared::RoomParamsPublisher;
 use serde_json::Value;
-use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-pub const BRIR_RATES: [u32; 4] = [44100, 48000, 96000, 192000];
 const STUDIO_HEADER: &str = "# Lyra EQ";
 const LEGACY_STUDIO_HEADER: &str = "# Equalizer APO Studio";
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -124,8 +121,8 @@ pub struct Studio {
     pub room_applied: bool,
     pub original_mix_enabled: bool,
     pub original_mix_db: f64,
-    pub brir_files: Vec<(u32, String)>,
-    brir_room_key: Option<String>,
+    room_params_publisher: RoomParamsPublisher,
+    published_room_key: Option<String>,
     pub dirty: bool,
     dirty_since: Option<Instant>,
     pub last_write: Option<String>,
@@ -411,8 +408,8 @@ impl Studio {
             room_applied,
             original_mix_enabled,
             original_mix_db,
-            brir_files: Vec::new(),
-            brir_room_key: None,
+            room_params_publisher: RoomParamsPublisher::new(),
+            published_room_key: None,
             dirty: false,
             dirty_since: None,
             last_write: None,
@@ -420,10 +417,8 @@ impl Studio {
             backup_exists,
             startup_message: None,
         };
-        if room_applied {
-            if let Err(error) = studio.ensure_room_brirs() {
-                studio.last_error = Some(error);
-            }
+        if let Err(error) = studio.publish_room_params() {
+            studio.last_error = Some(error);
         }
         if !no_sync && (eq_existed || room_applied) {
             if let Err(error) = studio.flush_now() {
@@ -436,15 +431,35 @@ impl Studio {
         Ok(studio)
     }
 
-    pub fn room_key(&self) -> String {
-        serde_json::to_string(&self.room).unwrap_or_default()
+    pub fn publish_room_params(&mut self) -> Result<(), String> {
+        let room = self.room.normalized();
+        let key = serde_json::to_string(&room).unwrap_or_default();
+        if self.published_room_key.as_deref() == Some(key.as_str()) {
+            return Ok(());
+        }
+        self.room_params_publisher.publish_room(&room)?;
+        self.published_room_key = Some(key);
+        Ok(())
     }
 
-    pub fn brir_filenames(&self) -> Vec<(u32, String)> {
-        BRIR_RATES
-            .iter()
-            .map(|rate| (*rate, format!("room-brir-{}.wav", rate)))
-            .collect()
+    pub fn live_room_enabled(&self) -> bool {
+        self.published_room_key.is_some()
+    }
+
+    pub fn enable_live_room(&mut self) -> Result<(), String> {
+        self.publish_room_params()
+    }
+
+    pub fn config_for_copy(&mut self) -> Result<String, String> {
+        self.publish_room_params()?;
+        Ok(self.compose_config())
+    }
+
+    pub fn poll_live_room(&mut self, _now: Instant) -> bool {
+        if let Err(error) = self.publish_room_params() {
+            self.last_error = Some(error);
+        }
+        false
     }
 
     pub fn original_mix_db(&self) -> Option<f64> {
@@ -469,7 +484,7 @@ impl Studio {
     }
 
     pub fn room_snippet(&self) -> String {
-        generate_room_brir_apo_config(&self.room, &self.brir_filenames(), None, self.original_mix_db()).unwrap_or_default()
+        generate_room_brir_apo_config(self.original_mix_db())
     }
 
     pub fn room_preview_config(&self) -> String {
@@ -477,10 +492,9 @@ impl Studio {
         if !self.room_applied || self.eq.bypass {
             return base;
         }
-        if let Ok(block) = generate_room_brir_apo_config(&self.room, &self.brir_filenames(), None, self.original_mix_db()) {
-            base.push_str("# Room simulation circuit (Room Simulator applied to Equalizer APO devices)\r\n");
-            base.push_str(&block);
-        }
+        let block = generate_room_brir_apo_config(self.original_mix_db());
+        base.push_str("# Room simulation circuit (Room Simulator applied to Equalizer APO devices)\r\n");
+        base.push_str(&block);
         base
     }
 
@@ -489,54 +503,9 @@ impl Studio {
         if !self.room_applied || self.eq.bypass {
             return base;
         }
-        let key = self.room_key();
-        if self.brir_room_key.as_deref() != Some(key.as_str()) {
-            return base;
-        }
-        let files: Vec<(u32, String)> = self.brir_files.clone();
-        match generate_room_brir_apo_config(&self.room, &files, None, self.original_mix_db()) {
-            Ok(block) => {
-                let header = "# Room simulation circuit (Room Simulator applied to Equalizer APO devices)\r\n";
-                format!("{}{}{}", base, header, block)
-            }
-            Err(_) => base,
-        }
-    }
-
-    pub fn ensure_room_brirs(&mut self) -> Result<(), String> {
-        let room = self.room.normalized();
-        let key = serde_json::to_string(&room).unwrap_or_default();
-        if self.brir_room_key.as_deref() == Some(key.as_str()) && self.brir_files.len() == BRIR_RATES.len() {
-            return Ok(());
-        }
-        let target_dir = self
-            .target_path
-            .parent()
-            .map(|p| p.to_path_buf())
-            .unwrap_or_else(|| PathBuf::from("."));
-        fs::create_dir_all(&target_dir).map_err(|e| format!("create config dir: {}", e))?;
-        let mut files: Vec<(u32, String)> = Vec::new();
-        for rate in BRIR_RATES {
-            let options = SynthOptions { sample_rate: rate, ..SynthOptions::default() };
-            let response = synthesize_room_speaker_responses(&room, &options, Normalization::Response);
-            if response.speakers.len() < 2 {
-                return Err("room synthesis produced fewer than two speakers".to_string());
-            }
-            let channels: [&[f32]; 4] = [
-                &response.speakers[0].left,
-                &response.speakers[0].right,
-                &response.speakers[1].left,
-                &response.speakers[1].right,
-            ];
-            let bytes = encode_float32_wav(&channels, rate);
-            let filename = format!("room-brir-{}.wav", rate);
-            let path = target_dir.join(&filename);
-            atomic_write(&path, &bytes)?;
-            files.push((rate, filename));
-        }
-        self.brir_files = files;
-        self.brir_room_key = Some(key);
-        Ok(())
+        let block = generate_room_brir_apo_config(self.original_mix_db());
+        let header = "# Room simulation circuit (Room Simulator applied to Equalizer APO devices)\r\n";
+        format!("{}{}{}", base, header, block)
     }
 
     pub fn mark_dirty(&mut self) {
@@ -565,13 +534,20 @@ impl Studio {
     }
 
     fn write_target_config(&mut self, config: &str) -> Result<(), String> {
+        self.publish_room_params()?;
         let existing = match fs::read_to_string(&self.target_path) {
             Ok(text) => Some(text),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => return Err(format!("read {}: {}", self.target_path.display(), error)),
         };
         if let Some(current) = existing {
-            if !current.starts_with(STUDIO_HEADER) && !current.starts_with(LEGACY_STUDIO_HEADER) {
+            let has_studio_header =
+                current.starts_with(STUDIO_HEADER) || current.starts_with(LEGACY_STUDIO_HEADER);
+            if has_studio_header && current == config {
+                self.backup_exists = self.backup_path.exists();
+                return Ok(());
+            }
+            if !has_studio_header {
                 if let (Some(parent), Some(name)) = (self.target_path.parent(), self.target_path.file_name()) {
                     let _ = fs::create_dir_all(parent);
                     let _ = name;
@@ -593,9 +569,6 @@ impl Studio {
     }
 
     pub fn flush_now(&mut self) -> Result<(), String> {
-        if self.room_applied && !self.eq.bypass {
-            self.ensure_room_brirs()?;
-        }
         let config = self.compose_config();
         self.write_target_config(&config)?;
         write_text_atomic(&self.state_path, &self.eq.to_json_pretty())?;
@@ -617,15 +590,8 @@ impl Studio {
 
     pub fn set_room_applied(&mut self, apply: bool) -> Result<(), String> {
         if apply {
-            // Make sure the current room can render BRIRs before persisting.
-            let previous = self.brir_room_key.clone();
-            match self.ensure_room_brirs() {
-                Ok(()) => {}
-                Err(error) => {
-                    self.brir_room_key = previous;
-                    return Err(error);
-                }
-            }
+            // Publish the latest room snapshot before enabling the filter.
+            self.publish_room_params()?;
         }
         self.room_applied = apply;
         let _ = self.write_room_applied_file();
@@ -777,14 +743,6 @@ impl Studio {
     pub fn save_room_state_now(&mut self) {
         let _ = write_text_atomic(&self.room_state_path, &self.room.to_json_pretty());
     }
-
-    pub fn room_brir_path_for_download(&self) -> PathBuf {
-        self.data_dir.join("room-brir-download.wav")
-    }
-
-    pub fn brir_keys(&mut self) -> HashMap<u32, String> {
-        self.brir_files.iter().cloned().collect()
-    }
 }
 
 // Native preview playback through winmm's PlaySoundW (no audio crates needed).
@@ -846,9 +804,55 @@ pub fn stop_preview() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::room_data::{absorption_at_frequency, BAND_CENTERS_HZ};
+    use std::ffi::OsString;
+
+    fn lock_shared_tests() -> std::sync::MutexGuard<'static, ()> {
+        crate::room_shared::SHARED_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    struct SharedPublicGuard {
+        previous: Option<OsString>,
+        root: PathBuf,
+    }
+
+    impl SharedPublicGuard {
+        fn new(tag: &str) -> Self {
+            let root = std::env::temp_dir().join(format!(
+                "lyra-studio-public-{}-{}-{}",
+                tag,
+                std::process::id(),
+                unique_suffix()
+            ));
+            fs::create_dir_all(&root).expect("create temp PUBLIC");
+            let previous = std::env::var_os("PUBLIC");
+            std::env::set_var("PUBLIC", &root);
+            Self { previous, root }
+        }
+    }
+
+    impl Drop for SharedPublicGuard {
+        fn drop(&mut self) {
+            match self.previous.take() {
+                Some(value) => std::env::set_var("PUBLIC", value),
+                None => std::env::remove_var("PUBLIC"),
+            }
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn expected_absorption(material: &str) -> [f32; 7] {
+        std::array::from_fn(|index| {
+            absorption_at_frequency(material, BAND_CENTERS_HZ[index]) as f32
+        })
+    }
 
     #[test]
     fn writes_wait_for_idle_debounce_after_last_change() {
+        let _lock = lock_shared_tests();
+        let _public = SharedPublicGuard::new("debounce");
         let root = std::env::temp_dir().join(format!("eapo-studio-debounce-{}", unique_suffix()));
         let config = root.join("config.txt");
         let data = root.join("data");
@@ -867,6 +871,8 @@ mod tests {
 
     #[test]
     fn original_mix_is_persisted_and_included_in_generated_circuit() {
+        let _lock = lock_shared_tests();
+        let _public = SharedPublicGuard::new("mix");
         let root = std::env::temp_dir().join(format!("eapo-studio-mix-{}", unique_suffix()));
         let config = root.join("config.txt");
         let data = root.join("data");
@@ -880,13 +886,17 @@ mod tests {
         assert!(reloaded.original_mix_enabled);
         assert!((reloaded.original_mix_db + 12.5).abs() < 1e-6);
         let snippet = reloaded.room_snippet();
-        assert!(snippet.contains("dry L/R passed through alongside the BRIR output at -12.5 dB"));
-        assert!(snippet.contains("*L") && snippet.contains("*R"));
+        assert!(snippet.contains("dry L/R passed through alongside the room simulation at -12.5 dB"));
+        assert!(snippet.contains("DynamicConvolution: LyraEQRoom -12.5\r\n"));
+        assert!(!snippet.contains("Copy:"));
+        assert!(!snippet.contains("Channel:"));
         let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
     fn legacy_generated_header_does_not_overwrite_original_backup() {
+        let _lock = lock_shared_tests();
+        let _public = SharedPublicGuard::new("header");
         let root = std::env::temp_dir().join(format!("eapo-studio-header-{}", unique_suffix()));
         let config = root.join("config.txt");
         let data = root.join("data");
@@ -903,6 +913,8 @@ mod tests {
 
     #[test]
     fn saved_configs_save_load_overwrite_delete_and_reload() {
+        let _lock = lock_shared_tests();
+        let _public = SharedPublicGuard::new("saved-configs");
         let root = std::env::temp_dir().join(format!("lyra-saved-configs-{}", unique_suffix()));
         let config = root.join("config.txt");
         let data = root.join("data");
@@ -957,6 +969,8 @@ mod tests {
 
     #[test]
     fn saved_rooms_save_load_overwrite_delete_and_reload() {
+        let _lock = lock_shared_tests();
+        let _public = SharedPublicGuard::new("saved-rooms");
         let root = std::env::temp_dir().join(format!("lyra-saved-rooms-{}", unique_suffix()));
         let config = root.join("config.txt");
         let data = root.join("data");
@@ -995,6 +1009,130 @@ mod tests {
         let reread = Studio::new(Some(reloaded.target_path.clone()), Some(reloaded.data_dir.clone()), true).expect("reread");
         assert_eq!(reread.saved_rooms.len(), 1);
         assert_eq!(reread.saved_rooms[0].name, "SMALL");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn live_room_publishes_updated_room_params_without_config_rewrites() {
+        let _lock = lock_shared_tests();
+        let _public = SharedPublicGuard::new("live-room");
+        let root = std::env::temp_dir().join(format!("lyra-live-room-{}", unique_suffix()));
+        let config = root.join("config.txt");
+        let data = root.join("data");
+        let mut studio = Studio::new(Some(config.clone()), Some(data.clone()), true).expect("studio init");
+        studio.room = studio.room.with_dimensions_reset_sources(2.2, 2.0, 2.0);
+        studio.room.reflection_order = 0;
+        studio.room.max_reflection_time_ms = 20.0;
+        studio.room = studio.room.normalized();
+        studio.set_room_applied(true).expect("enable room applied");
+        let initial_config = fs::read_to_string(&config).expect("config written");
+        assert!(
+            initial_config.contains("DynamicConvolution: LyraEQRoom"),
+            "config should include static dynamic convolution: {}",
+            initial_config
+        );
+        assert!(
+            !initial_config.contains("room-brir-"),
+            "config should not reference BRIR files: {}",
+            initial_config
+        );
+        assert!(
+            !initial_config.contains(".wav"),
+            "config should not reference WAV files: {}",
+            initial_config
+        );
+
+        let initial_room = studio.room.normalized();
+        let close = |actual: f32, expected: f64| (actual - expected as f32).abs() < 1e-4;
+        let initial = crate::room_shared::read_published_room().expect("initial shared params");
+        assert!(close(initial.width, initial_room.width));
+        assert!(close(initial.depth, initial_room.depth));
+        assert!(close(initial.height, initial_room.height));
+        assert!(close(initial.listener_facing_deg, initial_room.listener.facing_deg));
+        assert!(close(initial.speaker0_x, initial_room.speakers[0].x));
+        assert!(close(initial.speaker0_y, initial_room.speakers[0].y));
+        assert!(close(initial.speaker0_z, initial_room.speakers[0].z));
+        assert!(close(initial.speaker1_x, initial_room.speakers[1].x));
+        assert!(close(initial.speaker1_y, initial_room.speakers[1].y));
+        assert_eq!(initial.wall_absorption, expected_absorption(&initial_room.wall_material));
+        assert_eq!(initial.floor_absorption, expected_absorption(&initial_room.floor_material));
+        assert_eq!(
+            initial.ceiling_absorption,
+            expected_absorption(&initial_room.ceiling_material)
+        );
+
+        // Any config rewrite during live polling must be observable.
+        let sentinel_config = format!("{}# live-sentinel\r\n", initial_config);
+        fs::write(&config, &sentinel_config).expect("write sentinel config");
+        studio.enable_live_room().expect("enable live room");
+        studio.enable_live_room().expect("enable live room idempotent");
+        assert!(studio.live_room_enabled());
+        let after_enable = crate::room_shared::read_published_room().expect("shared params after enable");
+        assert_eq!(after_enable.sequence, initial.sequence, "enable must be idempotent");
+
+        let mut changed = studio.room.clone();
+        changed.width = 3.4;
+        changed.depth = 2.8;
+        changed.height = 2.5;
+        changed.listener.x = 1.1;
+        changed.listener.y = 1.2;
+        changed.listener.facing_deg = 41.0;
+        changed.speakers[0].x = 0.7;
+        changed.speakers[0].y = 0.9;
+        changed.speakers[0].z = 1.4;
+        changed.speakers[0].gain_db = -3.0;
+        changed.speakers[0].polarity = -1;
+        changed.speakers[1].x = 2.6;
+        changed.speakers[1].y = 1.3;
+        changed.speakers[1].z = 1.5;
+        changed.speakers[1].gain_db = 2.0;
+        changed.wall_material = "acousticPanel".to_string();
+        changed = changed.normalized();
+        studio.room = changed.clone();
+
+        let busy = studio.poll_live_room(Instant::now());
+        assert!(!busy, "poll_live_room must return without worker work");
+        assert!(studio.last_error.is_none(), "live room error: {:?}", studio.last_error);
+        let updated = crate::room_shared::read_published_room().expect("updated shared params");
+        assert!(close(updated.width, changed.width));
+        assert!(close(updated.depth, changed.depth));
+        assert!(close(updated.height, changed.height));
+        assert!(close(updated.listener_x, changed.listener.x));
+        assert!(close(updated.listener_y, changed.listener.y));
+        assert!(close(updated.listener_facing_deg, changed.listener.facing_deg));
+        assert!(close(updated.speaker0_x, changed.speakers[0].x));
+        assert!(close(updated.speaker0_y, changed.speakers[0].y));
+        assert!(close(updated.speaker0_z, changed.speakers[0].z));
+        assert!(close(updated.speaker0_gain_db, changed.speakers[0].gain_db));
+        assert_eq!(updated.speaker0_polarity, -1);
+        assert_eq!(updated.wall_absorption, expected_absorption("acousticPanel"));
+        assert_eq!(updated.floor_absorption, expected_absorption(&changed.floor_material));
+        assert_eq!(
+            updated.ceiling_absorption,
+            expected_absorption(&changed.ceiling_material)
+        );
+        assert_ne!(updated.wall_absorption, initial.wall_absorption);
+        assert_eq!(updated.sequence, initial.sequence + 2);
+
+        let written = fs::read_to_string(&config).expect("config readable");
+        assert_eq!(
+            written, sentinel_config,
+            "config must not be rewritten during live room updates"
+        );
+        let target_dir = config.parent().expect("config parent");
+        for rate in [44100u32, 48000, 96000, 192000] {
+            let path = target_dir.join(format!("room-brir-{}.wav", rate));
+            assert!(
+                !path.exists(),
+                "live BRIR should not be written to config dir: {}",
+                path.display()
+            );
+        }
+        assert!(
+            !data.join("room-live-stage").exists(),
+            "no live stage directory should be created"
+        );
+        drop(studio);
         let _ = fs::remove_dir_all(&root);
     }
 }

@@ -1,45 +1,45 @@
 {
   "version": 1,
-  "preamp": 0.0,
+  "preamp": -5.0,
   "bypass": false,
-  "range": 12,
+  "range": 24,
   "bands": [
     {
       "id": "6b741d54-efb7-42f1-bc6e-3df6ad6e81aa8002",
       "type": "PK",
       "frequency": 20.0,
-      "gain": 0.0,
+      "gain": 5.014923915578358,
       "q": 1.0,
       "enabled": true
     },
     {
       "id": "73fca460-efb1-42f1-b8dd-3df6ae7f908c0004",
       "type": "PK",
-      "frequency": 336.97102213467383,
-      "gain": 1.915419648666232,
+      "frequency": 123.35880329766148,
+      "gain": 0.0,
       "q": 1.0,
       "enabled": true
     },
     {
       "id": "7d5ea3b8-efb3-42f1-b54c-3df6afabd2770006",
       "type": "PK",
-      "frequency": 181.97611977955884,
-      "gain": 0.0,
+      "frequency": 102.43168913615641,
+      "gain": 4.728356751399254,
       "q": 1.0,
       "enabled": true
     },
     {
       "id": "844e8aa8-efbd-42f1-b1bb-3df6b089d9550008",
       "type": "PK",
-      "frequency": 63.812862624508774,
-      "gain": 4.996746909564086,
+      "frequency": 53.90719685882324,
+      "gain": 4.871640333488806,
       "q": 1.0,
       "enabled": true
     },
     {
       "id": "8b7732cc-efbf-42f1-ae2a-3df6b16eec59800a",
       "type": "PK",
-      "frequency": 525.9590475773437,
+      "frequency": 533.8477955146623,
       "gain": 0.0,
       "q": 1.0,
       "enabled": true
@@ -47,7 +47,7 @@
     {
       "id": "934abe34-efb9-42f1-aa99-3df6b2695bc6800c",
       "type": "PK",
-      "frequency": 3093.734647076184,
+      "frequency": 3259.210158088036,
       "gain": 0.0,
       "q": 1.0,
       "enabled": true
@@ -55,11 +55,11 @@
     {
       "id": "9d6bf29c-efbb-42f1-a708-3df6b3ad7053800e",
       "type": "PK",
-      "frequency": 20000.0,
+      "frequency": 19413.28190935829,
       "gain": 0.0,
       "q": 1.0,
       "enabled": true
     }
   ],
-  "curve_mode": "biquad"
+  "curve_mode": "clamped"
 }

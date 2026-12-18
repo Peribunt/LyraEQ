@@ -220,6 +220,8 @@
     <ClInclude Include="filters\ChannelFilterFactory.h" />
     <ClInclude Include="filters\ConvolutionFilter.h" />
     <ClInclude Include="filters\ConvolutionFilterFactory.h" />
+    <ClInclude Include="filters\DynamicConvolutionFilter.h" />
+    <ClInclude Include="filters\DynamicConvolutionFilterFactory.h" />
     <ClInclude Include="filters\CopyFilter.h" />
     <ClInclude Include="filters\CopyFilterFactory.h" />
     <ClInclude Include="filters\DelayFilter.h" />
@@ -276,6 +278,8 @@
     <ClCompile Include="filters\ChannelFilterFactory.cpp" />
     <ClCompile Include="filters\ConvolutionFilter.cpp" />
     <ClCompile Include="filters\ConvolutionFilterFactory.cpp" />
+    <ClCompile Include="filters\DynamicConvolutionFilter.cpp" />
+    <ClCompile Include="filters\DynamicConvolutionFilterFactory.cpp" />
     <ClCompile Include="filters\CopyFilter.cpp" />
     <ClCompile Include="filters\CopyFilterFactory.cpp" />
     <ClCompile Include="filters\DelayFilter.cpp" />

@@ -194,7 +194,7 @@ fn filter_type_label(kind: &str) -> &'static str {
 }
 
 impl StudioApp {
-    pub fn new(studio: Studio, auto_update: bool) -> Self {
+    pub fn new(mut studio: Studio, auto_update: bool) -> Self {
         let initial_tab = match std::env::var("EQAPO_STUDIO_TAB") {
             Ok(value) if value.eq_ignore_ascii_case("room") => Tab::Room,
             _ => Tab::Equalizer,
@@ -207,6 +207,9 @@ impl StudioApp {
             None
         };
         let peak_meter = PeakMeter::start();
+        if let Err(error) = studio.enable_live_room() {
+            studio.last_error = Some(error);
+        }
         let mut app = StudioApp {
             studio,
             tab: initial_tab,
@@ -656,11 +659,13 @@ impl StudioApp {
 
     fn copy_config(&mut self, ctx: &egui::Context) {
         let text = if self.studio.room_applied {
-            if let Err(error) = self.studio.ensure_room_brirs() {
-                self.notify(error, true);
-                return;
+            match self.studio.config_for_copy() {
+                Ok(config) => config,
+                Err(error) => {
+                    self.notify(error, true);
+                    return;
+                }
             }
-            self.studio.compose_config()
         } else {
             generate_config(&self.studio.eq)
         };
@@ -741,13 +746,17 @@ impl eframe::App for StudioApp {
         apply_dark_titlebar();
         crate::ui_theme::sync_window_icon(ctx);
         self.poll_update(ctx);
-        // Never write config/state/BRIR files mid-drag; wait until the pointer
-        // interaction ends and the debounce window has been idle.
+        let live_busy = self.studio.poll_live_room(Instant::now());
+        // Room BRIR updates are background-driven while editing; the 350 ms
+        // debounce here applies only to state persistence off-drag.
         if !self.room_ui.is_dragging() && self.graph_drag.is_none() {
             self.studio.poll_flush(Duration::from_millis(350));
         }
         if self.studio.dirty {
             ctx.request_repaint_after(Duration::from_millis(80));
+        }
+        if live_busy {
+            ctx.request_repaint_after(Duration::from_millis(16));
         }
         self.handle_shortcuts(ctx);
 

@@ -1556,7 +1556,7 @@ impl RoomUi {
                         }
                         ui.add_space(4.0);
                         ui.label(body_text(
-                            "Mixes the original unedited L/R channels directly with the room simulation at the selected volume. The applied Equalizer APO circuit now carries the dry L/R mix alongside the BRIR output; the Play preview uses the same setting on the next Play. -60 dB is effectively room-only.",
+                            "Mixes the original unedited L/R channels directly with the room simulation at the selected volume. The applied Equalizer APO circuit now carries the dry L/R mix alongside the room simulation; the Play preview uses the same setting on the next Play. -60 dB is effectively room-only.",
                             10.5,
                             text_faint(),
                         ));

@@ -1,4 +1,41 @@
 {
-  "rooms": [],
+  "rooms": [
+    {
+      "name": "0",
+      "room": {
+        "ceilingMaterial": "wood",
+        "depth": 20.0,
+        "floorMaterial": "glass",
+        "height": 3.607676527294875,
+        "listener": {
+          "facingDeg": 45.0,
+          "x": 10.13,
+          "y": 10.19
+        },
+        "maxReflectionTimeMs": 250.0,
+        "reflectionOrder": 6,
+        "speakers": [
+          {
+            "gainDb": 0.0,
+            "polarity": 1,
+            "x": 2.76,
+            "y": 9.99,
+            "z": 1.2
+          },
+          {
+            "gainDb": 0.0,
+            "polarity": 1,
+            "x": 16.84,
+            "y": 9.93,
+            "z": 1.2
+          }
+        ],
+        "temperatureC": 20.0,
+        "version": 1,
+        "wallMaterial": "glass",
+        "width": 20.0
+      }
+    }
+  ],
   "version": 1
 }
