@@ -13,6 +13,9 @@ use std::thread::JoinHandle;
 pub const MIN_FOV_DEGREES: f32 = 10.0;
 pub const MAX_FOV_DEGREES: f32 = 170.0;
 pub const DEFAULT_FOV_DEGREES: f32 = 60.0;
+pub const MIN_YAW_MULTIPLIER: f32 = 0.25;
+pub const MAX_YAW_MULTIPLIER: f32 = 4.0;
+pub const DEFAULT_YAW_MULTIPLIER: f32 = 2.0;
 pub const MAX_POSE_RMS_PIXELS: f32 = 15.0;
 const MODEL_DETECTOR: &str = "argus_face_detector.agn";
 const MODEL_MESH: &str = "argus_face_mesh.agn";
@@ -37,8 +40,12 @@ pub struct HeadTrackingConfig {
     pub camera_index: u32,
     pub horizontal_fov_deg: f32,
     pub invert_yaw: bool,
-    /// Room facing that corresponds to the calibrated head yaw. Changing head
-    /// yaw moves the listener relative to this reference.
+    /// Multiplier applied to centered head yaw to make room facing movement
+    /// more or less pronounced.
+    pub yaw_multiplier: f32,
+    /// Raw Argus yaw treated as the centered 0° head pose.
+    pub yaw_center_deg: f32,
+    /// Room facing that corresponds to the centered head pose (yaw 0).
     pub base_facing_deg: f64,
 }
 
@@ -49,6 +56,8 @@ impl Default for HeadTrackingConfig {
             camera_index: 0,
             horizontal_fov_deg: DEFAULT_FOV_DEGREES,
             invert_yaw: false,
+            yaw_multiplier: DEFAULT_YAW_MULTIPLIER,
+            yaw_center_deg: 0.0,
             base_facing_deg: 0.0,
         }
     }
@@ -65,6 +74,16 @@ impl HeadTrackingConfig {
                 DEFAULT_FOV_DEGREES
             },
             invert_yaw: self.invert_yaw,
+            yaw_multiplier: if self.yaw_multiplier.is_finite() {
+                self.yaw_multiplier.clamp(MIN_YAW_MULTIPLIER, MAX_YAW_MULTIPLIER)
+            } else {
+                DEFAULT_YAW_MULTIPLIER
+            },
+            yaw_center_deg: if self.yaw_center_deg.is_finite() {
+                self.yaw_center_deg
+            } else {
+                0.0
+            },
             base_facing_deg: normalize_facing(self.base_facing_deg),
         }
     }
@@ -77,18 +96,41 @@ pub fn yaw_direction(config: &HeadTrackingConfig) -> f64 {
     if config.invert_yaw { 1.0 } else { -1.0 }
 }
 
+/// Return the Argus yaw relative to the calibrated center (0° at center).
+pub fn centered_yaw_deg(config: &HeadTrackingConfig, yaw_deg: f32) -> f64 {
+    let config = config.normalized();
+    if yaw_deg.is_finite() {
+        yaw_deg as f64 - config.yaw_center_deg as f64
+    } else {
+        0.0
+    }
+}
+
 /// Convert an Argus yaw angle to the Room Simulator listener facing.
 pub fn facing_from_yaw(config: &HeadTrackingConfig, yaw_deg: f32) -> f64 {
     let config = config.normalized();
-    let yaw = if yaw_deg.is_finite() { yaw_deg as f64 } else { 0.0 };
-    normalize_facing(config.base_facing_deg + yaw_direction(&config) * yaw)
+    let centered = centered_yaw_deg(&config, yaw_deg);
+    normalize_facing(
+        config.base_facing_deg
+            + yaw_direction(&config) * config.yaw_multiplier as f64 * centered,
+    )
 }
 
-/// Choose the base facing so the current yaw maps back to `current_facing`.
-pub fn base_facing_for_calibration(config: &HeadTrackingConfig, current_facing_deg: f64, yaw_deg: f32) -> f64 {
-    let config = config.normalized();
-    let yaw = if yaw_deg.is_finite() { yaw_deg as f64 } else { 0.0 };
-    normalize_facing(current_facing_deg - yaw_direction(&config) * yaw)
+/// Treat `yaw_deg` as the centered 0° head pose and `current_facing_deg` as
+/// the listener facing at that center.
+pub fn recenter_config(
+    config: &HeadTrackingConfig,
+    current_facing_deg: f64,
+    yaw_deg: f32,
+) -> HeadTrackingConfig {
+    let mut recentered = config.normalized();
+    recentered.base_facing_deg = normalize_facing(current_facing_deg);
+    recentered.yaw_center_deg = if yaw_deg.is_finite() {
+        yaw_deg
+    } else {
+        recentered.yaw_center_deg
+    };
+    recentered
 }
 
 /// Apply one valid tracking pose to the listener facing. Returns
@@ -103,7 +145,7 @@ pub fn apply_tracking_pose(
         return (false, false);
     }
     if *needs_calibration {
-        config.base_facing_deg = base_facing_for_calibration(config, *facing_deg, pose.yaw);
+        *config = recenter_config(config, *facing_deg, pose.yaw);
         *needs_calibration = false;
         return (true, false);
     }
@@ -696,19 +738,45 @@ mod tests {
     #[test]
     fn yaw_maps_to_listener_facing_with_expected_direction_and_wrap() {
         let config = HeadTrackingConfig::default();
+        assert_eq!(config.yaw_multiplier, DEFAULT_YAW_MULTIPLIER);
         assert_eq!(facing_from_yaw(&config, 0.0), 0.0);
-        assert!((facing_from_yaw(&config, 30.0) - 330.0).abs() < 1e-9);
-        assert!((facing_from_yaw(&config, -90.0) - 90.0).abs() < 1e-9);
+        assert!((facing_from_yaw(&config, 30.0) - 300.0).abs() < 1e-9);
+        assert!((facing_from_yaw(&config, -90.0) - 180.0).abs() < 1e-9);
+
+        let mut unit = config.clone();
+        unit.yaw_multiplier = 1.0;
+        assert!((facing_from_yaw(&unit, 30.0) - 330.0).abs() < 1e-9);
+        assert!((facing_from_yaw(&unit, -90.0) - 90.0).abs() < 1e-9);
+
         let mut inverted = config.clone();
         inverted.invert_yaw = true;
-        assert!((facing_from_yaw(&inverted, 30.0) - 30.0).abs() < 1e-9);
+        assert!((facing_from_yaw(&inverted, 30.0) - 60.0).abs() < 1e-9);
 
-        let mut calibrated = config.clone();
-        calibrated.base_facing_deg = 120.0;
-        let yaw = 45.0f32;
-        let base = base_facing_for_calibration(&calibrated, 75.0, yaw);
-        calibrated.base_facing_deg = base;
-        assert!((facing_from_yaw(&calibrated, yaw) - 75.0).abs() < 1e-6);
+        let calibrated = recenter_config(&config, 75.0, 45.0);
+        assert!((calibrated.base_facing_deg - 75.0).abs() < 1e-9);
+        assert_eq!(calibrated.yaw_center_deg, 45.0);
+        assert!((facing_from_yaw(&calibrated, 45.0) - 75.0).abs() < 1e-6);
+        assert!((facing_from_yaw(&calibrated, 55.0) - 55.0).abs() < 1e-9);
+
+        let rescaled = HeadTrackingConfig {
+            yaw_multiplier: 4.0,
+            ..calibrated.clone()
+        };
+        assert!((facing_from_yaw(&rescaled, 45.0) - 75.0).abs() < 1e-9);
+        assert!((facing_from_yaw(&rescaled, 55.0) - 35.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn recenter_sets_current_head_pose_as_zero_angle() {
+        let config = HeadTrackingConfig::default();
+        let recentered = recenter_config(&config, 120.0, -12.5);
+        assert!((recentered.yaw_center_deg - (-12.5)).abs() < 1e-6);
+        assert!((recentered.base_facing_deg - 120.0).abs() < 1e-9);
+        assert_eq!(centered_yaw_deg(&recentered, -12.5), 0.0);
+        assert!((facing_from_yaw(&recentered, -12.5) - 120.0).abs() < 1e-9);
+        // A 10° head turn left from the new center moves by 20° with the
+        // default 2x multiplier.
+        assert!((facing_from_yaw(&recentered, -2.5) - 100.0).abs() < 1e-9);
     }
 
     #[test]
@@ -729,30 +797,41 @@ mod tests {
         assert!(!facing_changed);
         assert!(!needs_calibration);
         assert!((facing - 45.0).abs() < 1e-9);
-        assert!((config.base_facing_deg - 60.0).abs() < 1e-9);
+        assert!((config.base_facing_deg - 45.0).abs() < 1e-9);
+        assert_eq!(config.yaw_center_deg, 15.0);
 
         let moved = HeadPose { yaw: 35.0, ..pose };
         let (config_changed, facing_changed) =
             apply_tracking_pose(&mut config, moved, &mut needs_calibration, &mut facing);
         assert!(!config_changed);
         assert!(facing_changed);
-        assert!((facing - 25.0).abs() < 1e-9);
+        assert!((facing - 5.0).abs() < 1e-9);
         assert!(!needs_calibration);
     }
 
     #[test]
-    fn config_normalization_clamps_fov_and_wraps_facing() {
+    fn config_normalization_clamps_fov_and_multiplier_and_wraps_facing() {
         let config = HeadTrackingConfig {
             enabled: true,
             camera_index: 99,
             horizontal_fov_deg: 5.0,
             invert_yaw: false,
+            yaw_multiplier: 99.0,
+            yaw_center_deg: f32::NAN,
             base_facing_deg: -90.0,
         }
         .normalized();
         assert_eq!(config.camera_index, 15);
         assert_eq!(config.horizontal_fov_deg, MIN_FOV_DEGREES);
+        assert_eq!(config.yaw_multiplier, MAX_YAW_MULTIPLIER);
+        assert_eq!(config.yaw_center_deg, 0.0);
         assert!((config.base_facing_deg - 270.0).abs() < 1e-9);
+        let low = HeadTrackingConfig {
+            yaw_multiplier: -2.0,
+            ..HeadTrackingConfig::default()
+        }
+        .normalized();
+        assert_eq!(low.yaw_multiplier, MIN_YAW_MULTIPLIER);
     }
 
     #[cfg(target_os = "windows")]

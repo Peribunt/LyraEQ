@@ -2,9 +2,9 @@
 //! frustum, physics readouts/charts, BRIR synthesis preview and APO circuit.
 
 use crate::head_tracking::{
-    apply_tracking_pose, base_facing_for_calibration, facing_from_yaw, normalize_facing, HeadTracker,
-    HeadTrackingConfig, HeadTrackingState, HeadTrackingStatus, MAX_FOV_DEGREES,
-    MAX_POSE_RMS_PIXELS, MIN_FOV_DEGREES,
+    apply_tracking_pose, centered_yaw_deg, facing_from_yaw, normalize_facing, recenter_config,
+    HeadTracker, HeadTrackingConfig, HeadTrackingState, HeadTrackingStatus, MAX_FOV_DEGREES,
+    MAX_POSE_RMS_PIXELS, MAX_YAW_MULTIPLIER, MIN_FOV_DEGREES, MIN_YAW_MULTIPLIER,
 };
 use crate::room_acoustics::{compute_reflection_summary, EnumerateOptions, ReflectionSummary};
 use crate::room_audio::{
@@ -422,11 +422,12 @@ impl RoomUi {
             ),
             HeadTrackingState::Tracking => {
                 if let Some(pose) = status.pose {
+                    let centered = centered_yaw_deg(config, pose.yaw);
                     let mapped = facing_from_yaw(config, pose.yaw);
                     (
                         format!(
-                            "Tracking · yaw {:+.1}° · pitch {:+.1}° · roll {:+.1}° · RMS {:.1} px · listener facing {:.1}°",
-                            pose.yaw, pose.pitch, pose.roll, pose.pose_rms, mapped
+                            "Tracking · yaw {:+.1}° (centered {:+.1}°) · pitch {:+.1}° · roll {:+.1}° · RMS {:.1} px · listener facing {:.1}°",
+                            pose.yaw, centered, pose.pitch, pose.roll, pose.pose_rms, mapped
                         ),
                         success(),
                     )
@@ -478,9 +479,10 @@ impl RoomUi {
             );
             if config.enabled {
                 ui.add_space(8.0);
-                let column = ((ui.available_width() - 10.0) / 3.0).max(130.0);
+                let column = ((ui.available_width() - 15.0) / 4.0).max(110.0);
                 let mut camera_index_value = config.camera_index as f64;
                 let mut fov_value = config.horizontal_fov_deg as f64;
+                let mut yaw_multiplier_value = config.yaw_multiplier as f64;
                 ui.horizontal(|ui| {
                     field_cell(ui, column, "Camera index", |ui| {
                         styled_drag_value(ui, &mut camera_index_value, 0.0..=15.0, 1.0, 0, column - 4.0);
@@ -495,7 +497,17 @@ impl RoomUi {
                             column - 4.0,
                         );
                     });
-                    field_cell(ui, column, "Listener reference", |ui| {
+                    field_cell(ui, column, "Yaw multiplier", |ui| {
+                        styled_drag_value(
+                            ui,
+                            &mut yaw_multiplier_value,
+                            MIN_YAW_MULTIPLIER as f64..=MAX_YAW_MULTIPLIER as f64,
+                            0.05,
+                            2,
+                            column - 4.0,
+                        );
+                    });
+                    field_cell(ui, column, "Center facing", |ui| {
                         ui.add_enabled_ui(false, |ui| {
                             let mut reference = config.base_facing_deg;
                             styled_drag_value(ui, &mut reference, 0.0..=359.0, 1.0, 1, column - 4.0);
@@ -504,6 +516,8 @@ impl RoomUi {
                 });
                 config.camera_index = camera_index_value.round().clamp(0.0, 15.0) as u32;
                 config.horizontal_fov_deg = fov_value.clamp(MIN_FOV_DEGREES as f64, MAX_FOV_DEGREES as f64) as f32;
+                config.yaw_multiplier = yaw_multiplier_value
+                    .clamp(MIN_YAW_MULTIPLIER as f64, MAX_YAW_MULTIPLIER as f64) as f32;
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.checkbox(&mut config.invert_yaw, "Invert yaw direction");
@@ -522,10 +536,11 @@ impl RoomUi {
                     }
                 });
                 if let Some(pose) = status.pose.or(last_pose) {
+                    let centered = centered_yaw_deg(&config, pose.yaw);
                     ui.label(body_text(
                         format!(
-                            "Last pose · yaw {:+.1}° · pitch {:+.1}° · roll {:+.1}° · RMS {:.1} px",
-                            pose.yaw, pose.pitch, pose.roll, pose.pose_rms
+                            "Last pose · yaw {:+.1}° (centered {:+.1}°) · pitch {:+.1}° · roll {:+.1}° · RMS {:.1} px",
+                            pose.yaw, centered, pose.pitch, pose.roll, pose.pose_rms
                         ),
                         10.5,
                         text_soft(),
@@ -536,7 +551,7 @@ impl RoomUi {
                 }
                 ui.add_space(4.0);
                 ui.label(body_text(
-                    "While tracking is enabled the listener facing field is driven by Argus. Recentre keeps the current room facing as the neutral head pose. Yaw direction: turning left decreases listener facing.",
+                    "While tracking is enabled the listener facing field is driven by Argus. Yaw multiplier scales detected yaw. Recentre treats the current head position as the center (0°) and keeps the current room facing. Yaw direction: turning left decreases listener facing.",
                     10.5,
                     text_faint(),
                 ));
@@ -546,11 +561,12 @@ impl RoomUi {
             self.head_tracker.stop();
         }
         if recenter {
-            let yaw = last_pose.map(|pose| pose.yaw);
-            config.base_facing_deg = match yaw {
-                Some(yaw) => base_facing_for_calibration(&config, current_facing, yaw),
-                None => normalize_facing(current_facing),
-            };
+            let center_yaw = status
+                .pose
+                .or(last_pose)
+                .map(|pose| pose.yaw)
+                .unwrap_or(config.yaw_center_deg);
+            config = recenter_config(&config, current_facing, center_yaw);
             self.head_tracker.clear_calibration();
         }
         if config != original {

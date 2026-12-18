@@ -161,12 +161,14 @@ Open the **Room Simulator** tab in Lyra EQ:
   snippet.
 - Save/load/delete named rooms in the Saved rooms card.
 - Enable **Head tracking (Argus)** to drive listener facing from webcam head
-  yaw: select the camera index and horizontal FOV (default 60°), use **Recentre**
-  to capture the current room facing as the neutral pose, or invert yaw for an
-  alternate camera mounting. The first valid pose after enabling auto-centres,
-  and listener facing is held when no face is visible or pose RMS exceeds
-  15 px. Turning the head left decreases listener facing by default. The
-  listener facing field is locked while tracking is active.
+  yaw: select the camera index and horizontal FOV (default 60°), set the yaw
+  multiplier (default 2.0×, range 0.25–4.0×) to make head turns more or less
+  pronounced, use **Recentre** to treat the current head position as 0° while
+  keeping the current room facing, or invert yaw for an alternate camera
+  mounting. The first valid pose after enabling auto-centres at 0°, and
+  listener facing is held when no face is visible or pose RMS exceeds 15 px.
+  Turning the head left decreases listener facing by default. The listener
+  facing field is locked while tracking is active.
 - Toggle **Apply room circuit to all Equalizer APO audio devices** and the
   original-channel mix option; applied room changes publish compact room
   parameters live through shared memory without rewriting the config.
@@ -180,8 +182,8 @@ Open the **Room Simulator** tab in Lyra EQ:
 - `ui/data/saved-rooms.json` or `%LOCALAPPDATA%\Lyra EQ\saved-rooms.json` —
   named saved rooms.
 - `ui/data/head-tracking.json` or `%LOCALAPPDATA%\Lyra EQ\head-tracking.json` —
-  head tracking enabled flag, camera index, horizontal FOV, yaw inversion, and
-  calibrated reference listener facing.
+  head tracking enabled flag, camera index, horizontal FOV, yaw multiplier,
+  centered yaw zero, yaw inversion, and center room facing.
 - `%PUBLIC%\LyraEQ\room-params-v1.bin` — compact live room parameter snapshot
   read by Equalizer APO's direct room simulation filter.
 - `Models/argus_face_detector.agn` and `Models/argus_face_mesh.agn` — Argus

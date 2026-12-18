@@ -3,5 +3,7 @@
   "cameraIndex": 0,
   "horizontalFovDeg": 60.0,
   "invertYaw": false,
+  "yawMultiplier": 2.0,
+  "yawCenterDeg": 0.0,
   "baseFacingDeg": 0.0
 }
