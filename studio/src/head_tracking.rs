@@ -118,15 +118,10 @@ pub fn facing_from_yaw(config: &HeadTrackingConfig, yaw_deg: f32) -> f64 {
     )
 }
 
-/// Treat `yaw_deg` as the centered 0° head pose and `current_facing_deg` as
-/// the listener facing at that center.
-pub fn recenter_config(
-    config: &HeadTrackingConfig,
-    current_facing_deg: f64,
-    yaw_deg: f32,
-) -> HeadTrackingConfig {
+/// Treat `yaw_deg` as the centered 0° head pose and zero Listener facing.
+pub fn recenter_config(config: &HeadTrackingConfig, yaw_deg: f32) -> HeadTrackingConfig {
     let mut recentered = config.normalized();
-    recentered.base_facing_deg = normalize_facing(current_facing_deg);
+    recentered.base_facing_deg = 0.0;
     recentered.yaw_center_deg = if yaw_deg.is_finite() {
         yaw_deg
     } else {
@@ -147,9 +142,14 @@ pub fn apply_tracking_pose(
         return (false, false);
     }
     if *needs_calibration {
-        *config = recenter_config(config, *facing_deg, pose.yaw);
+        const ZERO_EPSILON_DEG: f64 = 0.02;
+        let previous_facing = normalize_facing(*facing_deg);
+        *config = recenter_config(config, pose.yaw);
+        *facing_deg = 0.0;
         *needs_calibration = false;
-        return (true, false);
+        let facing_changed = previous_facing > ZERO_EPSILON_DEG
+            && previous_facing < 360.0 - ZERO_EPSILON_DEG;
+        return (true, facing_changed);
     }
     let mapped = facing_from_yaw(config, pose.yaw);
     if (mapped - *facing_deg).abs() > 0.02 {
@@ -210,18 +210,16 @@ pub enum CalibrationCapture {
 #[derive(Clone, Debug, PartialEq)]
 pub struct HeadCalibration {
     step: CalibrationStep,
-    base_facing_deg: f64,
     center_yaw_deg: Option<f32>,
     left_delta_deg: Option<f32>,
 }
 
 impl HeadCalibration {
-    /// Begin a calibration session from the current room facing so listener
-    /// facing is not moved while the user turns their head.
-    pub fn start(current_facing_deg: f64) -> Self {
+    /// Begin a calibration session; the confirmed center pose becomes 0° and
+    /// listener facing is zeroed while calibration is active.
+    pub fn start() -> Self {
         Self {
             step: CalibrationStep::Center,
-            base_facing_deg: normalize_facing(current_facing_deg),
             center_yaw_deg: None,
             left_delta_deg: None,
         }
@@ -229,10 +227,6 @@ impl HeadCalibration {
 
     pub fn step(&self) -> CalibrationStep {
         self.step
-    }
-
-    pub fn base_facing_deg(&self) -> f64 {
-        self.base_facing_deg
     }
 
     pub fn center_yaw_deg(&self) -> Option<f32> {
@@ -313,15 +307,14 @@ impl HeadCalibration {
     }
 }
 
-/// Apply completed calibration while keeping the room facing captured when
-/// calibration started.
+/// Apply completed calibration with the confirmed center pose as 0° and
+/// Listener facing zeroed.
 pub fn apply_calibration(
     config: &HeadTrackingConfig,
-    base_facing_deg: f64,
     result: &CalibrationResult,
 ) -> HeadTrackingConfig {
     let mut calibrated = config.normalized();
-    calibrated.base_facing_deg = normalize_facing(base_facing_deg);
+    calibrated.base_facing_deg = 0.0;
     calibrated.yaw_center_deg = if result.yaw_center_deg.is_finite() {
         result.yaw_center_deg
     } else {
@@ -923,36 +916,36 @@ mod tests {
         inverted.invert_yaw = true;
         assert!((facing_from_yaw(&inverted, 30.0) - 60.0).abs() < 1e-9);
 
-        let calibrated = recenter_config(&config, 75.0, 45.0);
-        assert!((calibrated.base_facing_deg - 75.0).abs() < 1e-9);
+        let calibrated = recenter_config(&config, 45.0);
+        assert_eq!(calibrated.base_facing_deg, 0.0);
         assert_eq!(calibrated.yaw_center_deg, 45.0);
-        assert!((facing_from_yaw(&calibrated, 45.0) - 75.0).abs() < 1e-6);
-        assert!((facing_from_yaw(&calibrated, 55.0) - 55.0).abs() < 1e-9);
+        assert!((facing_from_yaw(&calibrated, 45.0) - 0.0).abs() < 1e-6);
+        assert!((facing_from_yaw(&calibrated, 55.0) - 340.0).abs() < 1e-9);
 
         let rescaled = HeadTrackingConfig {
             yaw_multiplier: 4.0,
             ..calibrated.clone()
         };
-        assert!((facing_from_yaw(&rescaled, 45.0) - 75.0).abs() < 1e-9);
-        assert!((facing_from_yaw(&rescaled, 55.0) - 35.0).abs() < 1e-9);
+        assert!((facing_from_yaw(&rescaled, 45.0) - 0.0).abs() < 1e-9);
+        assert!((facing_from_yaw(&rescaled, 55.0) - 320.0).abs() < 1e-9);
     }
 
     #[test]
     fn recenter_sets_current_head_pose_as_zero_angle() {
         let config = HeadTrackingConfig::default();
-        let recentered = recenter_config(&config, 120.0, -12.5);
+        let recentered = recenter_config(&config, -12.5);
         assert!((recentered.yaw_center_deg - (-12.5)).abs() < 1e-6);
-        assert!((recentered.base_facing_deg - 120.0).abs() < 1e-9);
+        assert_eq!(recentered.base_facing_deg, 0.0);
         assert_eq!(centered_yaw_deg(&recentered, -12.5), 0.0);
-        assert!((facing_from_yaw(&recentered, -12.5) - 120.0).abs() < 1e-9);
+        assert!((facing_from_yaw(&recentered, -12.5) - 0.0).abs() < 1e-9);
         // A 10° head turn left from the new center moves by 20° with the
         // default 2x multiplier.
-        assert!((facing_from_yaw(&recentered, -2.5) - 100.0).abs() < 1e-9);
+        assert!((facing_from_yaw(&recentered, -2.5) - 340.0).abs() < 1e-9);
     }
 
     #[test]
     fn guided_calibration_captures_center_left_right_and_derives_multiplier() {
-        let mut calibration = HeadCalibration::start(45.0);
+        let mut calibration = HeadCalibration::start();
         assert_eq!(calibration.step(), CalibrationStep::Center);
         assert_eq!(calibration.step().number(), 1);
         assert_eq!(
@@ -990,19 +983,19 @@ mod tests {
         assert!((result.right_delta_deg - (-30.0)).abs() < 1e-6);
         assert!((result.yaw_multiplier - 3.0).abs() < 1e-6);
 
-        let calibrated = apply_calibration(&HeadTrackingConfig::default(), calibration.base_facing_deg(), &result);
-        assert!((calibrated.base_facing_deg - 45.0).abs() < 1e-9);
+        let calibrated = apply_calibration(&HeadTrackingConfig::default(), &result);
+        assert_eq!(calibrated.base_facing_deg, 0.0);
         assert!((calibrated.yaw_center_deg - 10.0).abs() < 1e-6);
         assert!((calibrated.yaw_multiplier - 3.0).abs() < 1e-6);
         assert_eq!(centered_yaw_deg(&calibrated, 10.0), 0.0);
-        assert!((facing_from_yaw(&calibrated, 10.0) - 45.0).abs() < 1e-9);
-        assert!((facing_from_yaw(&calibrated, 40.0) - 315.0).abs() < 1e-9);
-        assert!((facing_from_yaw(&calibrated, -20.0) - 135.0).abs() < 1e-9);
+        assert!((facing_from_yaw(&calibrated, 10.0) - 0.0).abs() < 1e-9);
+        assert!((facing_from_yaw(&calibrated, 40.0) - 270.0).abs() < 1e-9);
+        assert!((facing_from_yaw(&calibrated, -20.0) - 90.0).abs() < 1e-9);
     }
 
     #[test]
     fn guided_calibration_validates_poses_and_clamps_multiplier() {
-        let mut calibration = HeadCalibration::start(0.0);
+        let mut calibration = HeadCalibration::start();
         assert!(calibration.capture(f32::NAN).unwrap_err().contains("No valid head pose"));
         calibration.capture(0.0).unwrap();
         assert!(calibration.capture(4.0).unwrap_err().contains("too small"));
@@ -1012,7 +1005,7 @@ mod tests {
         };
         assert_eq!(result.yaw_multiplier, MAX_YAW_MULTIPLIER);
 
-        let mut asymmetric = HeadCalibration::start(0.0);
+        let mut asymmetric = HeadCalibration::start();
         asymmetric.capture(5.0).unwrap();
         asymmetric.capture(35.0).unwrap();
         let CalibrationCapture::Complete(result) = asymmetric.capture(-20.0).unwrap() else {
@@ -1036,10 +1029,10 @@ mod tests {
         let (config_changed, facing_changed) =
             apply_tracking_pose(&mut config, pose, &mut needs_calibration, &mut facing);
         assert!(config_changed);
-        assert!(!facing_changed);
+        assert!(facing_changed);
         assert!(!needs_calibration);
-        assert!((facing - 45.0).abs() < 1e-9);
-        assert!((config.base_facing_deg - 45.0).abs() < 1e-9);
+        assert!(facing.abs() < 1e-9);
+        assert_eq!(config.base_facing_deg, 0.0);
         assert_eq!(config.yaw_center_deg, 15.0);
 
         let moved = HeadPose { yaw: 35.0, ..pose };
@@ -1047,7 +1040,7 @@ mod tests {
             apply_tracking_pose(&mut config, moved, &mut needs_calibration, &mut facing);
         assert!(!config_changed);
         assert!(facing_changed);
-        assert!((facing - 5.0).abs() < 1e-9);
+        assert!((facing - 320.0).abs() < 1e-9);
         assert!(!needs_calibration);
     }
 

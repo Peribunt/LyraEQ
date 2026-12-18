@@ -477,7 +477,6 @@ impl RoomUi {
         let last_pose = self.head_tracker.last_pose();
         let mut config = studio.head_tracking.normalized();
         let original = config.clone();
-        let current_facing = studio.room.listener.facing_deg;
         let calibration_before = self.head_calibration.clone();
         let calibration_error = self.head_calibration_error.clone();
         let calibration_summary = self.head_calibration_summary.clone();
@@ -490,7 +489,7 @@ impl RoomUi {
             if let Some(calibration) = &calibration_before {
                 let step = calibration.step();
                 ui.label(body_text(
-                    "Listener facing is held while you complete the three calibration poses.",
+                    "Listener facing is zeroed and held while you complete the three calibration poses.",
                     10.5,
                     text_faint(),
                 ));
@@ -503,7 +502,7 @@ impl RoomUi {
                 ui.label(heading_text(step.instruction(), 15.0, text_header()));
                 ui.label(body_text(
                     if step == CalibrationStep::Center {
-                        "Hold this pose and press Space to confirm. This pose becomes 0°."
+                        "Hold this pose and press Space to confirm. This pose and Listener facing become 0°."
                     } else {
                         "Hold this pose and press Space to confirm."
                     },
@@ -679,7 +678,7 @@ impl RoomUi {
                     }
                     ui.add_space(4.0);
                     ui.label(body_text(
-                        "While tracking is enabled the listener facing field is driven by Argus. Yaw is always relative to the calibrated center (0°). Center facing is the room orientation used at 0°. Yaw multiplier scales that yaw. Calibrate measures left/right turns from the center to derive a multiplier; Recentre treats the current head position as 0° and keeps the current room facing. Yaw direction: turning left decreases listener facing.",
+                        "While tracking is enabled Listener facing is driven by Argus. Yaw and Listener facing are zeroed to the calibrated center pose (0°). Center facing is the room orientation used at 0°. Calibrate measures left/right turns from the center and derives the yaw multiplier; Recentre treats the current head position as 0° and zeroes Listener facing. Yaw direction: turning left decreases listener facing.",
                         10.5,
                         text_faint(),
                     ));
@@ -707,11 +706,10 @@ impl RoomUi {
                             self.head_calibration = Some(calibration);
                         }
                         Ok(CalibrationCapture::Complete(result)) => {
-                            let base_facing = calibration.base_facing_deg();
-                            config = apply_calibration(&config, base_facing, &result);
+                            config = apply_calibration(&config, &result);
                             self.head_calibration_error = None;
                             self.head_calibration_summary = Some(format!(
-                                "Calibration complete · center 0.0° · left turn {:.1}° · right turn {:.1}° → yaw multiplier {:.2}×",
+                                "Calibration complete · center 0.0° · Listener facing 0.0° · left turn {:.1}° · right turn {:.1}° → yaw multiplier {:.2}×",
                                 result.left_delta_deg.abs(),
                                 result.right_delta_deg.abs(),
                                 result.yaw_multiplier
@@ -734,9 +732,11 @@ impl RoomUi {
             }
         }
         if start_calibration && config.enabled {
-            self.head_calibration = Some(HeadCalibration::start(current_facing));
+            self.head_calibration = Some(HeadCalibration::start());
             self.head_calibration_error = None;
             self.head_calibration_summary = None;
+            studio.room.listener.facing_deg = 0.0;
+            studio.mark_dirty();
         }
         if recenter {
             let center_yaw = status
@@ -744,13 +744,16 @@ impl RoomUi {
                 .or(last_pose)
                 .map(|pose| pose.yaw)
                 .unwrap_or(config.yaw_center_deg);
-            config = recenter_config(&config, current_facing, center_yaw);
+            config = recenter_config(&config, center_yaw);
+            studio.room.listener.facing_deg = 0.0;
             self.head_tracker.clear_calibration();
             self.head_calibration_error = None;
             self.head_calibration_summary = None;
         }
         if config != original {
             studio.head_tracking = config.normalized();
+            studio.mark_dirty();
+        } else if recenter {
             studio.mark_dirty();
         }
     }
