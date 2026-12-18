@@ -124,6 +124,11 @@ LYRA_BACKEND_API void lyra_studio_destroy(LyraStudio* studio);
  *  config.compose               full Equalizer APO config
  *  config.preview               EQ plus room circuit preview
  *  head_tracking.get | head_tracking.set
+ *  headphones.catalog          payload: {"refresh":false} -> [{id,name,source,measurement,displayName}]
+ *  headphones.curve            payload: "entry id" | {"entry":{...},"refresh":false} -> FR curve + parametric correction
+ *  headphones.get              -> active HeadphoneCorrection or null
+ *  headphones.apply            payload: "entry id" | {"entry":{...}} | {"correction":{...}} -> applied correction
+ *  headphones.clear            -> null
  *  saved_rooms.list | saved_rooms.load | saved_rooms.save | saved_rooms.delete
  *  saved_configs.list | saved_configs.load | saved_configs.save | saved_configs.delete
  *

@@ -10,6 +10,7 @@ use crate::room_view3d::{
     hit_test_wall_3d, project_room_corner_xy, Axis3D, Hit3D, Scene3D, ScreenPoint, View3DState,
 };
 use crate::ui_theme::*;
+use lyra_eq_backend::headphone_eq::{self, HeadphoneCorrection, HeadphoneCurve, HeadphoneEntry};
 use lyra_eq_backend::head_tracking::{
     apply_calibration, apply_tracking_pose, centered_yaw_deg, facing_from_yaw, normalize_facing,
     recenter_config, CalibrationCapture, CalibrationStep, HeadCalibration, HeadTracker,
@@ -151,6 +152,11 @@ pub struct RoomUi {
     save_room_name: String,
     saved_room_selected: Option<String>,
     room_notice: Option<(String, bool)>,
+    hp_catalog: Vec<HeadphoneEntry>,
+    hp_search: String,
+    hp_selected: Option<String>,
+    hp_curve: Option<HeadphoneCurve>,
+    hp_notice: Option<(String, bool)>,
     audio_status: String,
     playing: bool,
     preview_config_copy: Option<&'static str>,
@@ -179,6 +185,11 @@ impl RoomUi {
             save_room_name: String::new(),
             saved_room_selected: None,
             room_notice: None,
+            hp_catalog: headphone_eq::cached_catalog(data_dir),
+            hp_search: String::new(),
+            hp_selected: None,
+            hp_curve: None,
+            hp_notice: None,
             audio_status: "Idle".to_string(),
             playing: false,
             preview_config_copy: None,
@@ -322,6 +333,7 @@ impl RoomUi {
         original_mix_enabled: bool,
         original_mix_db: f64,
         room_preamp_db: f64,
+        correction: Option<&HeadphoneCorrection>,
     ) {
         if self.playing {
             stop_preview();
@@ -357,6 +369,14 @@ impl RoomUi {
         if dry_mix {
             mix_dry_into_stereo(&mut left, &mut right, &stimulus, dry_gain);
         }
+        if let Some(correction) = correction {
+            headphone_eq::apply_correction_to_stereo(
+                &mut left,
+                &mut right,
+                response.sample_rate as f64,
+                correction,
+            );
+        }
         let gain = 0.35f32;
         let left: Vec<f32> = left.iter().map(|v| (v * gain).clamp(-1.0, 1.0)).collect();
         let right: Vec<f32> = right.iter().map(|v| (v * gain).clamp(-1.0, 1.0)).collect();
@@ -382,13 +402,23 @@ impl RoomUi {
         }
     }
 
-    fn download_brir(&mut self, room: &RoomState) {
+    fn download_brir(&mut self, room: &RoomState, correction: Option<&HeadphoneCorrection>) {
         if !self.ensure_synth(room) {
             return;
         }
         let Some((_, response)) = self.synth_cache.as_ref() else {
             return;
         };
+        let mut left = response.left.clone();
+        let mut right = response.right.clone();
+        if let Some(correction) = correction {
+            headphone_eq::apply_correction_to_stereo(
+                &mut left,
+                &mut right,
+                response.sample_rate as f64,
+                correction,
+            );
+        }
         let units = self.units;
         let default_name = format!(
             "room-brir-{:.1}x{:.1}x{:.1}-{}.wav",
@@ -404,7 +434,7 @@ impl RoomUi {
         else {
             return;
         };
-        let bytes = encode_stereo_float32_wav(&response.left, &response.right, response.sample_rate);
+        let bytes = encode_stereo_float32_wav(&left, &right, response.sample_rate);
         match std::fs::write(&path, &bytes) {
             Ok(()) => {
                 self.audio_status = "BRIR WAV downloaded".to_string();
@@ -1860,8 +1890,227 @@ impl RoomUi {
         }
     }
 
+    fn ui_headphone_correction(&mut self, ui: &mut egui::Ui, studio: &mut Studio) {
+        if self.hp_selected.is_none() {
+            if let Some(active) = &studio.headphone_correction {
+                self.hp_selected = Some(active.id.clone());
+                if self.hp_curve.is_none() {
+                    self.hp_curve = headphone_eq::cached_curve(&studio.data_dir, &active.id);
+                }
+            }
+        }
+        let active_id = studio.headphone_correction.as_ref().map(|correction| correction.id.clone());
+        let catalog_len = self.hp_catalog.len();
+        let mut download_catalog = false;
+        let mut selected_changed: Option<String> = None;
+        let mut apply_requested = false;
+        let mut clear_requested = false;
+        card(ui, |ui| {
+            ui.label(heading_text("Advanced", 15.0, text_header()));
+            ui.label(body_text(
+                "Headphone correction · AutoEq FR catalog",
+                10.5,
+                text_faint(),
+            ));
+            ui.add_space(4.0);
+            ui.label(body_text(
+                "Download the AutoEq headphone index, pick your headphone model, inspect its measured FR/target/correction curves, and apply the parametric correction to the generated processing chain. Curves are cached locally under headphone-curves in the data directory.",
+                11.0,
+                text_soft(),
+            ));
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                let label = if catalog_len == 0 {
+                    "Download headphone catalog"
+                } else {
+                    "Refresh headphone catalog"
+                };
+                if styled_button(ui, label, ButtonKind::Normal, false).clicked() {
+                    download_catalog = true;
+                }
+                if let Some((text, error)) = self.hp_notice.clone() {
+                    ui.label(body_text(
+                        text,
+                        11.0,
+                        if error { error_text() } else { info_text() },
+                    ));
+                }
+            });
+            if catalog_len == 0 {
+                ui.add_space(4.0);
+                ui.label(body_text(
+                    "No headphone catalog is cached yet. Download it to list all measured AutoEq headphones.",
+                    11.0,
+                    text_faint(),
+                ));
+                return;
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label(body_text("Search", 10.5, text_faint()));
+                ui.add_sized(
+                    [ui.available_width().max(120.0), 26.0],
+                    egui::TextEdit::singleline(&mut self.hp_search)
+                        .hint_text(placeholder_text("e.g. STAX, HD 650, Audeze, IEM"))
+                        .vertical_align(Align::Center),
+                );
+            });
+            ui.add_space(4.0);
+            let query = self.hp_search.trim().to_lowercase();
+            let selected_label = self
+                .hp_selected
+                .as_ref()
+                .and_then(|id| self.hp_catalog.iter().find(|entry| &entry.id == id))
+                .map(|entry| entry.display_name.clone())
+                .unwrap_or_else(|| "Select headphone".to_string());
+            let current_selected = self.hp_selected.clone();
+            let mut shown = 0usize;
+            let mut truncated = false;
+            egui::ComboBox::from_id_salt("headphone_correction_model")
+                .selected_text(selected_label)
+                .width(ui.available_width())
+                .show_ui(ui, |ui| {
+                    ui.set_min_width(540.0);
+                    egui::ScrollArea::vertical()
+                        .max_height(280.0)
+                        .show(ui, |ui| {
+                            for entry in self.hp_catalog.iter().filter(|entry| {
+                                headphone_matches_query(entry, &query)
+                            }) {
+                                if shown >= 250 {
+                                    truncated = true;
+                                    break;
+                                }
+                                shown += 1;
+                                let selected = current_selected.as_deref() == Some(entry.id.as_str());
+                                if ui.selectable_label(selected, &entry.display_name).clicked() {
+                                    selected_changed = Some(entry.id.clone());
+                                    ui.close_menu();
+                                }
+                            }
+                            if shown == 0 {
+                                ui.label(body_text("No matching headphones.", 11.0, text_faint()));
+                            } else if truncated {
+                                ui.label(body_text(
+                                    "Showing first 250 matches; refine the search to narrow the list.",
+                                    10.5,
+                                    text_faint(),
+                                ));
+                            }
+                        });
+                });
+            if let Some(curve) = &self.hp_curve {
+                ui.add_space(8.0);
+                ui.separator();
+                ui.label(body_text(
+                    format!(
+                        "{} · {} · {} points",
+                        curve.entry.display_name,
+                        curve.entry.measurement,
+                        curve.frequencies.len()
+                    ),
+                    11.5,
+                    text_soft(),
+                ));
+                ui.add_space(4.0);
+                draw_headphone_fr_graph(ui, curve);
+                ui.add_space(4.0);
+                let applied = active_id.as_deref() == Some(curve.entry.id.as_str());
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_enabled_ui(!applied, |ui| {
+                        if styled_button(ui, "Apply correction", ButtonKind::Primary, false).clicked() {
+                            apply_requested = true;
+                        }
+                    });
+                    if applied {
+                        ui.label(body_text("Correction applied", 11.0, success()));
+                    }
+                    if active_id.is_some() {
+                        if styled_button(ui, "Clear correction", ButtonKind::Normal, false).clicked() {
+                            clear_requested = true;
+                        }
+                    }
+                    ui.label(body_text(
+                        format!(
+                            "{} filters · preamp {:.1} dB",
+                            curve.correction.bands.len(),
+                            curve.correction.preamp_db
+                        ),
+                        10.5,
+                        text_faint(),
+                    ));
+                });
+            } else if let Some(active) = &studio.headphone_correction {
+                ui.add_space(6.0);
+                ui.label(body_text(
+                    format!("Active correction: {} (curve not cached locally)", active.name),
+                    11.0,
+                    text_soft(),
+                ));
+                if styled_button(ui, "Clear correction", ButtonKind::Normal, false).clicked() {
+                    clear_requested = true;
+                }
+            }
+        });
+        if download_catalog {
+            match headphone_eq::load_catalog(&studio.data_dir, true) {
+                Ok(entries) => {
+                    let count = entries.len();
+                    self.hp_catalog = entries;
+                    self.hp_notice = Some((format!("Downloaded {} headphones.", count), false));
+                }
+                Err(error) => {
+                    self.hp_notice = Some((format!("Catalog download failed: {}", error), true));
+                }
+            }
+        }
+        if let Some(id) = selected_changed {
+            if let Some(entry) = self.hp_catalog.iter().find(|entry| entry.id == id).cloned() {
+                self.hp_selected = Some(id);
+                self.hp_notice = Some((format!("Loading {}...", entry.display_name), false));
+                match headphone_eq::load_curve(&studio.data_dir, &entry, false) {
+                    Ok(curve) => {
+                        self.hp_notice = Some((format!("Loaded {}", curve.entry.display_name), false));
+                        self.hp_curve = Some(curve);
+                    }
+                    Err(error) => {
+                        self.hp_curve = None;
+                        self.hp_notice = Some((format!("Curve download failed: {}", error), true));
+                    }
+                }
+            }
+        }
+        if apply_requested {
+            if let Some(curve) = self.hp_curve.clone() {
+                studio.set_headphone_correction(Some(curve.correction.clone()));
+                match studio.flush_now() {
+                    Ok(()) => {
+                        self.hp_notice = Some((
+                            format!("Applied headphone correction: {}", curve.entry.display_name),
+                            false,
+                        ));
+                    }
+                    Err(error) => {
+                        self.hp_notice = Some((format!("Could not apply correction: {}", error), true));
+                    }
+                }
+            }
+        }
+        if clear_requested {
+            studio.set_headphone_correction(None);
+            match studio.flush_now() {
+                Ok(()) => self.hp_notice = Some(("Headphone correction cleared.".to_string(), false)),
+                Err(error) => {
+                    self.hp_notice = Some((format!("Could not clear correction: {}", error), true));
+                }
+            }
+        }
+    }
+
     pub fn ui_analysis(&mut self, ui: &mut egui::Ui, studio: &mut Studio) {
         egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt("room_analysis_scroll").show(ui, |ui| {
+            self.ui_headphone_correction(ui, studio);
+            ui.add_space(12.0);
             self.ensure_derived(&studio.room);
             let metrics = self.metrics.clone().unwrap();
             let ear_curve = self.ear_curve.clone().unwrap();
@@ -2068,19 +2317,25 @@ impl RoomUi {
                 if do_compute {
                     self.ensure_synth(&room);
                 }
+                let correction = if studio.eq.bypass {
+                    None
+                } else {
+                    studio.headphone_correction.as_ref()
+                };
                 if do_play {
                     self.play_audio(
                         &room,
                         studio.original_mix_enabled,
                         studio.original_mix_db,
                         studio.room_preamp_db,
+                        correction,
                     );
                 }
                 if do_stop {
                     self.stop_audio();
                 }
                 if do_download {
-                    self.download_brir(&room);
+                    self.download_brir(&room, correction);
                 }
                 let synth_key = serde_json::to_string(&room.normalized()).unwrap_or_default();
                 let synth_ready = self.synth_cache.as_ref().map(|(k, _)| k == &synth_key).unwrap_or(false);
@@ -2468,6 +2723,121 @@ fn draw_order_chart(painter: &egui::Painter, rect: Rect, summary: &ReflectionSum
             painter.text(Pos2::new((x0 + x1) * 0.5, plot.bottom() - h - 4.0), Align2::CENTER_BOTTOM, format!("{}", entry.count), FontId::proportional(9.0), text_soft());
         }
     }
+}
+
+fn headphone_matches_query(entry: &HeadphoneEntry, query: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    let display = entry.display_name.to_lowercase();
+    let source = entry.source.to_lowercase();
+    let measurement = entry.measurement.to_lowercase();
+    query
+        .split_whitespace()
+        .all(|token| display.contains(token) || source.contains(token) || measurement.contains(token))
+}
+
+fn draw_headphone_fr_graph(ui: &mut egui::Ui, curve: &HeadphoneCurve) {
+    let width = ui.available_width().max(280.0);
+    let (response, painter) = ui.allocate_painter(Vec2::new(width, 180.0), Sense::hover());
+    let rect = response.rect;
+    painter.rect_filled(rect, CornerRadius::same(7), graph_bg());
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(7),
+        Stroke::new(1.0, graph_border()),
+        StrokeKind::Inside,
+    );
+    let left = rect.left() as f64 + 38.0;
+    let right = rect.right() as f64 - 10.0;
+    let top = rect.top() as f64 + 10.0;
+    let bottom = rect.bottom() as f64 - 20.0;
+    if right <= left || bottom <= top {
+        return;
+    }
+    let mut low = f64::INFINITY;
+    let mut high = f64::NEG_INFINITY;
+    for values in [&curve.smoothed_db, &curve.target_db, &curve.equalization_db] {
+        for value in values.iter().filter(|value| value.is_finite()) {
+            low = low.min(*value);
+            high = high.max(*value);
+        }
+    }
+    if !low.is_finite() || !high.is_finite() {
+        return;
+    }
+    let mut low = (low - 2.0).floor();
+    let mut high = (high + 2.0).ceil();
+    if high - low < 12.0 {
+        let middle = (high + low) / 2.0;
+        low = (middle - 6.0).floor();
+        high = (middle + 6.0).ceil();
+    }
+    let f_min = 20.0f64;
+    let f_max = 20000.0f64;
+    let log_ratio = (f_max / f_min).ln();
+    let x_for = |frequency: f64| -> f64 {
+        let ratio = (frequency.clamp(f_min, f_max) / f_min).ln() / log_ratio;
+        left + ratio * (right - left)
+    };
+    let y_for = |db: f64| -> f64 {
+        let ratio = (high - db.clamp(low, high)) / (high - low);
+        top + ratio * (bottom - top)
+    };
+    for tick in [20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0, 20000.0] {
+        let x = x_for(tick);
+        painter.line_segment(
+            [Pos2::new(x as f32, top as f32), Pos2::new(x as f32, bottom as f32)],
+            Stroke::new(1.0, graph_grid_minor()),
+        );
+        let label = if tick >= 1000.0 {
+            format!("{}k", tick / 1000.0)
+        } else {
+            format!("{}", tick)
+        };
+        painter.text(
+            Pos2::new(x as f32, rect.bottom() - 12.0),
+            Align2::CENTER_TOP,
+            label,
+            FontId::proportional(9.5),
+            text_faint(),
+        );
+    }
+    for db in [low, (low + high) / 2.0, high] {
+        let y = y_for(db);
+        painter.line_segment(
+            [Pos2::new(left as f32, y as f32), Pos2::new(right as f32, y as f32)],
+            Stroke::new(1.0, if db.abs() < 0.01 { graph_grid_zero() } else { graph_grid_minor() }),
+        );
+        painter.text(
+            Pos2::new(rect.left() + 3.0, y as f32),
+            Align2::LEFT_CENTER,
+            format!("{:.0}", db),
+            FontId::proportional(9.5),
+            text_faint(),
+        );
+    }
+    let draw_series = |values: &[f64], color: Color32, width: f32| {
+        let points: Vec<Pos2> = curve
+            .frequencies
+            .iter()
+            .zip(values.iter())
+            .filter(|(frequency, value)| frequency.is_finite() && value.is_finite() && **frequency > 0.0)
+            .map(|(frequency, value)| Pos2::new(x_for(*frequency) as f32, y_for(*value) as f32))
+            .collect();
+        if points.len() >= 2 {
+            painter.add(Shape::line(points, Stroke::new(width, color)));
+        }
+    };
+    draw_series(&curve.target_db, selected(), 1.4);
+    draw_series(&curve.equalization_db, success(), 1.4);
+    draw_series(&curve.smoothed_db, accent(), 1.9);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(body_text("Headphone FR", 10.0, accent()));
+        ui.label(body_text("Target", 10.0, selected()));
+        ui.label(body_text("Correction", 10.0, success()));
+        ui.label(body_text(format!("{:.0} to {:.0} dB", low, high), 10.0, text_faint()));
+    });
 }
 
 #[cfg(test)]

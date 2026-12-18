@@ -73,6 +73,15 @@ All `*_call` functions use a JSON request/response envelope:
 sample overhead. Free every returned string with `lyra_backend_string_free` and
 WAV bytes with `lyra_backend_bytes_free`.
 
+Headphone FR correction is exposed through Studio methods `headphones.catalog`
+(downloads/caches the AutoEq index), `headphones.curve` (downloads/caches the
+selected FR CSV and AutoEq parametric correction), `headphones.apply`,
+`headphones.get` and `headphones.clear`. Downloaded data is cached under
+`<data-dir>/headphone-curves/`; applying a correction persists it to
+`headphone-correction.json`, appends its filters to the generated APO config,
+and filters Room Simulator preview/WAV output. Network downloads use Windows
+`curl.exe`.
+
 Audio-device processing management is exposed through `devices.list`,
 `devices.is_elevated`, `devices.apply` and `devices.set_enabled`. Changing
 endpoint FxProperties requires the calling UI to run elevated (or to relaunch

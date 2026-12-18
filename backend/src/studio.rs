@@ -3,8 +3,9 @@
 //! JSON, room state, room-applied flag and compact room-parameter snapshot
 //! directly.
 
-use crate::dsp::{generate_config, EqState};
+use crate::dsp::{generate_config, generate_curve_config, EqState};
 use crate::head_tracking::HeadTrackingConfig;
+use crate::headphone_eq::{correction_eq_state, HeadphoneCorrection};
 use crate::room_config::generate_room_brir_apo_config;
 use crate::room_data::{normalize_room_value, RoomState};
 use crate::room_shared::RoomParamsPublisher;
@@ -125,6 +126,8 @@ pub struct Studio {
     pub room_preamp_db: f64,
     pub head_tracking: HeadTrackingConfig,
     head_tracking_path: PathBuf,
+    pub headphone_correction: Option<HeadphoneCorrection>,
+    headphone_correction_path: PathBuf,
     room_params_publisher: RoomParamsPublisher,
     published_room_key: Option<String>,
     pub dirty: bool,
@@ -367,6 +370,11 @@ impl Studio {
             .and_then(|text| serde_json::from_str::<HeadTrackingConfig>(&text).ok())
             .unwrap_or_default()
             .normalized();
+        let headphone_correction_path = data_dir.join("headphone-correction.json");
+        let headphone_correction = fs::read_to_string(&headphone_correction_path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Option<HeadphoneCorrection>>(&text).ok())
+            .flatten();
         let room_applied_path = data_dir.join("room-applied.json");
         let saved_rooms_path = data_dir.join("saved-rooms.json");
         let saved_rooms = load_saved_rooms(&saved_rooms_path);
@@ -426,6 +434,8 @@ impl Studio {
             room_preamp_db,
             head_tracking,
             head_tracking_path,
+            headphone_correction,
+            headphone_correction_path,
             room_params_publisher: RoomParamsPublisher::new(),
             published_room_key: None,
             dirty: false,
@@ -511,25 +521,42 @@ impl Studio {
         generate_room_brir_apo_config(self.original_mix_db())
     }
 
+    fn append_headphone_correction(&self, base: &mut String) {
+        if self.eq.bypass {
+            return;
+        }
+        let Some(correction) = &self.headphone_correction else {
+            return;
+        };
+        let name = correction.name.replace(['\r', '\n'], " ");
+        let source = correction.source.replace(['\r', '\n'], " ");
+        base.push_str(&format!(
+            "# Headphone correction: {} ({})\r\n",
+            name, source
+        ));
+        base.push_str(&generate_curve_config(&correction_eq_state(correction)));
+    }
+
     pub fn room_preview_config(&self) -> String {
         let mut base = generate_config(&self.eq);
-        if !self.room_applied || self.eq.bypass {
-            return base;
+        if self.room_applied && !self.eq.bypass {
+            let block = generate_room_brir_apo_config(self.original_mix_db());
+            base.push_str("# Room simulation circuit (Room Simulator applied to Equalizer APO devices)\r\n");
+            base.push_str(&block);
         }
-        let block = generate_room_brir_apo_config(self.original_mix_db());
-        base.push_str("# Room simulation circuit (Room Simulator applied to Equalizer APO devices)\r\n");
-        base.push_str(&block);
+        self.append_headphone_correction(&mut base);
         base
     }
 
     pub fn compose_config(&self) -> String {
-        let base = generate_config(&self.eq);
-        if !self.room_applied || self.eq.bypass {
-            return base;
+        self.room_preview_config()
+    }
+
+    pub fn set_headphone_correction(&mut self, correction: Option<HeadphoneCorrection>) {
+        if self.headphone_correction != correction {
+            self.headphone_correction = correction;
+            self.mark_dirty();
         }
-        let block = generate_room_brir_apo_config(self.original_mix_db());
-        let header = "# Room simulation circuit (Room Simulator applied to Equalizer APO devices)\r\n";
-        format!("{}{}{}", base, header, block)
     }
 
     pub fn mark_dirty(&mut self) {
@@ -601,6 +628,9 @@ impl Studio {
         let head_tracking_json = serde_json::to_string_pretty(&self.head_tracking.normalized())
             .unwrap_or_else(|_| "{}".to_string());
         write_text_atomic(&self.head_tracking_path, &head_tracking_json)?;
+        let correction_json = serde_json::to_string_pretty(&self.headphone_correction)
+            .unwrap_or_else(|_| "null".to_string());
+        write_text_atomic(&self.headphone_correction_path, &correction_json)?;
         self.last_write = Some(format_local_time());
         self.last_error = None;
         self.dirty = false;

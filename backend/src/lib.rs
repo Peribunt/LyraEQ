@@ -5,6 +5,7 @@ pub mod audio_endpoint;
 pub mod dsp;
 pub mod ffi;
 pub mod head_tracking;
+pub mod headphone_eq;
 pub mod peak_meter;
 pub mod room_acoustics;
 pub mod room_audio;
