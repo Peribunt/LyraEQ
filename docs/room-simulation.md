@@ -14,7 +14,7 @@ assets are used.
 | Module | Role |
 | --- | --- |
 | `studio/src/audio_endpoint.rs` | Default output endpoint WASAPI sample-rate detection and rate prioritization |
-| `studio/src/room_shared.rs` | Compact shared-memory room parameter publisher (`%PUBLIC%\LyraEQ\room-params-v1.bin`) for the direct APO room engine |
+| `studio/src/room_shared.rs` | Compact shared-memory room parameter publisher (`%PUBLIC%\LyraEQ\room-params-v2.bin`) for the direct APO room engine |
 | `studio/src/head_tracking.rs` | Argus webcam head-pose worker and yaw→listener-facing mapping for live Room Simulator tracking |
 | `studio/src/room_data.rs` | Constants, material data, room state normalization, speed of sound, ear curve, Sabine/Eyring metrics |
 | `studio/src/room_acoustics.rs` | Rectangular-room 3D image-source enumeration, reflection counts, ear geometry |
@@ -41,9 +41,14 @@ $$c = 331.3 \sqrt{1 + \frac{T_C}{273.15}} \ \text{m/s}$$
 
 Temperature is clamped to 0–40 °C. Room state is normalized and clamped:
 width/depth 1.5–50 m, height 1.5–25 m, reflection order 0–6 (default 4), and
-maximum reflection time 20–1000 ms (default 250). Walls along X use
-`wallMaterial`, the floor uses `floorMaterial`, and the ceiling uses
-`ceilingMaterial`. Listener and default speaker heights are 1.2 m; speakers also
+maximum reflection time 20–1000 ms (default 250). `wallMaterial` is the default
+material for all four vertical walls, while optional `leftWallMaterial`,
+`rightWallMaterial`, `frontWallMaterial`, and `backWallMaterial` overrides let
+each wall use its own material; the floor uses `floorMaterial` and the ceiling
+uses `ceilingMaterial`. In the Room Simulator UI, right-click a wall in the
+top-down plan or 3D view to choose that wall's material alone; the existing
+**Wall material** field applies a material to all four walls and clears
+per-wall overrides. Listener and default speaker heights are 1.2 m; speakers also
 carry a saved vertical `z` coordinate (0..room height). The listener faces 0°
 toward `-Y` with 90° toward `+X`. The default layout places the listener at the
 room centre and speakers A/B symmetrically in front at 25%/75% width and 25%
@@ -105,10 +110,10 @@ renders binaural output internally, and reduces the filter chain to stereo
 `L`/`R`.
 
 Room changes no longer synthesize BRIRs or rewrite config. Whenever the room
-state changes, Studio publishes a compact 256-byte snapshot to
-`%PUBLIC%\LyraEQ\room-params-v1.bin` (NULL DACL; room dimensions, temperature,
-materials' 7-band absorption, reflection order/time, listener x/y/facing, and
-both speakers' x/y/z/gain/polarity) using a seqlock. The APO filter polls that
+state changes, Studio publishes a compact 512-byte snapshot to
+`%PUBLIC%\LyraEQ\room-params-v2.bin` (NULL DACL; room dimensions, temperature,
+per-wall/floor/ceiling 7-band absorption, reflection order/time, listener
+x/y/facing, and both speakers' x/y/z/gain/polarity) using a seqlock. The APO filter polls that
 snapshot every 64-sample control block and smooths geometry (~8 ms) and path
 parameters (~6 ms), so dragging the listener, head orientation, or speakers
 updates audio continuously with minimal latency and no bank rebuilds.
@@ -206,7 +211,7 @@ Open the **Room Simulator** tab in Lyra EQ:
 - `ui/data/head-tracking.json` or `%LOCALAPPDATA%\Lyra EQ\head-tracking.json` —
   head tracking enabled flag, camera index, horizontal FOV, yaw multiplier,
   centered yaw zero, yaw inversion, and center room facing.
-- `%PUBLIC%\LyraEQ\room-params-v1.bin` — compact live room parameter snapshot
+- `%PUBLIC%\LyraEQ\room-params-v2.bin` — compact live room parameter snapshot
   read by Equalizer APO's direct room simulation filter.
 - `Models/argus_face_detector.agn` and `Models/argus_face_mesh.agn` — Argus
   face detector and face-mesh models deployed beside the executable (bundled

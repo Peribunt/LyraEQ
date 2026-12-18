@@ -1,15 +1,15 @@
 //! Shared-memory room-parameter transport between Lyra EQ and Equalizer APO.
 //!
-//! The publisher writes a compact 256-byte room snapshot into a file-backed
-//! memory mapping under `%PUBLIC%\LyraEQ\room-params-v1.bin` that the APO's
+//! The publisher writes a compact 512-byte room snapshot into a file-backed
+//! memory mapping under `%PUBLIC%\LyraEQ\room-params-v2.bin` that the APO's
 //! room simulation filter polls using a seqlock protocol.
 
 use crate::room_data::{
-    absorption_at_frequency, default_room_positions, RoomState, BAND_CENTERS_HZ,
+    absorption_at_frequency, default_room_positions, RoomState, WallSide, BAND_CENTERS_HZ,
 };
 use std::path::PathBuf;
 
-pub const ROOM_PARAMS_TOTAL_BYTES: usize = 256;
+pub const ROOM_PARAMS_TOTAL_BYTES: usize = 512;
 
 const OFF_VERSION: usize = 0;
 const OFF_SEQUENCE: usize = 4;
@@ -34,13 +34,16 @@ const OFF_SPEAKER1_Y: usize = 76;
 const OFF_SPEAKER1_Z: usize = 80;
 const OFF_SPEAKER1_GAIN_DB: usize = 84;
 const OFF_SPEAKER1_POLARITY: usize = 88;
-const OFF_WALL_ABSORPTION: usize = 92;
+const OFF_LEFT_WALL_ABSORPTION: usize = 92;
 const OFF_FLOOR_ABSORPTION: usize = 120;
 const OFF_CEILING_ABSORPTION: usize = 148;
-const OFF_RESERVED: usize = 176;
+const OFF_RIGHT_WALL_ABSORPTION: usize = 176;
+const OFF_FRONT_WALL_ABSORPTION: usize = 204;
+const OFF_BACK_WALL_ABSORPTION: usize = 232;
+const OFF_RESERVED: usize = 260;
 
-const _: [(); ROOM_PARAMS_TOTAL_BYTES] = [(); 256];
-const _: [(); 20] = [(); (ROOM_PARAMS_TOTAL_BYTES - OFF_RESERVED) / 4];
+const _: [(); ROOM_PARAMS_TOTAL_BYTES] = [(); 512];
+const _: [(); 63] = [(); (ROOM_PARAMS_TOTAL_BYTES - OFF_RESERVED) / 4];
 
 #[cfg(test)]
 pub(crate) static SHARED_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -58,7 +61,7 @@ fn shared_room_dir() -> PathBuf {
 }
 
 fn shared_room_file() -> PathBuf {
-    shared_room_dir().join("room-params-v1.bin")
+    shared_room_dir().join("room-params-v2.bin")
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -83,7 +86,10 @@ pub struct PublishedRoomParams {
     pub speaker1_z: f32,
     pub speaker1_gain_db: f32,
     pub speaker1_polarity: i32,
-    pub wall_absorption: [f32; 7],
+    pub left_wall_absorption: [f32; 7],
+    pub right_wall_absorption: [f32; 7],
+    pub front_wall_absorption: [f32; 7],
+    pub back_wall_absorption: [f32; 7],
     pub floor_absorption: [f32; 7],
     pub ceiling_absorption: [f32; 7],
     pub room_preamp_db: f32,
@@ -151,7 +157,10 @@ fn snapshot_from_room(room: &RoomState, room_preamp_db: f64) -> PublishedRoomPar
         speaker1_z: finite_f32(speaker1.z),
         speaker1_gain_db: finite_f32(speaker1.gain_db),
         speaker1_polarity: if speaker1.polarity == -1 { -1 } else { 1 },
-        wall_absorption: absorption_curve(&room.wall_material),
+        left_wall_absorption: absorption_curve(room.wall_material(WallSide::Left)),
+        right_wall_absorption: absorption_curve(room.wall_material(WallSide::Right)),
+        front_wall_absorption: absorption_curve(room.wall_material(WallSide::Front)),
+        back_wall_absorption: absorption_curve(room.wall_material(WallSide::Back)),
         floor_absorption: absorption_curve(&room.floor_material),
         ceiling_absorption: absorption_curve(&room.ceiling_material),
         room_preamp_db: finite_f32(preamp_db),
@@ -460,24 +469,24 @@ mod platform {
                             write_i32_at(base, offset, 0);
                         }
                         fence(Ordering::SeqCst);
-                        version.store(1, Ordering::Release);
-                        current = 1;
+                        version.store(2, Ordering::Release);
+                        current = 2;
                     }
                     Err(actual) => current = actual,
                 }
             }
-            if current != 1 {
+            if current != 2 {
                 for _ in 0..200 {
-                    if current == 1 {
+                    if current == 2 {
                         break;
                     }
                     thread::sleep(Duration::from_millis(1));
                     current = version.load(Ordering::Acquire);
                 }
             }
-            if current != 1 {
+            if current != 2 {
                 return Err(format!(
-                    "room params mapping has version {current}, expected 1"
+                    "room params mapping has version {current}, expected 2"
                 ));
             }
             Ok(())
@@ -513,8 +522,8 @@ mod platform {
                 for index in 0..7 {
                     write_f32_at(
                         base,
-                        OFF_WALL_ABSORPTION + index * 4,
-                        params.wall_absorption[index],
+                        OFF_LEFT_WALL_ABSORPTION + index * 4,
+                        params.left_wall_absorption[index],
                     );
                     write_f32_at(
                         base,
@@ -525,6 +534,21 @@ mod platform {
                         base,
                         OFF_CEILING_ABSORPTION + index * 4,
                         params.ceiling_absorption[index],
+                    );
+                    write_f32_at(
+                        base,
+                        OFF_RIGHT_WALL_ABSORPTION + index * 4,
+                        params.right_wall_absorption[index],
+                    );
+                    write_f32_at(
+                        base,
+                        OFF_FRONT_WALL_ABSORPTION + index * 4,
+                        params.front_wall_absorption[index],
+                    );
+                    write_f32_at(
+                        base,
+                        OFF_BACK_WALL_ABSORPTION + index * 4,
+                        params.back_wall_absorption[index],
                     );
                 }
                 for offset in (OFF_RESERVED..ROOM_PARAMS_TOTAL_BYTES).step_by(4) {
@@ -624,7 +648,7 @@ mod platform {
     }
 
     unsafe fn snapshot_view(base: *const u8) -> Option<PublishedRoomParams> {
-        if load_atomic(base, OFF_VERSION, Ordering::Acquire) != 1 {
+        if load_atomic(base, OFF_VERSION, Ordering::Acquire) != 2 {
             return None;
         }
         for attempt in 0..64 {
@@ -657,7 +681,10 @@ mod platform {
                 speaker1_z: read_f32_at(base, OFF_SPEAKER1_Z),
                 speaker1_gain_db: read_f32_at(base, OFF_SPEAKER1_GAIN_DB),
                 speaker1_polarity: read_i32_at(base, OFF_SPEAKER1_POLARITY),
-                wall_absorption: read_f32_array(base, OFF_WALL_ABSORPTION),
+                left_wall_absorption: read_f32_array(base, OFF_LEFT_WALL_ABSORPTION),
+                right_wall_absorption: read_f32_array(base, OFF_RIGHT_WALL_ABSORPTION),
+                front_wall_absorption: read_f32_array(base, OFF_FRONT_WALL_ABSORPTION),
+                back_wall_absorption: read_f32_array(base, OFF_BACK_WALL_ABSORPTION),
                 floor_absorption: read_f32_array(base, OFF_FLOOR_ABSORPTION),
                 ceiling_absorption: read_f32_array(base, OFF_CEILING_ABSORPTION),
                 room_preamp_db: read_f32_at(base, OFF_ROOM_PREAMP_DB),
@@ -795,6 +822,8 @@ mod tests {
         room.speakers[1].gain_db = 1.5;
         room.speakers[1].polarity = 1;
         room.wall_material = "glass".to_string();
+        room.set_wall_material(WallSide::Left, "wood");
+        room.set_wall_material(WallSide::Front, "concrete");
         room.floor_material = "carpet".to_string();
         room.ceiling_material = "plaster".to_string();
         room.normalized()
@@ -828,14 +857,17 @@ mod tests {
         assert!((actual.speaker1_z - room.speakers[1].z as f32).abs() < 1e-4);
         assert!((actual.speaker1_gain_db - room.speakers[1].gain_db as f32).abs() < 1e-4);
         assert_eq!(actual.speaker1_polarity, room.speakers[1].polarity);
-        assert_eq!(actual.wall_absorption, expected_absorption(&room.wall_material));
+        assert_eq!(actual.left_wall_absorption, expected_absorption(room.wall_material(WallSide::Left)));
+        assert_eq!(actual.right_wall_absorption, expected_absorption(room.wall_material(WallSide::Right)));
+        assert_eq!(actual.front_wall_absorption, expected_absorption(room.wall_material(WallSide::Front)));
+        assert_eq!(actual.back_wall_absorption, expected_absorption(room.wall_material(WallSide::Back)));
         assert_eq!(actual.floor_absorption, expected_absorption(&room.floor_material));
         assert_eq!(actual.ceiling_absorption, expected_absorption(&room.ceiling_material));
     }
 
     #[test]
     fn shared_layout_matches_contract() {
-        assert_eq!(ROOM_PARAMS_TOTAL_BYTES, 256);
+        assert_eq!(ROOM_PARAMS_TOTAL_BYTES, 512);
         assert_eq!(OFF_VERSION, 0);
         assert_eq!(OFF_SEQUENCE, 4);
         assert_eq!(OFF_READY, 8);
@@ -847,10 +879,13 @@ mod tests {
         assert_eq!(OFF_SPEAKER0_POLARITY, 68);
         assert_eq!(OFF_SPEAKER1_X, 72);
         assert_eq!(OFF_SPEAKER1_POLARITY, 88);
-        assert_eq!(OFF_WALL_ABSORPTION, 92);
+        assert_eq!(OFF_LEFT_WALL_ABSORPTION, 92);
         assert_eq!(OFF_FLOOR_ABSORPTION, 120);
         assert_eq!(OFF_CEILING_ABSORPTION, 148);
-        assert_eq!(OFF_RESERVED, 176);
+        assert_eq!(OFF_RIGHT_WALL_ABSORPTION, 176);
+        assert_eq!(OFF_FRONT_WALL_ABSORPTION, 204);
+        assert_eq!(OFF_BACK_WALL_ABSORPTION, 232);
+        assert_eq!(OFF_RESERVED, 260);
     }
 
     #[test]
@@ -867,12 +902,13 @@ mod tests {
         second.width = 4.25;
         second.listener.facing_deg = 121.0;
         second.speakers[0].x = 1.5;
-        second.wall_material = "acousticPanel".to_string();
+        second.set_wall_material(WallSide::Right, "acousticPanel");
         second = second.normalized();
         publisher.publish_room(&second, -3.5).expect("second publish");
         let got_second = read_published_room().expect("updated params should be readable");
         assert_matches(&got_second, &second, -3.5, 4);
-        assert_ne!(got_second.wall_absorption, got.wall_absorption);
+        assert_ne!(got_second.right_wall_absorption, got.right_wall_absorption);
+        assert_eq!(got_second.left_wall_absorption, got.left_wall_absorption);
         assert_eq!(got_second.sequence, got.sequence + 2);
 
         drop(publisher);

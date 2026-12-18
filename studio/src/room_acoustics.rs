@@ -32,6 +32,10 @@ pub struct ImageSource {
     pub bounces_y: i32,
     pub bounces_z: i32,
     pub hits_wall: i32,
+    pub hits_left_wall: i32,
+    pub hits_right_wall: i32,
+    pub hits_front_wall: i32,
+    pub hits_back_wall: i32,
     pub hits_floor: i32,
     pub hits_ceiling: i32,
 }
@@ -56,7 +60,7 @@ fn image_1d(source: f64, length: f64, index: i32) -> f64 {
     }
 }
 
-fn vertical_hits(index: i32) -> (i32, i32) {
+fn side_hits(index: i32) -> (i32, i32) {
     if index == 0 {
         return (0, 0);
     }
@@ -124,7 +128,9 @@ pub fn enumerate_image_sources(
                 if order > 0 && distance_m / sound_speed > max_time_sec {
                     continue;
                 }
-                let (floor_hits, ceiling_hits) = vertical_hits(iz);
+                let (left_hits, right_hits) = side_hits(ix);
+                let (front_hits, back_hits) = side_hits(iy);
+                let (floor_hits, ceiling_hits) = side_hits(iz);
                 candidates.push(ImageSource {
                     order,
                     x: px,
@@ -136,6 +142,10 @@ pub fn enumerate_image_sources(
                     bounces_y: order_y,
                     bounces_z: order_z,
                     hits_wall: order_x + order_y,
+                    hits_left_wall: left_hits,
+                    hits_right_wall: right_hits,
+                    hits_front_wall: front_hits,
+                    hits_back_wall: back_hits,
                     hits_floor: floor_hits,
                     hits_ceiling: ceiling_hits,
                 });

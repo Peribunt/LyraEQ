@@ -1092,7 +1092,10 @@ mod tests {
         assert!(close(initial.speaker0_z, initial_room.speakers[0].z));
         assert!(close(initial.speaker1_x, initial_room.speakers[1].x));
         assert!(close(initial.speaker1_y, initial_room.speakers[1].y));
-        assert_eq!(initial.wall_absorption, expected_absorption(&initial_room.wall_material));
+        assert_eq!(initial.left_wall_absorption, expected_absorption(&initial_room.wall_material));
+        assert_eq!(initial.right_wall_absorption, expected_absorption(&initial_room.wall_material));
+        assert_eq!(initial.front_wall_absorption, expected_absorption(&initial_room.wall_material));
+        assert_eq!(initial.back_wall_absorption, expected_absorption(&initial_room.wall_material));
         assert_eq!(initial.floor_absorption, expected_absorption(&initial_room.floor_material));
         assert_eq!(
             initial.ceiling_absorption,
@@ -1143,13 +1146,16 @@ mod tests {
         assert!(close(updated.speaker0_z, changed.speakers[0].z));
         assert!(close(updated.speaker0_gain_db, changed.speakers[0].gain_db));
         assert_eq!(updated.speaker0_polarity, -1);
-        assert_eq!(updated.wall_absorption, expected_absorption("acousticPanel"));
+        assert_eq!(updated.left_wall_absorption, expected_absorption("acousticPanel"));
+        assert_eq!(updated.right_wall_absorption, expected_absorption("acousticPanel"));
+        assert_eq!(updated.front_wall_absorption, expected_absorption("acousticPanel"));
+        assert_eq!(updated.back_wall_absorption, expected_absorption("acousticPanel"));
         assert_eq!(updated.floor_absorption, expected_absorption(&changed.floor_material));
         assert_eq!(
             updated.ceiling_absorption,
             expected_absorption(&changed.ceiling_material)
         );
-        assert_ne!(updated.wall_absorption, initial.wall_absorption);
+        assert_ne!(updated.left_wall_absorption, initial.left_wall_absorption);
         assert_eq!(updated.sequence, initial.sequence + 2);
 
         let written = fs::read_to_string(&config).expect("config readable");

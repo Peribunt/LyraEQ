@@ -6,7 +6,7 @@
 use crate::room_acoustics::{ear_positions, enumerate_image_sources, EnumerateOptions};
 use crate::room_data::{
     absorption_at_frequency, compute_room_metrics, ear_resonance_curve, speed_of_sound, EarCurve,
-    RoomMetrics, RoomState, EAR_HEIGHT_M,
+    RoomMetrics, RoomState, WallSide, EAR_HEIGHT_M,
 };
 use crate::room_simd::{self, TailBand};
 use std::collections::HashMap;
@@ -257,27 +257,46 @@ fn design_pinna_kernel(level: i32, sample_rate: f64, cache: &mut HashMap<i32, Ke
 
 fn design_absorption_kernel(
     room: &RoomState,
-    wall_bounces: i32,
+    left_wall_bounces: i32,
+    right_wall_bounces: i32,
+    front_wall_bounces: i32,
+    back_wall_bounces: i32,
     floor_bounces: i32,
     ceiling_bounces: i32,
     sample_rate: f64,
     cache: &mut HashMap<String, Kernel>,
 ) -> Kernel {
-    let key = format!("{}|{}|{}", wall_bounces, floor_bounces, ceiling_bounces);
+    let key = format!(
+        "{}|{}|{}|{}|{}|{}",
+        left_wall_bounces,
+        right_wall_bounces,
+        front_wall_bounces,
+        back_wall_bounces,
+        floor_bounces,
+        ceiling_bounces
+    );
     if let Some(cached) = cache.get(&key) {
         return cached.clone();
     }
-    if wall_bounces + floor_bounces + ceiling_bounces == 0 {
+    if left_wall_bounces + right_wall_bounces + front_wall_bounces + back_wall_bounces + floor_bounces + ceiling_bounces == 0 {
         let kernel = delta_kernel();
         cache.insert(key, kernel.clone());
         return kernel;
     }
     let response_fn = |frequency: f64| {
         let f = frequency.max(1.0);
-        let wall_r = (clamp(1.0 - absorption_at_frequency(&room.wall_material, f), 0.0001, 1.0)).sqrt();
+        let left_r = (clamp(1.0 - absorption_at_frequency(room.wall_material(WallSide::Left), f), 0.0001, 1.0)).sqrt();
+        let right_r = (clamp(1.0 - absorption_at_frequency(room.wall_material(WallSide::Right), f), 0.0001, 1.0)).sqrt();
+        let front_r = (clamp(1.0 - absorption_at_frequency(room.wall_material(WallSide::Front), f), 0.0001, 1.0)).sqrt();
+        let back_r = (clamp(1.0 - absorption_at_frequency(room.wall_material(WallSide::Back), f), 0.0001, 1.0)).sqrt();
         let floor_r = (clamp(1.0 - absorption_at_frequency(&room.floor_material, f), 0.0001, 1.0)).sqrt();
         let ceiling_r = (clamp(1.0 - absorption_at_frequency(&room.ceiling_material, f), 0.0001, 1.0)).sqrt();
-        wall_r.powi(wall_bounces) * floor_r.powi(floor_bounces) * ceiling_r.powi(ceiling_bounces)
+        left_r.powi(left_wall_bounces)
+            * right_r.powi(right_wall_bounces)
+            * front_r.powi(front_wall_bounces)
+            * back_r.powi(back_wall_bounces)
+            * floor_r.powi(floor_bounces)
+            * ceiling_r.powi(ceiling_bounces)
     };
     let kernel = design_symmetric_kernel(response_fn, sample_rate, scaled_half(ABSORPTION_HALF, sample_rate), 128);
     cache.insert(key, kernel.clone());
@@ -555,19 +574,32 @@ pub fn synthesize_room_response(room_input: &RoomState, options: &SynthOptions) 
                     0.0
                 };
                 let pinna_level = (frontness * PINNA_LEVELS as f64).round() as i32;
-                let bounces_wall = path.hits_wall.max(0);
+                let bounces_left = path.hits_left_wall.max(0);
+                let bounces_right = path.hits_right_wall.max(0);
+                let bounces_front = path.hits_front_wall.max(0);
+                let bounces_back = path.hits_back_wall.max(0);
                 let bounces_floor = path.hits_floor.max(0);
                 let bounces_ceiling = path.hits_ceiling.max(0);
                 let combined_key = format!(
-                    "{}|{}|{}|{}|{}",
-                    bounces_wall, bounces_floor, bounces_ceiling, shadow_level, pinna_level
+                    "{}|{}|{}|{}|{}|{}|{}|{}",
+                    bounces_left,
+                    bounces_right,
+                    bounces_front,
+                    bounces_back,
+                    bounces_floor,
+                    bounces_ceiling,
+                    shadow_level,
+                    pinna_level
                 );
                 let kernel = if let Some(cached) = combined_cache.get(&combined_key) {
                     cached.clone()
                 } else {
                     let absorption_kernel = design_absorption_kernel(
                         &room,
-                        bounces_wall,
+                        bounces_left,
+                        bounces_right,
+                        bounces_front,
+                        bounces_back,
                         bounces_floor,
                         bounces_ceiling,
                         sr,
@@ -1156,6 +1188,22 @@ mod tests {
         assert_eq!(bytes.len(), 44 + 2 * 2 * 4);
         assert_eq!(f32::from_le_bytes([bytes[44], bytes[45], bytes[46], bytes[47]]), 0.25);
         assert_eq!(f32::from_le_bytes([bytes[48], bytes[49], bytes[50], bytes[51]]), 0.5);
+    }
+
+    #[test]
+    fn wall_specific_materials_affect_only_matching_wall_paths() {
+        let dry = RoomState::default();
+        let mut left_treated = dry.clone();
+        left_treated.set_wall_material(WallSide::Left, "acousticPanel");
+        let mut right_treated = dry.clone();
+        right_treated.set_wall_material(WallSide::Right, "acousticPanel");
+        let mut cache = HashMap::new();
+        let dry_kernel = design_absorption_kernel(&dry, 1, 0, 0, 0, 0, 0, 48000.0, &mut cache);
+        let left_kernel = design_absorption_kernel(&left_treated, 1, 0, 0, 0, 0, 0, 48000.0, &mut HashMap::new());
+        let right_kernel = design_absorption_kernel(&right_treated, 1, 0, 0, 0, 0, 0, 48000.0, &mut HashMap::new());
+        let energy = |kernel: &Kernel| kernel.data.iter().map(|value| value * value).sum::<f64>();
+        assert!(energy(&left_kernel) < energy(&dry_kernel));
+        assert!((energy(&right_kernel) - energy(&dry_kernel)).abs() < 1e-9);
     }
 
     #[test]

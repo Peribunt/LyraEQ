@@ -14,18 +14,18 @@ use crate::room_audio::{
 };
 use crate::room_data::{
     compute_room_metrics, ear_resonance_curve, EarCurve, RoomMetrics, RoomState, UnitSystem,
-    EAR_TO_EAR_M, MAX_REFLECTION_ORDER, MAX_REFLECTION_TIME_MS,
+    WallSide, EAR_TO_EAR_M, MAX_REFLECTION_ORDER, MAX_REFLECTION_TIME_MS,
     MAX_ROOM_DIMENSION_M, MAX_ROOM_HEIGHT_M, MAX_TEMPERATURE_C, MATERIALS, MIN_REFLECTION_ORDER,
     MIN_REFLECTION_TIME_MS, MIN_ROOM_DIMENSION_M, MIN_ROOM_HEIGHT_M, MIN_TEMPERATURE_C,
 };
 use crate::room_topdown::{
-    canvas_to_room, create_top_down_layout, hit_test_top_down, room_to_canvas, EdgeSide, HitTopDown,
-    RectD, Stage,
+    canvas_to_room, create_top_down_layout, hit_test_top_down, hit_test_wall_top_down, room_to_canvas,
+    EdgeSide, HitTopDown, RectD, Stage,
 };
 use crate::room_view3d::{
-    build_scene_3d, get_dimension_drag_vector, get_speaker_height_drag_vector,
-    hit_test_room_3d, project_room_corner_xy, rotate_room_vector, Axis3D, Hit3D, Scene3D,
-    ScreenPoint, View3DState,
+    build_scene_3d, get_dimension_drag_vector, get_speaker_height_drag_vector, hit_test_room_3d,
+    hit_test_wall_3d, project_room_corner_xy, rotate_room_vector, Axis3D, Hit3D, Scene3D, ScreenPoint,
+    View3DState,
 };
 use crate::studio::{play_preview_wav, stop_preview, Studio};
 use crate::ui_theme::*;
@@ -72,6 +72,14 @@ fn format_room_dimensions(units: UnitSystem, width: f64, depth: f64, height: f64
         units.length_from_meters(height),
         units.length_symbol()
     )
+}
+
+fn material_label(material_id: &str) -> &'static str {
+    MATERIALS
+        .iter()
+        .find(|material| material.id == material_id)
+        .map(|material| material.label)
+        .unwrap_or("Drywall (gypsum board)")
 }
 
 
@@ -131,6 +139,8 @@ enum ViewDrag {
 pub struct RoomUi {
     pub view3d: View3DState,
     units: UnitSystem,
+    context_wall: Option<WallSide>,
+    context_wall_in_3d: bool,
     top_drag: TopDrag,
     view_drag: ViewDrag,
     derived_key: String,
@@ -157,6 +167,8 @@ impl RoomUi {
         RoomUi {
             view3d: View3DState::default(),
             units,
+            context_wall: None,
+            context_wall_in_3d: false,
             top_drag: TopDrag::None,
             view_drag: ViewDrag::None,
             derived_key: String::new(),
@@ -222,6 +234,45 @@ impl RoomUi {
 
     fn notify(&mut self, text: impl Into<String>, error: bool) {
         self.room_notice = Some((text.into(), error));
+    }
+
+    fn wall_material_menu(&mut self, ui: &mut egui::Ui, wall: WallSide, studio: &mut Studio) {
+        ui.set_min_width(230.0);
+        ui.label(heading_text(wall.label(), 12.5, text_header()));
+        ui.label(body_text(
+            format!("Current: {}", material_label(studio.room.wall_material(wall))),
+            10.5,
+            text_faint(),
+        ));
+        ui.separator();
+        for material in MATERIALS {
+            let selected = studio.room.wall_material(wall) == material.id;
+            if ui.selectable_label(selected, material.label).clicked() {
+                if !selected {
+                    let mut next = studio.room.clone();
+                    next.set_wall_material(wall, material.id);
+                    studio.room = next.normalized();
+                    studio.mark_dirty();
+                    self.notify(format!("{} set to {}", wall.label(), material.label), false);
+                }
+                ui.close_menu();
+            }
+        }
+        if studio.room.wall_material_override(wall).is_some() {
+            ui.separator();
+            let default_label = material_label(&studio.room.wall_material);
+            if ui
+                .button(format!("Use default wall material ({})", default_label))
+                .clicked()
+            {
+                let mut next = studio.room.clone();
+                next.clear_wall_material_override(wall);
+                studio.room = next.normalized();
+                studio.mark_dirty();
+                self.notify(format!("{} restored to default wall material", wall.label()), false);
+                ui.close_menu();
+            }
+        }
     }
 
     fn ensure_derived(&mut self, room: &RoomState) {
@@ -839,7 +890,7 @@ impl RoomUi {
             card(ui, |ui| {
                 ui.label(heading_text("Room geometry and sources", 15.0, text_header()));
                 ui.label(body_text(
-                    "Drag room edges/corners to resize (resets listener to centre and speakers to symmetric defaults); drag A/B or the listener on the plan.",
+                    "Drag room edges/corners to resize (resets listener to centre and speakers to symmetric defaults); drag A/B or the listener on the plan. Right-click a wall in the plan or 3D view to assign its material.",
                     10.5,
                     text_faint(),
                 ));
@@ -974,6 +1025,17 @@ impl RoomUi {
                         material_combo(ui, "room_ceiling_material", &mut ceiling_material, cell_width - 8.0);
                     });
                 });
+                ui.label(body_text(
+                    format!(
+                        "Wall materials · Left: {} · Right: {} · Front: {} · Back: {}",
+                        material_label(studio.room.wall_material(WallSide::Left)),
+                        material_label(studio.room.wall_material(WallSide::Right)),
+                        material_label(studio.room.wall_material(WallSide::Front)),
+                        material_label(studio.room.wall_material(WallSide::Back))
+                    ),
+                    10.5,
+                    text_soft(),
+                ));
 
                 let width = if width != width_initial {
                     units.length_to_meters(width).clamp(MIN_ROOM_DIMENSION_M, MAX_ROOM_DIMENSION_M)
@@ -1018,7 +1080,9 @@ impl RoomUi {
                     next.listener.facing_deg = facing;
                     next.reflection_order = reflection_order;
                     next.max_reflection_time_ms = max_time;
-                    next.wall_material = wall_material;
+                    if wall_material != original_room.wall_material {
+                        next.set_all_wall_materials(&wall_material);
+                    }
                     next.floor_material = floor_material;
                     next.ceiling_material = ceiling_material;
                     next = next.normalized();
@@ -1159,7 +1223,7 @@ impl RoomUi {
                 });
                 ui.add_space(4.0);
                 ui.label(body_text(
-                    "Drag background: orbit · Wheel: zoom · Shift+drag: rotate room · Ctrl+drag: roll · Drag W/D/H handles to resize · Drag speaker icons vertically to set height",
+                    "Drag background: orbit · Wheel: zoom · Shift+drag: rotate room · Ctrl+drag: roll · Drag W/D/H handles to resize · Drag speaker icons vertically to set height · Right-click a wall to set its material",
                     10.5,
                     text_faint(),
                 ));
@@ -1477,6 +1541,18 @@ impl RoomUi {
                 ui.ctx().set_cursor_icon(cursor);
             }
         }
+        if response.secondary_clicked() {
+            self.context_wall_in_3d = false;
+            self.context_wall = pointer_local(ui, response)
+                .and_then(|(lx, ly)| hit_test_wall_top_down(lx, ly, width, height, &studio.room, None));
+        }
+        if !self.context_wall_in_3d {
+            if let Some(wall) = self.context_wall {
+                response.context_menu(|ui| {
+                    self.wall_material_menu(ui, wall, studio);
+                });
+            }
+        }
     }
 
     fn view3d_canvas(&mut self, ui: &mut egui::Ui, response: &egui::Response, painter: &egui::Painter, studio: &mut Studio) {
@@ -1766,8 +1842,23 @@ impl RoomUi {
             painter.text(Pos2::new(base.x + dx as f32 * 1.18, base.y + dy as f32 * 1.18), Align2::CENTER_CENTER, label, FontId::proportional(9.0), color);
         }
         draw_frustum_inset(painter, origin, rect, &scene);
-        painter.text(Pos2::new(origin.x + rect.width() - 10.0, origin.y + rect.height() - 9.0), Align2::RIGHT_BOTTOM, "drag empty space: orbit | shift+drag: rotate room | ctrl+drag: roll | wheel: zoom", FontId::proportional(10.5), text_faint());
+        painter.text(Pos2::new(origin.x + rect.width() - 10.0, origin.y + rect.height() - 9.0), Align2::RIGHT_BOTTOM, "drag empty space: orbit | shift+drag: rotate room | ctrl+drag: roll | wheel: zoom | right-click wall: material", FontId::proportional(10.5), text_faint());
         painter.rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0, border()), StrokeKind::Inside);
+        if response.secondary_clicked() {
+            self.context_wall_in_3d = true;
+            self.context_wall = local_pointer(ui, response).and_then(|pos| {
+                let lx = (pos.x - origin.x) as f64;
+                let ly = (pos.y - origin.y) as f64;
+                hit_test_wall_3d(lx, ly, width, height, &studio.room, &self.view3d)
+            });
+        }
+        if self.context_wall_in_3d {
+            if let Some(wall) = self.context_wall {
+                response.context_menu(|ui| {
+                    self.wall_material_menu(ui, wall, studio);
+                });
+            }
+        }
     }
 
     pub fn ui_analysis(&mut self, ui: &mut egui::Ui, studio: &mut Studio) {

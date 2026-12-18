@@ -1,7 +1,7 @@
 //! 3D perspective room projection, view-frustum math, dimension handles and
 //! hit testing. Pure math (no UI dependency).
 
-use crate::room_data::{clamp, RoomState, EAR_HEIGHT_M};
+use crate::room_data::{clamp, RoomState, WallSide, EAR_HEIGHT_M};
 use crate::ui_theme::{accent, accent_strong, selected, success};
 use std::f64::consts::PI;
 
@@ -499,6 +499,57 @@ pub enum Hit3D {
     Background,
 }
 
+fn point_in_polygon(px: f64, py: f64, points: &[ScreenPoint]) -> bool {
+    if points.len() < 3 {
+        return false;
+    }
+    let mut inside = false;
+    let mut previous = points.len() - 1;
+    for index in 0..points.len() {
+        let a = points[index];
+        let b = points[previous];
+        if (a.y > py) != (b.y > py) {
+            let x = (b.x - a.x) * (py - a.y) / (b.y - a.y) + a.x;
+            if px < x {
+                inside = !inside;
+            }
+        }
+        previous = index;
+    }
+    inside
+}
+
+pub fn hit_test_wall_3d(
+    px: f64,
+    py: f64,
+    css_width: f64,
+    css_height: f64,
+    room: &RoomState,
+    view: &View3DState,
+) -> Option<WallSide> {
+    if !px.is_finite() || !py.is_finite() {
+        return None;
+    }
+    let scene = build_scene_3d(room, view, css_width, css_height);
+    let mut best: Option<(WallSide, f64)> = None;
+    for face in &scene.faces {
+        let wall = match face.kind {
+            2 => WallSide::Front,
+            3 => WallSide::Back,
+            4 => WallSide::Left,
+            5 => WallSide::Right,
+            _ => continue,
+        };
+        if !point_in_polygon(px, py, &face.points) {
+            continue;
+        }
+        if best.map(|(_, depth)| face.avg_depth < depth).unwrap_or(true) {
+            best = Some((wall, face.avg_depth));
+        }
+    }
+    best.map(|(wall, _)| wall)
+}
+
 pub fn hit_test_room_3d(
     px: f64,
     py: f64,
@@ -625,6 +676,24 @@ mod tests {
             assert!(dx.is_finite() && dy.is_finite());
             assert!((dx * dx + dy * dy).sqrt() > 0.5);
         }
+    }
+
+    #[test]
+    fn wall_hit_test_detects_projected_wall_surfaces() {
+        let room = RoomState::default();
+        let view = View3DState::default();
+        let scene = build_scene_3d(&room, &view, 640.0, 360.0);
+        let mut wall_faces = 0;
+        for face in &scene.faces {
+            if face.kind < 2 || face.kind > 5 {
+                continue;
+            }
+            wall_faces += 1;
+            let cx = face.points.iter().map(|point| point.x).sum::<f64>() / face.points.len() as f64;
+            let cy = face.points.iter().map(|point| point.y).sum::<f64>() / face.points.len() as f64;
+            assert!(hit_test_wall_3d(cx, cy, 640.0, 360.0, &room, &view).is_some());
+        }
+        assert_eq!(wall_faces, 4);
     }
 
     #[test]

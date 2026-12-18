@@ -40,12 +40,12 @@ using namespace std;
 
 namespace
 {
-	const int ROOM_PARAMS_VERSION = 1;
-	const size_t ROOM_PARAMS_BYTES = 256;
+	const int ROOM_PARAMS_VERSION = 2;
+	const size_t ROOM_PARAMS_BYTES = 512;
 	const int ROOM_BAND_COUNT = 7;
 	const int EARLY_MAX_ORDER = 4;
 	const int MAX_IMAGE_CELLS = 129;
-	const int MATERIAL_COMBOS = 35;
+	const int MATERIAL_COMBOS = 210;
 	const int MATERIAL_KERNEL_BINS = 128;
 	const int MATERIAL_KERNEL_HALF_BASE = 12;
 	const int MATERIAL_MAX_HALF = 24;
@@ -112,19 +112,26 @@ struct ROOM_PARAMS_SHARED
 	volatile FLOAT ListenerY;
 	volatile FLOAT ListenerFacingDeg;
 	ROOM_SPEAKER_SHARED Speaker[ROOM_SPEAKERS];
-	volatile FLOAT WallAbsorption[ROOM_BAND_COUNT];
+	volatile FLOAT LeftWallAbsorption[ROOM_BAND_COUNT];
 	volatile FLOAT FloorAbsorption[ROOM_BAND_COUNT];
 	volatile FLOAT CeilingAbsorption[ROOM_BAND_COUNT];
-	volatile LONG Reserved[20];
+	volatile FLOAT RightWallAbsorption[ROOM_BAND_COUNT];
+	volatile FLOAT FrontWallAbsorption[ROOM_BAND_COUNT];
+	volatile FLOAT BackWallAbsorption[ROOM_BAND_COUNT];
+	volatile LONG Reserved[63];
 };
 
 static_assert(sizeof(ROOM_SPEAKER_SHARED) == 20, "room speaker shared layout mismatch");
 static_assert(sizeof(ROOM_PARAMS_SHARED) == ROOM_PARAMS_BYTES, "room params shared layout mismatch");
 static_assert(offsetof(ROOM_PARAMS_SHARED, Speaker) == 52, "room params speaker offset mismatch");
 static_assert(offsetof(ROOM_PARAMS_SHARED, Speaker) + 20 == 72, "room params second speaker offset mismatch");
-static_assert(offsetof(ROOM_PARAMS_SHARED, WallAbsorption) == 92, "room params absorption offset mismatch");
+static_assert(offsetof(ROOM_PARAMS_SHARED, LeftWallAbsorption) == 92, "room params left wall absorption offset mismatch");
 static_assert(offsetof(ROOM_PARAMS_SHARED, FloorAbsorption) == 120, "room params floor absorption offset mismatch");
 static_assert(offsetof(ROOM_PARAMS_SHARED, CeilingAbsorption) == 148, "room params ceiling absorption offset mismatch");
+static_assert(offsetof(ROOM_PARAMS_SHARED, RightWallAbsorption) == 176, "room params right wall absorption offset mismatch");
+static_assert(offsetof(ROOM_PARAMS_SHARED, FrontWallAbsorption) == 204, "room params front wall absorption offset mismatch");
+static_assert(offsetof(ROOM_PARAMS_SHARED, BackWallAbsorption) == 232, "room params back wall absorption offset mismatch");
+static_assert(offsetof(ROOM_PARAMS_SHARED, Reserved) == 260, "room params reserved offset mismatch");
 
 namespace
 {
@@ -183,7 +190,7 @@ namespace
 		double speakerZ[ROOM_SPEAKERS];
 		double speakerGainDb[ROOM_SPEAKERS];
 		double speakerPolarity[ROOM_SPEAKERS];
-		double wallAbsorption[ROOM_BAND_COUNT];
+		double wallAbsorption[4][ROOM_BAND_COUNT];
 		double floorAbsorption[ROOM_BAND_COUNT];
 		double ceilingAbsorption[ROOM_BAND_COUNT];
 		double roomPreampDb;
@@ -211,14 +218,27 @@ namespace
 		params.speakerZ[1] = 1.2;
 		params.speakerGainDb[1] = 0.0;
 		params.speakerPolarity[1] = 1.0;
+		for (int wall = 0; wall < 4; wall++)
+		{
+			for (int i = 0; i < ROOM_BAND_COUNT; i++)
+				params.wallAbsorption[wall][i] = 0.1;
+		}
 		for (int i = 0; i < ROOM_BAND_COUNT; i++)
 		{
-			params.wallAbsorption[i] = 0.1;
 			params.floorAbsorption[i] = 0.3;
 			params.ceilingAbsorption[i] = 0.1;
 		}
 		params.roomPreampDb = 0.0;
 		return params;
+	}
+
+	const double* absorptionCurveForSurface(const RoomParams& params, int surface)
+	{
+		if (surface < 4)
+			return params.wallAbsorption[surface];
+		if (surface == 4)
+			return params.floorAbsorption;
+		return params.ceilingAbsorption;
 	}
 
 	struct ImageCell
@@ -228,6 +248,10 @@ namespace
 		int iz;
 		int order;
 		int hitsWall;
+		int hitsLeft;
+		int hitsRight;
+		int hitsFront;
+		int hitsBack;
 		int hitsFloor;
 		int hitsCeiling;
 		int comboIndex;
@@ -235,7 +259,10 @@ namespace
 
 	struct MaterialCombo
 	{
-		int wall;
+		int left;
+		int right;
+		int front;
+		int back;
 		int floor;
 		int ceiling;
 		int order;
@@ -471,7 +498,11 @@ namespace
 		const double height = params.height;
 		const double soundSpeed = 331.3 * sqrt(1.0 + params.temperatureC / 273.15);
 		const double volume = width * depth * height;
-		const double wallArea = 2.0 * (width + depth) * height;
+		const double leftWallArea = depth * height;
+		const double rightWallArea = depth * height;
+		const double frontWallArea = width * height;
+		const double backWallArea = width * height;
+		const double wallArea = leftWallArea + rightWallArea + frontWallArea + backWallArea;
 		const double floorArea = width * depth;
 		const double ceilingArea = floorArea;
 		const double surfaceArea = wallArea + floorArea + ceilingArea;
@@ -484,7 +515,10 @@ namespace
 		for (int band = 0; band < ROOM_BAND_COUNT; band++)
 		{
 			double absorption = (
-				wallArea * params.wallAbsorption[band]
+				leftWallArea * params.wallAbsorption[0][band]
+				+ rightWallArea * params.wallAbsorption[1][band]
+				+ frontWallArea * params.wallAbsorption[2][band]
+				+ backWallArea * params.wallAbsorption[3][band]
 				+ floorArea * params.floorAbsorption[band]
 				+ ceilingArea * params.ceilingAbsorption[band]) / surfaceArea;
 			absorption = clampDouble(absorption, 0.001, 0.99);
@@ -609,7 +643,10 @@ namespace
 		}
 		for (int band = 0; band < ROOM_BAND_COUNT; band++)
 		{
-			snapshot.wallAbsorption[band] = clampDouble(finiteFloat(sharedHeader->WallAbsorption[band], 0.1f), 0.001, 0.99);
+			snapshot.wallAbsorption[0][band] = clampDouble(finiteFloat(sharedHeader->LeftWallAbsorption[band], 0.1f), 0.001, 0.99);
+			snapshot.wallAbsorption[1][band] = clampDouble(finiteFloat(sharedHeader->RightWallAbsorption[band], 0.1f), 0.001, 0.99);
+			snapshot.wallAbsorption[2][band] = clampDouble(finiteFloat(sharedHeader->FrontWallAbsorption[band], 0.1f), 0.001, 0.99);
+			snapshot.wallAbsorption[3][band] = clampDouble(finiteFloat(sharedHeader->BackWallAbsorption[band], 0.1f), 0.001, 0.99);
 			snapshot.floorAbsorption[band] = clampDouble(finiteFloat(sharedHeader->FloorAbsorption[band], 0.3f), 0.001, 0.99);
 			snapshot.ceilingAbsorption[band] = clampDouble(finiteFloat(sharedHeader->CeilingAbsorption[band], 0.1f), 0.001, 0.99);
 		}
@@ -667,7 +704,7 @@ struct DynamicConvolutionFilter::Engine
 	double materialCos[MATERIAL_KERNEL_BINS / 2 + 1][MATERIAL_MAX_HALF + 1];
 	float materialHistory[ROOM_EARS][MATERIAL_COMBOS][MATERIAL_HISTORY_SIZE];
 	unsigned materialHistoryPos[ROOM_EARS][MATERIAL_COMBOS];
-	double materialKernelAbs[3][ROOM_BAND_COUNT];
+	double materialKernelAbs[6][ROOM_BAND_COUNT];
 	float materialKernelEnergy[MATERIAL_COMBOS];
 
 	EarlyPath paths[ROOM_SPEAKERS][ROOM_EARS][MAX_IMAGE_CELLS];
@@ -750,20 +787,31 @@ DynamicConvolutionFilter::Engine::Engine(float sampleRateInput, unsigned maxFram
 	memset(directShadow, 0, sizeof(directShadow));
 	memset(directKernelValid, 0, sizeof(directKernelValid));
 
-	for (int wall = 0; wall <= EARLY_MAX_ORDER; wall++)
+	for (int left = 0; left <= EARLY_MAX_ORDER; left++)
 	{
-		for (int floor = 0; floor <= EARLY_MAX_ORDER; floor++)
+		for (int right = 0; left + right <= EARLY_MAX_ORDER; right++)
 		{
-			for (int ceiling = 0; ceiling <= EARLY_MAX_ORDER; ceiling++)
+			for (int front = 0; left + right + front <= EARLY_MAX_ORDER; front++)
 			{
-				const int order = wall + floor + ceiling;
-				if (order > EARLY_MAX_ORDER || materialComboCount >= MATERIAL_COMBOS)
-					continue;
-				MaterialCombo& combo = materialCombos[materialComboCount++];
-				combo.wall = wall;
-				combo.floor = floor;
-				combo.ceiling = ceiling;
-				combo.order = order;
+				for (int back = 0; left + right + front + back <= EARLY_MAX_ORDER; back++)
+				{
+					for (int floor = 0; left + right + front + back + floor <= EARLY_MAX_ORDER; floor++)
+					{
+						for (int ceiling = 0; left + right + front + back + floor + ceiling <= EARLY_MAX_ORDER; ceiling++)
+						{
+							if (materialComboCount >= MATERIAL_COMBOS)
+								continue;
+							MaterialCombo& combo = materialCombos[materialComboCount++];
+							combo.left = left;
+							combo.right = right;
+							combo.front = front;
+							combo.back = back;
+							combo.floor = floor;
+							combo.ceiling = ceiling;
+							combo.order = left + right + front + back + floor + ceiling;
+						}
+					}
+				}
 			}
 		}
 	}
@@ -784,6 +832,48 @@ DynamicConvolutionFilter::Engine::Engine(float sampleRateInput, unsigned maxFram
 				cell.iz = iz;
 				cell.order = order;
 				cell.hitsWall = abs(ix) + abs(iy);
+				if (ix == 0)
+				{
+					cell.hitsLeft = 0;
+					cell.hitsRight = 0;
+				}
+				else
+				{
+					const int magnitude = abs(ix);
+					const int lower = magnitude / 2;
+					const int upper = (magnitude + 1) / 2;
+					if (ix < 0)
+					{
+						cell.hitsLeft = upper;
+						cell.hitsRight = lower;
+					}
+					else
+					{
+						cell.hitsLeft = lower;
+						cell.hitsRight = upper;
+					}
+				}
+				if (iy == 0)
+				{
+					cell.hitsFront = 0;
+					cell.hitsBack = 0;
+				}
+				else
+				{
+					const int magnitude = abs(iy);
+					const int lower = magnitude / 2;
+					const int upper = (magnitude + 1) / 2;
+					if (iy < 0)
+					{
+						cell.hitsFront = upper;
+						cell.hitsBack = lower;
+					}
+					else
+					{
+						cell.hitsFront = lower;
+						cell.hitsBack = upper;
+					}
+				}
 				if (iz == 0)
 				{
 					cell.hitsFloor = 0;
@@ -809,7 +899,9 @@ DynamicConvolutionFilter::Engine::Engine(float sampleRateInput, unsigned maxFram
 				for (int comboIndex = 0; comboIndex < materialComboCount; comboIndex++)
 				{
 					const MaterialCombo& combo = materialCombos[comboIndex];
-					if (combo.wall == cell.hitsWall && combo.floor == cell.hitsFloor && combo.ceiling == cell.hitsCeiling)
+					if (combo.left == cell.hitsLeft && combo.right == cell.hitsRight
+						&& combo.front == cell.hitsFront && combo.back == cell.hitsBack
+						&& combo.floor == cell.hitsFloor && combo.ceiling == cell.hitsCeiling)
 					{
 						cell.comboIndex = comboIndex;
 						break;
@@ -1053,10 +1145,17 @@ static bool tailShapeMatches(const RoomParams& a, const RoomParams& b)
 	if (fabs(a.width - b.width) > 1e-4 || fabs(a.depth - b.depth) > 1e-4 || fabs(a.height - b.height) > 1e-4
 		|| fabs(a.temperatureC - b.temperatureC) > 1e-3 || fabs(a.maxReflectionTimeMs - b.maxReflectionTimeMs) > 1e-3)
 		return false;
+	for (int wall = 0; wall < 4; wall++)
+	{
+		for (int band = 0; band < ROOM_BAND_COUNT; band++)
+		{
+			if (fabs(a.wallAbsorption[wall][band] - b.wallAbsorption[wall][band]) > 1e-4)
+				return false;
+		}
+	}
 	for (int band = 0; band < ROOM_BAND_COUNT; band++)
 	{
-		if (fabs(a.wallAbsorption[band] - b.wallAbsorption[band]) > 1e-4
-			|| fabs(a.floorAbsorption[band] - b.floorAbsorption[band]) > 1e-4
+		if (fabs(a.floorAbsorption[band] - b.floorAbsorption[band]) > 1e-4
 			|| fabs(a.ceilingAbsorption[band] - b.ceilingAbsorption[band]) > 1e-4)
 			return false;
 	}
@@ -1167,17 +1266,17 @@ void DynamicConvolutionFilter::Engine::rebuildMaterialKernels()
 {
 	const int half = materialKernelHalf;
 	const int halfBins = MATERIAL_KERNEL_BINS / 2;
-	double wallMagnitude[MATERIAL_KERNEL_BINS / 2 + 1];
-	double floorMagnitude[MATERIAL_KERNEL_BINS / 2 + 1];
-	double ceilingMagnitude[MATERIAL_KERNEL_BINS / 2 + 1];
-	for (int bin = 0; bin <= halfBins; bin++)
+	double surfaceMagnitude[6][MATERIAL_KERNEL_BINS / 2 + 1];
+	for (int surface = 0; surface < 6; surface++)
 	{
-		double frequency = (double)bin * (double)sampleRate / (double)MATERIAL_KERNEL_BINS;
-		if (frequency < 1.0)
-			frequency = 1.0;
-		wallMagnitude[bin] = sqrt(clampDouble(1.0 - absorptionAtFrequency(smoothParams.wallAbsorption, frequency), 0.0001, 1.0));
-		floorMagnitude[bin] = sqrt(clampDouble(1.0 - absorptionAtFrequency(smoothParams.floorAbsorption, frequency), 0.0001, 1.0));
-		ceilingMagnitude[bin] = sqrt(clampDouble(1.0 - absorptionAtFrequency(smoothParams.ceilingAbsorption, frequency), 0.0001, 1.0));
+		const double* absorption = absorptionCurveForSurface(smoothParams, surface);
+		for (int bin = 0; bin <= halfBins; bin++)
+		{
+			double frequency = (double)bin * (double)sampleRate / (double)MATERIAL_KERNEL_BINS;
+			if (frequency < 1.0)
+				frequency = 1.0;
+			surfaceMagnitude[surface][bin] = sqrt(clampDouble(1.0 - absorptionAtFrequency(absorption, frequency), 0.0001, 1.0));
+		}
 	}
 
 	for (int comboIndex = 0; comboIndex < materialComboCount; comboIndex++)
@@ -1187,9 +1286,12 @@ void DynamicConvolutionFilter::Engine::rebuildMaterialKernels()
 		for (int bin = 0; bin <= halfBins; bin++)
 		{
 			magnitudes[bin] =
-				pow(wallMagnitude[bin], (double)combo.wall) *
-				pow(floorMagnitude[bin], (double)combo.floor) *
-				pow(ceilingMagnitude[bin], (double)combo.ceiling);
+				pow(surfaceMagnitude[0][bin], (double)combo.left) *
+				pow(surfaceMagnitude[1][bin], (double)combo.right) *
+				pow(surfaceMagnitude[2][bin], (double)combo.front) *
+				pow(surfaceMagnitude[3][bin], (double)combo.back) *
+				pow(surfaceMagnitude[4][bin], (double)combo.floor) *
+				pow(surfaceMagnitude[5][bin], (double)combo.ceiling);
 		}
 		double data[MATERIAL_MAX_KERNEL_LEN];
 		for (int i = 0; i < MATERIAL_MAX_KERNEL_LEN; i++)
@@ -1219,11 +1321,11 @@ void DynamicConvolutionFilter::Engine::rebuildMaterialKernels()
 		materialKernelEnergy[comboIndex] = (float)kernelEnergy;
 	}
 
-	for (int band = 0; band < ROOM_BAND_COUNT; band++)
+	for (int surface = 0; surface < 6; surface++)
 	{
-		materialKernelAbs[0][band] = smoothParams.wallAbsorption[band];
-		materialKernelAbs[1][band] = smoothParams.floorAbsorption[band];
-		materialKernelAbs[2][band] = smoothParams.ceilingAbsorption[band];
+		const double* absorption = absorptionCurveForSurface(smoothParams, surface);
+		for (int band = 0; band < ROOM_BAND_COUNT; band++)
+			materialKernelAbs[surface][band] = absorption[band];
 	}
 	materialKernelsValid = true;
 }
@@ -1398,7 +1500,8 @@ void DynamicConvolutionFilter::Engine::updateControl(unsigned chunkFrames, bool 
 		}
 		for (int band = 0; band < ROOM_BAND_COUNT; band++)
 		{
-			smooth.wallAbsorption[band] += (target.wallAbsorption[band] - smooth.wallAbsorption[band]) * geometryAlpha;
+			for (int wall = 0; wall < 4; wall++)
+				smooth.wallAbsorption[wall][band] += (target.wallAbsorption[wall][band] - smooth.wallAbsorption[wall][band]) * geometryAlpha;
 			smooth.floorAbsorption[band] += (target.floorAbsorption[band] - smooth.floorAbsorption[band]) * geometryAlpha;
 			smooth.ceilingAbsorption[band] += (target.ceilingAbsorption[band] - smooth.ceilingAbsorption[band]) * geometryAlpha;
 		}
@@ -1407,9 +1510,9 @@ void DynamicConvolutionFilter::Engine::updateControl(unsigned chunkFrames, bool 
 	bool kernelsNeedUpdate = !materialKernelsValid;
 	if (!kernelsNeedUpdate)
 	{
-		for (int surface = 0; surface < 3 && !kernelsNeedUpdate; surface++)
+		for (int surface = 0; surface < 6 && !kernelsNeedUpdate; surface++)
 		{
-			const double* current = surface == 0 ? smooth.wallAbsorption : (surface == 1 ? smooth.floorAbsorption : smooth.ceilingAbsorption);
+			const double* current = absorptionCurveForSurface(smoothParams, surface);
 			for (int band = 0; band < ROOM_BAND_COUNT; band++)
 			{
 				if (fabs(current[band] - materialKernelAbs[surface][band]) > 0.0005)
@@ -2028,7 +2131,7 @@ vector<wstring> DynamicConvolutionFilter::initialize(float sampleRate, unsigned 
 		}
 	}
 
-	const wstring sharedFilePath = sharedDirectory + L"\\room-params-v1.bin";
+	const wstring sharedFilePath = sharedDirectory + L"\\room-params-v2.bin";
 	HANDLE file = CreateFileW(sharedFilePath.c_str(), GENERIC_READ | GENERIC_WRITE,
 		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &securityAttributes,
 		OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -2083,11 +2186,14 @@ vector<wstring> DynamicConvolutionFilter::initialize(float sampleRate, unsigned 
 			}
 			for (int band = 0; band < ROOM_BAND_COUNT; band++)
 			{
-				header->WallAbsorption[band] = (float)defaults.wallAbsorption[band];
+				header->LeftWallAbsorption[band] = (float)defaults.wallAbsorption[0][band];
+				header->RightWallAbsorption[band] = (float)defaults.wallAbsorption[1][band];
+				header->FrontWallAbsorption[band] = (float)defaults.wallAbsorption[2][band];
+				header->BackWallAbsorption[band] = (float)defaults.wallAbsorption[3][band];
 				header->FloorAbsorption[band] = (float)defaults.floorAbsorption[band];
 				header->CeilingAbsorption[band] = (float)defaults.ceilingAbsorption[band];
 			}
-			for (int i = 0; i < 20; i++)
+			for (int i = 0; i < 63; i++)
 				header->Reserved[i] = 0;
 			MemoryBarrier();
 			InterlockedExchange(&header->Version, ROOM_PARAMS_VERSION);

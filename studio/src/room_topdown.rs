@@ -1,7 +1,7 @@
 //! Top-down room plan layout, canvas<->room transforms and drag hit testing.
 //! Pure top-down room math (drawing lives in room_ui.rs).
 
-use crate::room_data::{EAR_TO_EAR_M, RoomState};
+use crate::room_data::{RoomState, WallSide, EAR_TO_EAR_M};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EdgeSide {
@@ -215,9 +215,68 @@ pub fn hit_test_top_down(
     HitTopDown::None
 }
 
+pub fn hit_test_wall_top_down(
+    px: f64,
+    py: f64,
+    css_width: f64,
+    css_height: f64,
+    room_input: &RoomState,
+    fixed_stage: Option<Stage>,
+) -> Option<WallSide> {
+    let layout = create_top_down_layout(css_width, css_height, room_input, fixed_stage);
+    let rect = layout.room_rect;
+    if !(rect.w > 0.0) || !(rect.h > 0.0) || !px.is_finite() || !py.is_finite() {
+        return None;
+    }
+    let tolerance = 14.0;
+    let right = rect.x + rect.w;
+    let bottom = rect.y + rect.h;
+    if px < rect.x - tolerance || px > right + tolerance || py < rect.y - tolerance || py > bottom + tolerance {
+        return None;
+    }
+    let mut best: Option<(WallSide, f64)> = None;
+    let mut consider = |wall: WallSide, distance: f64| {
+        if distance <= tolerance && best.map(|(_, current)| distance < current).unwrap_or(true) {
+            best = Some((wall, distance));
+        }
+    };
+    consider(WallSide::Left, (px - rect.x).abs());
+    consider(WallSide::Right, (px - right).abs());
+    consider(WallSide::Front, (py - rect.y).abs());
+    consider(WallSide::Back, (py - bottom).abs());
+    best.map(|(wall, _)| wall)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wall_hit_test_identifies_each_side() {
+        let room = RoomState::default();
+        let layout = create_top_down_layout(640.0, 340.0, &room, None);
+        let rect = layout.room_rect;
+        assert_eq!(
+            hit_test_wall_top_down(rect.x + rect.w * 0.5, rect.y, 640.0, 340.0, &room, None),
+            Some(WallSide::Front)
+        );
+        assert_eq!(
+            hit_test_wall_top_down(rect.x + rect.w * 0.5, rect.y + rect.h, 640.0, 340.0, &room, None),
+            Some(WallSide::Back)
+        );
+        assert_eq!(
+            hit_test_wall_top_down(rect.x, rect.y + rect.h * 0.5, 640.0, 340.0, &room, None),
+            Some(WallSide::Left)
+        );
+        assert_eq!(
+            hit_test_wall_top_down(rect.x + rect.w, rect.y + rect.h * 0.5, 640.0, 340.0, &room, None),
+            Some(WallSide::Right)
+        );
+        assert_eq!(
+            hit_test_wall_top_down(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5, 640.0, 340.0, &room, None),
+            None
+        );
+    }
 
     #[test]
     fn hit_test_exposes_edges_corners_and_icons() {

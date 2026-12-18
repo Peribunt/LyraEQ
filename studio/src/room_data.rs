@@ -274,6 +274,36 @@ pub struct Speaker {
     pub polarity: i32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WallSide {
+    Left,
+    Right,
+    Front,
+    Back,
+}
+
+impl WallSide {
+    pub const ALL: [WallSide; 4] = [WallSide::Left, WallSide::Right, WallSide::Front, WallSide::Back];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            WallSide::Left => "Left wall",
+            WallSide::Right => "Right wall",
+            WallSide::Front => "Front wall",
+            WallSide::Back => "Back wall",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            WallSide::Left => "left",
+            WallSide::Right => "right",
+            WallSide::Front => "front",
+            WallSide::Back => "back",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct RoomState {
@@ -283,6 +313,14 @@ pub struct RoomState {
     pub height: f64,
     pub temperature_c: f64,
     pub wall_material: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_wall_material: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right_wall_material: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub front_wall_material: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub back_wall_material: Option<String>,
     pub floor_material: String,
     pub ceiling_material: String,
     pub reflection_order: i32,
@@ -300,6 +338,10 @@ impl Default for RoomState {
             height: 2.7,
             temperature_c: 20.0,
             wall_material: "drywall".to_string(),
+            left_wall_material: None,
+            right_wall_material: None,
+            front_wall_material: None,
+            back_wall_material: None,
             floor_material: "carpet".to_string(),
             ceiling_material: "plaster".to_string(),
             reflection_order: 4,
@@ -330,6 +372,13 @@ fn normalize_material(value: Option<&Value>, fallback: &str) -> String {
         Some(id) if MATERIALS.iter().any(|material| material.id == id) => id.to_string(),
         _ => fallback.to_string(),
     }
+}
+
+fn normalize_wall_material(value: Option<&Value>) -> Option<String> {
+    value
+        .and_then(|v| v.as_str())
+        .filter(|id| MATERIALS.iter().any(|material| material.id == *id))
+        .map(str::to_string)
 }
 
 fn normalize_facing_deg(value: f64) -> f64 {
@@ -363,6 +412,10 @@ pub fn normalize_room_value(raw: &Value) -> RoomState {
     let height = clamp_value(value_f64(source.get("height"), 2.7), MIN_ROOM_HEIGHT_M, MAX_ROOM_HEIGHT_M, 2.7);
     let temperature_c = clamp_value(value_f64(source.get("temperatureC"), 20.0), MIN_TEMPERATURE_C, MAX_TEMPERATURE_C, 20.0);
     let wall_material = normalize_material(source.get("wallMaterial"), "drywall");
+    let left_wall_material = normalize_wall_material(source.get("leftWallMaterial"));
+    let right_wall_material = normalize_wall_material(source.get("rightWallMaterial"));
+    let front_wall_material = normalize_wall_material(source.get("frontWallMaterial"));
+    let back_wall_material = normalize_wall_material(source.get("backWallMaterial"));
     let floor_material = normalize_material(source.get("floorMaterial"), "carpet");
     let ceiling_material = normalize_material(source.get("ceilingMaterial"), "plaster");
     let order_value = value_f64(source.get("reflectionOrder"), 4.0);
@@ -393,6 +446,10 @@ pub fn normalize_room_value(raw: &Value) -> RoomState {
         height,
         temperature_c,
         wall_material,
+        left_wall_material,
+        right_wall_material,
+        front_wall_material,
+        back_wall_material,
         floor_material,
         ceiling_material,
         reflection_order,
@@ -438,6 +495,61 @@ impl RoomState {
 
     pub fn default_with_reset(&self) -> RoomState {
         self.with_dimensions_reset_sources(self.width, self.depth, self.height)
+    }
+
+    pub fn wall_material(&self, wall: WallSide) -> &str {
+        match wall {
+            WallSide::Left => self.left_wall_material.as_deref().unwrap_or(&self.wall_material),
+            WallSide::Right => self.right_wall_material.as_deref().unwrap_or(&self.wall_material),
+            WallSide::Front => self.front_wall_material.as_deref().unwrap_or(&self.wall_material),
+            WallSide::Back => self.back_wall_material.as_deref().unwrap_or(&self.wall_material),
+        }
+    }
+
+    pub fn wall_material_override(&self, wall: WallSide) -> Option<&str> {
+        match wall {
+            WallSide::Left => self.left_wall_material.as_deref(),
+            WallSide::Right => self.right_wall_material.as_deref(),
+            WallSide::Front => self.front_wall_material.as_deref(),
+            WallSide::Back => self.back_wall_material.as_deref(),
+        }
+    }
+
+    pub fn set_wall_material(&mut self, wall: WallSide, material: &str) {
+        let valid = MATERIALS
+            .iter()
+            .find(|entry| entry.id == material)
+            .map(|entry| entry.id.to_string())
+            .unwrap_or_else(|| "drywall".to_string());
+        let slot = match wall {
+            WallSide::Left => &mut self.left_wall_material,
+            WallSide::Right => &mut self.right_wall_material,
+            WallSide::Front => &mut self.front_wall_material,
+            WallSide::Back => &mut self.back_wall_material,
+        };
+        *slot = Some(valid);
+    }
+
+    pub fn clear_wall_material_override(&mut self, wall: WallSide) {
+        match wall {
+            WallSide::Left => self.left_wall_material = None,
+            WallSide::Right => self.right_wall_material = None,
+            WallSide::Front => self.front_wall_material = None,
+            WallSide::Back => self.back_wall_material = None,
+        }
+    }
+
+    pub fn set_all_wall_materials(&mut self, material: &str) {
+        let valid = MATERIALS
+            .iter()
+            .find(|entry| entry.id == material)
+            .map(|entry| entry.id.to_string())
+            .unwrap_or_else(|| "drywall".to_string());
+        self.wall_material = valid;
+        self.left_wall_material = None;
+        self.right_wall_material = None;
+        self.front_wall_material = None;
+        self.back_wall_material = None;
     }
 
     pub fn dimension(&self, axis: &str) -> f64 {
@@ -490,7 +602,11 @@ pub fn compute_room_metrics(room_input: &RoomState) -> RoomMetrics {
     let room = room_input.normalized();
     let sound_speed = speed_of_sound(room.temperature_c);
     let volume_m3 = room.width * room.depth * room.height;
-    let wall_area_m2 = 2.0 * (room.width + room.depth) * room.height;
+    let left_wall_area_m2 = room.depth * room.height;
+    let right_wall_area_m2 = room.depth * room.height;
+    let front_wall_area_m2 = room.width * room.height;
+    let back_wall_area_m2 = room.width * room.height;
+    let wall_area_m2 = left_wall_area_m2 + right_wall_area_m2 + front_wall_area_m2 + back_wall_area_m2;
     let floor_area_m2 = room.width * room.depth;
     let ceiling_area_m2 = floor_area_m2;
     let surface_area_m2 = wall_area_m2 + floor_area_m2 + ceiling_area_m2;
@@ -500,10 +616,16 @@ pub fn compute_room_metrics(room_input: &RoomState) -> RoomMetrics {
     let bands: Vec<BandMetric> = BAND_CENTERS_HZ
         .iter()
         .map(|frequency_hz| {
-            let wall_absorption = absorption_at_frequency(&room.wall_material, *frequency_hz);
+            let left_absorption = absorption_at_frequency(room.wall_material(WallSide::Left), *frequency_hz);
+            let right_absorption = absorption_at_frequency(room.wall_material(WallSide::Right), *frequency_hz);
+            let front_absorption = absorption_at_frequency(room.wall_material(WallSide::Front), *frequency_hz);
+            let back_absorption = absorption_at_frequency(room.wall_material(WallSide::Back), *frequency_hz);
             let floor_absorption = absorption_at_frequency(&room.floor_material, *frequency_hz);
             let ceiling_absorption = absorption_at_frequency(&room.ceiling_material, *frequency_hz);
-            let weighted = (wall_area_m2 * wall_absorption
+            let weighted = (left_wall_area_m2 * left_absorption
+                + right_wall_area_m2 * right_absorption
+                + front_wall_area_m2 * front_absorption
+                + back_wall_area_m2 * back_absorption
                 + floor_area_m2 * floor_absorption
                 + ceiling_area_m2 * ceiling_absorption)
                 / surface_area_m2;
@@ -659,6 +781,42 @@ mod tests {
         assert_eq!(room.height, 25.0);
         assert_eq!(room.listener.x, 50.0);
         assert_eq!(room.speakers[0].z, 25.0);
+    }
+
+    #[test]
+    fn per_wall_materials_normalize_override_and_change_metrics() {
+        let raw = serde_json::json!({
+            "wallMaterial": "glass",
+            "leftWallMaterial": "acousticPanel",
+            "backWallMaterial": "not-a-material"
+        });
+        let room = normalize_room_value(&raw);
+        assert_eq!(room.wall_material(WallSide::Left), "acousticPanel");
+        assert_eq!(room.wall_material(WallSide::Right), "glass");
+        assert_eq!(room.wall_material(WallSide::Front), "glass");
+        assert_eq!(room.wall_material(WallSide::Back), "glass");
+        assert_eq!(room.wall_material_override(WallSide::Back), None);
+
+        let mut mutated = RoomState::default();
+        mutated.set_wall_material(WallSide::Right, "concrete");
+        let normalized = mutated.normalized();
+        assert_eq!(normalized.wall_material(WallSide::Right), "concrete");
+        assert_eq!(normalized.wall_material(WallSide::Left), "drywall");
+        let serialized = serde_json::to_string(&normalized).unwrap();
+        assert!(serialized.contains("rightWallMaterial"));
+        assert_eq!(RoomState::from_json_str(&serialized).wall_material(WallSide::Right), "concrete");
+
+        mutated.set_all_wall_materials("wood");
+        assert_eq!(mutated.wall_material(WallSide::Right), "wood");
+        assert!(mutated.wall_material_override(WallSide::Right).is_none());
+
+        let baseline = compute_room_metrics(&RoomState::default());
+        let mut treated = RoomState::default();
+        treated.set_wall_material(WallSide::Left, "acousticPanel");
+        let treated_metrics = compute_room_metrics(&treated.normalized());
+        let baseline_mid = baseline.bands.iter().find(|band| band.frequency_hz == 1000.0).unwrap();
+        let treated_mid = treated_metrics.bands.iter().find(|band| band.frequency_hz == 1000.0).unwrap();
+        assert!(treated_mid.absorption > baseline_mid.absorption);
     }
 
     #[test]
