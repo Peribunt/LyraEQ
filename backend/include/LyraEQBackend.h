@@ -77,7 +77,7 @@ LYRA_BACKEND_API void lyra_backend_bytes_free(uint8_t* data, size_t length);
  *  sound.render_stimulus        payload: {"kind":"click|noise|sweep","sampleRate":48000}
  *  sound.play_file              payload: {"path":"..."}
  *  sound.stop
- *  update.check                 payload: {"currentVersion":"0.2.2","channel":"release|beta"}
+ *  update.check                 payload: {"currentVersion":"0.2.3","channel":"release|beta"}
  *  update.launch_installer      payload: {"path":"LyraEQ-Setup.exe"}
  */
 LYRA_BACKEND_API char* lyra_backend_call(const char* method, const char* payload_json);

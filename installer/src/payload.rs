@@ -1,6 +1,6 @@
 //! Embedded shipping payload for the Lyra EQ installer.
 
-pub const APP_VERSION: &str = "0.2.2";
+pub const APP_VERSION: &str = "0.2.3";
 pub const PRODUCT_NAME: &str = "Lyra EQ";
 pub const PUBLISHER: &str = "Lyra EQ";
 pub const ENGINE_MARKER_FILE: &str = "LyraEqualizerAPO.version";
