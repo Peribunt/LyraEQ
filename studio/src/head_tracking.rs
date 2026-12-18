@@ -16,6 +16,8 @@ pub const DEFAULT_FOV_DEGREES: f32 = 60.0;
 pub const MIN_YAW_MULTIPLIER: f32 = 0.25;
 pub const MAX_YAW_MULTIPLIER: f32 = 4.0;
 pub const DEFAULT_YAW_MULTIPLIER: f32 = 2.0;
+pub const MIN_CALIBRATION_TURN_DEGREES: f32 = 5.0;
+pub const CALIBRATION_TARGET_DEGREES: f32 = 90.0;
 pub const MAX_POSE_RMS_PIXELS: f32 = 15.0;
 const MODEL_DETECTOR: &str = "argus_face_detector.agn";
 const MODEL_MESH: &str = "argus_face_mesh.agn";
@@ -164,6 +166,165 @@ pub struct HeadPose {
     pub roll: f32,
     pub pose_rms: f32,
     pub detection_score: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CalibrationStep {
+    Center,
+    Left,
+    Right,
+}
+
+impl CalibrationStep {
+    pub fn number(self) -> u8 {
+        match self {
+            CalibrationStep::Center => 1,
+            CalibrationStep::Left => 2,
+            CalibrationStep::Right => 3,
+        }
+    }
+
+    pub fn instruction(self) -> &'static str {
+        match self {
+            CalibrationStep::Center => "Center your head towards the camera",
+            CalibrationStep::Left => "Turn your head left 90 degrees",
+            CalibrationStep::Right => "Turn your head right 90 degrees",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CalibrationResult {
+    pub yaw_center_deg: f32,
+    pub yaw_multiplier: f32,
+    pub left_delta_deg: f32,
+    pub right_delta_deg: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CalibrationCapture {
+    Progress(CalibrationStep),
+    Complete(CalibrationResult),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct HeadCalibration {
+    step: CalibrationStep,
+    base_facing_deg: f64,
+    center_yaw_deg: Option<f32>,
+    left_delta_deg: Option<f32>,
+}
+
+impl HeadCalibration {
+    /// Begin a calibration session from the current room facing so listener
+    /// facing is not moved while the user turns their head.
+    pub fn start(current_facing_deg: f64) -> Self {
+        Self {
+            step: CalibrationStep::Center,
+            base_facing_deg: normalize_facing(current_facing_deg),
+            center_yaw_deg: None,
+            left_delta_deg: None,
+        }
+    }
+
+    pub fn step(&self) -> CalibrationStep {
+        self.step
+    }
+
+    pub fn base_facing_deg(&self) -> f64 {
+        self.base_facing_deg
+    }
+
+    pub fn center_yaw_deg(&self) -> Option<f32> {
+        self.center_yaw_deg
+    }
+
+    pub fn left_delta_deg(&self) -> Option<f32> {
+        self.left_delta_deg
+    }
+
+    /// Capture the current raw yaw for the active calibration objective.
+    pub fn capture(&mut self, yaw_deg: f32) -> Result<CalibrationCapture, String> {
+        if !yaw_deg.is_finite() {
+            return Err(
+                "No valid head pose detected. Face the camera and press Space again.".to_string(),
+            );
+        }
+        match self.step {
+            CalibrationStep::Center => {
+                self.center_yaw_deg = Some(yaw_deg);
+                self.step = CalibrationStep::Left;
+                Ok(CalibrationCapture::Progress(CalibrationStep::Left))
+            }
+            CalibrationStep::Left => {
+                let center = self.center_yaw_deg.unwrap_or(0.0);
+                let delta = yaw_deg - center;
+                if delta.abs() < MIN_CALIBRATION_TURN_DEGREES {
+                    return Err(format!(
+                        "Head turn too small ({:+.1}° measured). Turn your head left 90 degrees and press Space again.",
+                        delta
+                    ));
+                }
+                self.left_delta_deg = Some(delta);
+                self.step = CalibrationStep::Right;
+                Ok(CalibrationCapture::Progress(CalibrationStep::Right))
+            }
+            CalibrationStep::Right => {
+                let center = self.center_yaw_deg.unwrap_or(0.0);
+                let left_delta = self.left_delta_deg.unwrap_or(0.0);
+                let right_delta = yaw_deg - center;
+                if right_delta.abs() < MIN_CALIBRATION_TURN_DEGREES {
+                    return Err(format!(
+                        "Head turn too small ({:+.1}° measured). Turn your head right 90 degrees and press Space again.",
+                        right_delta
+                    ));
+                }
+                if left_delta * right_delta >= 0.0 {
+                    return Err(
+                        "Left and right turns were detected in the same direction. Cancel and restart calibration, turning fully left for step 2 and fully right for step 3."
+                            .to_string(),
+                    );
+                }
+                let span = left_delta.abs() + right_delta.abs();
+                let raw_multiplier = (CALIBRATION_TARGET_DEGREES * 2.0) / span;
+                let yaw_multiplier = if raw_multiplier.is_finite() {
+                    raw_multiplier.clamp(MIN_YAW_MULTIPLIER, MAX_YAW_MULTIPLIER)
+                } else {
+                    DEFAULT_YAW_MULTIPLIER
+                };
+                Ok(CalibrationCapture::Complete(CalibrationResult {
+                    yaw_center_deg: center,
+                    yaw_multiplier,
+                    left_delta_deg: left_delta,
+                    right_delta_deg: right_delta,
+                }))
+            }
+        }
+    }
+}
+
+/// Apply completed calibration while keeping the room facing captured when
+/// calibration started.
+pub fn apply_calibration(
+    config: &HeadTrackingConfig,
+    base_facing_deg: f64,
+    result: &CalibrationResult,
+) -> HeadTrackingConfig {
+    let mut calibrated = config.normalized();
+    calibrated.base_facing_deg = normalize_facing(base_facing_deg);
+    calibrated.yaw_center_deg = if result.yaw_center_deg.is_finite() {
+        result.yaw_center_deg
+    } else {
+        calibrated.yaw_center_deg
+    };
+    calibrated.yaw_multiplier = if result.yaw_multiplier.is_finite() {
+        result
+            .yaw_multiplier
+            .clamp(MIN_YAW_MULTIPLIER, MAX_YAW_MULTIPLIER)
+    } else {
+        calibrated.yaw_multiplier
+    };
+    calibrated
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -777,6 +938,73 @@ mod tests {
         // A 10° head turn left from the new center moves by 20° with the
         // default 2x multiplier.
         assert!((facing_from_yaw(&recentered, -2.5) - 100.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn guided_calibration_captures_center_left_right_and_derives_multiplier() {
+        let mut calibration = HeadCalibration::start(45.0);
+        assert_eq!(calibration.step(), CalibrationStep::Center);
+        assert_eq!(calibration.step().number(), 1);
+        assert_eq!(
+            calibration.step().instruction(),
+            "Center your head towards the camera"
+        );
+
+        assert_eq!(
+            calibration.capture(10.0).unwrap(),
+            CalibrationCapture::Progress(CalibrationStep::Left)
+        );
+        assert_eq!(
+            calibration.step().instruction(),
+            "Turn your head left 90 degrees"
+        );
+        assert!(calibration.capture(11.0).unwrap_err().contains("too small"));
+        assert_eq!(
+            calibration.capture(40.0).unwrap(),
+            CalibrationCapture::Progress(CalibrationStep::Right)
+        );
+        assert_eq!(
+            calibration.step().instruction(),
+            "Turn your head right 90 degrees"
+        );
+        assert!(calibration.capture(40.0).unwrap_err().contains("same direction"));
+
+        let CalibrationCapture::Complete(result) = calibration.capture(-20.0).unwrap() else {
+            panic!("expected calibration completion");
+        };
+        assert!((result.yaw_center_deg - 10.0).abs() < 1e-6);
+        assert!((result.left_delta_deg - 30.0).abs() < 1e-6);
+        assert!((result.right_delta_deg - (-30.0)).abs() < 1e-6);
+        assert!((result.yaw_multiplier - 3.0).abs() < 1e-6);
+
+        let calibrated = apply_calibration(&HeadTrackingConfig::default(), calibration.base_facing_deg(), &result);
+        assert!((calibrated.base_facing_deg - 45.0).abs() < 1e-9);
+        assert!((calibrated.yaw_center_deg - 10.0).abs() < 1e-6);
+        assert!((calibrated.yaw_multiplier - 3.0).abs() < 1e-6);
+        assert!((facing_from_yaw(&calibrated, 10.0) - 45.0).abs() < 1e-9);
+        assert!((facing_from_yaw(&calibrated, 40.0) - 315.0).abs() < 1e-9);
+        assert!((facing_from_yaw(&calibrated, -20.0) - 135.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn guided_calibration_validates_poses_and_clamps_multiplier() {
+        let mut calibration = HeadCalibration::start(0.0);
+        assert!(calibration.capture(f32::NAN).unwrap_err().contains("No valid head pose"));
+        calibration.capture(0.0).unwrap();
+        assert!(calibration.capture(4.0).unwrap_err().contains("too small"));
+        calibration.capture(5.0).unwrap();
+        let CalibrationCapture::Complete(result) = calibration.capture(-5.0).unwrap() else {
+            panic!("expected calibration completion");
+        };
+        assert_eq!(result.yaw_multiplier, MAX_YAW_MULTIPLIER);
+
+        let mut asymmetric = HeadCalibration::start(0.0);
+        asymmetric.capture(5.0).unwrap();
+        asymmetric.capture(35.0).unwrap();
+        let CalibrationCapture::Complete(result) = asymmetric.capture(-20.0).unwrap() else {
+            panic!("expected calibration completion");
+        };
+        assert!((result.yaw_multiplier - 180.0 / 55.0).abs() < 1e-5);
     }
 
     #[test]
