@@ -132,13 +132,15 @@ or maximum reflection time change (80 ms debounce) and crossfaded over 100 ms;
 listener/speaker movement does not rebuild it — early path delays/gains update
 continuously and the tail level tracks each speaker's current early energy.
 This reproduces the 0.0.8 treble decay and diffuse texture while keeping motion
-direct and low-latency. The room output is scaled against a peak envelope of the
-original stereo input so it can never exceed **1.25× the original channel
-volume** (with a 1.0 full-scale ceiling); a soft limiter catches residual
-transients, and the optional original-channel mix shares that ceiling budget
-so near-field speakers stay within 1.25× of the source. The dry mix is applied
-from the directive parameter and time-aligned to the room: both dry channels
-are delayed by the nearest
+direct and low-latency. The room output uses a fixed, geometry-derived gain
+scale (direct paths plus a weighted reflection estimate and the optional
+original-channel mix budget) so moving a speaker close to the listener cannot
+exceed **1.25× the original channel volume** (with a 1.0 full-scale ceiling).
+Because the scale depends only on room/speaker geometry and the dry-mix level,
+not on the audio signal envelope, it does not pump or randomly lower volume
+during playback; a relative soft ceiling only catches residual transients.
+The dry mix is applied from the directive parameter and time-aligned to the
+room: both dry channels are delayed by the nearest
 speaker-to-listener propagation delay plus the direct-kernel and ear-FIR group
 delays (read from the same input-history ring with fractional interpolation,
 smoothed while the listener or speakers move). This places the original
