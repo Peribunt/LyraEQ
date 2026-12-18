@@ -85,16 +85,6 @@ namespace
 	const float DIRECT_PATH_MIN_DISTANCE = 0.50f;
 	const double DIRECT_GAIN_SCALE = 3.50f;
 	const double EAR_BASE_MIX = 0.4;
-	// Cap room output relative to the original stereo channels so near-field
-	// speakers cannot exceed 1.25x source volume. The room gain is a fixed
-	// geometry-derived scale (not an audio-dependent compressor); only residual
-	// peaks are caught by the relative soft ceiling.
-	const float ROOM_OUTPUT_GAIN_CAP = 1.25f;
-	const float ROOM_OUTPUT_ABSOLUTE_CEILING = 1.0f;
-	const float ROOM_STATIC_HEADROOM = 0.92f;
-	const float ROOM_REFLECTION_LEVEL_WEIGHT = 0.15f;
-	const float ROOM_LEVEL_RELEASE_SEC = 1.0f;
-	const float ROOM_LIMITER_KNEE = 0.98f;
 }
 
 struct ROOM_SPEAKER_SHARED
@@ -161,15 +151,13 @@ namespace
 		return (double)(index + 1) * length - source;
 	}
 
-	inline float softLimitRoom(float value, float ceiling)
+	inline float softLimitRoom(float value)
 	{
-		if (!(ceiling > 0.0f))
-			return 0.0f;
-		const float threshold = ROOM_LIMITER_KNEE * ceiling;
+		const float threshold = 0.92f;
 		const float magnitude = fabs(value);
 		if (magnitude <= threshold)
 			return value;
-		const float span = ceiling - threshold;
+		const float span = 1.0f - threshold;
 		const float limited = threshold + span * tanh((magnitude - threshold) / span);
 		return value >= 0.0f ? limited : -limited;
 	}
@@ -731,8 +719,6 @@ struct DynamicConvolutionFilter::Engine
 	float dryDelayStart;
 	float dryDelayEnd;
 
-	float inputLevelEnvelope;
-	float roomOutputScale;
 	float roomFade;
 	float fadeStep;
 };
@@ -747,9 +733,7 @@ DynamicConvolutionFilter::Engine::Engine(float sampleRateInput, unsigned maxFram
 	  currentTail(NULL), nextTail(NULL), pendingTail(NULL), retiredTail(NULL), tailThreadStop(false), tailBuilt(false),
 	  tailFadeLength(0), tailFadePos(0),
 	  headHalf(0), pinnaHalf(0),
-	  dryDelayStart(0.0f), dryDelayEnd(0.0f),
-	  inputLevelEnvelope(0.0f), roomOutputScale(1.0f),
-	  roomFade(0.0f), fadeStep(0.0f)
+	  dryDelayStart(0.0f), dryDelayEnd(0.0f), roomFade(0.0f), fadeStep(0.0f)
 {
 	targetParams = defaultRoomParams();
 	smoothParams = targetParams;
@@ -1473,8 +1457,6 @@ void DynamicConvolutionFilter::Engine::updateControl(unsigned chunkFrames, bool 
 	const double hfFrac4k = 16.0e6 / (16.0e6 + 2500.0 * 2500.0);
 	const double headHfExponent = 14.0 * (hfFrac4k - hfFrac1k);
 	double nearestCenterDistance = 1.0e30;
-	double directGainByEar[ROOM_EARS] = { 0.0, 0.0 };
-	double pathGainByEar[ROOM_EARS] = { 0.0, 0.0 };
 
 	for (int speaker = 0; speaker < ROOM_SPEAKERS; speaker++)
 	{
@@ -1558,10 +1540,6 @@ void DynamicConvolutionFilter::Engine::updateControl(unsigned chunkFrames, bool 
 					}
 				}
 
-				pathGainByEar[ear] += fabs(desiredGain);
-				if (cell.order == 0)
-					directGainByEar[ear] += fabs(desiredGain);
-
 				if (firstBlock)
 				{
 					path.delayStart = path.delayEnd = (float)clampDouble(desiredDelay, 0.0, (double)(historyCapacity - 8));
@@ -1585,26 +1563,6 @@ void DynamicConvolutionFilter::Engine::updateControl(unsigned chunkFrames, bool 
 			}
 		}
 	}
-
-	double peakEstimate = 0.0;
-	for (int ear = 0; ear < ROOM_EARS; ear++)
-	{
-		const double direct = directGainByEar[ear];
-		const double reflections = pathGainByEar[ear] > direct ? pathGainByEar[ear] - direct : 0.0;
-		const double estimate = direct + (double)ROOM_REFLECTION_LEVEL_WEIGHT * reflections;
-		if (estimate > peakEstimate)
-			peakEstimate = estimate;
-	}
-	const double dryReserve = fmin((double)ROOM_OUTPUT_GAIN_CAP, fabs((double)dryGain));
-	const double wetBudget = fmax(0.0, (double)ROOM_OUTPUT_GAIN_CAP - dryReserve);
-	const double scaleBudget = wetBudget * (double)ROOM_STATIC_HEADROOM;
-	double targetScale = 0.0;
-	if (wetBudget > 0.0)
-		targetScale = peakEstimate > scaleBudget ? scaleBudget / peakEstimate : 1.0;
-	if (firstBlock)
-		roomOutputScale = (float)targetScale;
-	else
-		roomOutputScale += ((float)targetScale - roomOutputScale) * (float)pathAlpha;
 
 	const double earHalfDelay = (double)((earKernelLength - 1) / 2);
 	const double directKernelDelay = (double)(headHalf + pinnaHalf);
@@ -1672,16 +1630,12 @@ void DynamicConvolutionFilter::Engine::processChunk(
 		chunkFrames = CONTROL_BLOCK;
 	memset(materialBusLeft, 0, sizeof(materialBusLeft));
 	memset(materialBusRight, 0, sizeof(materialBusRight));
-	float inputPeak = 0.0f;
 	for (unsigned i = 0; i < chunkFrames; i++)
 	{
 		inputLeft[i] = inLeft[i];
 		inputRight[i] = inRight[i];
 		earlyLeft[i] = 0.0f;
 		earlyRight[i] = 0.0f;
-		const float inputMagnitude = fmaxf(fabsf(inputLeft[i]), fabsf(inputRight[i]));
-		if (inputMagnitude > inputPeak)
-			inputPeak = inputMagnitude;
 	}
 
 	const unsigned long long chunkStart = historyWritePos;
@@ -1844,17 +1798,6 @@ void DynamicConvolutionFilter::Engine::processChunk(
 		earHistoryPosition = (earHistoryPosition + 1) & EAR_HISTORY_MASK;
 	}
 
-	// The fixed geometry-derived roomOutputScale keeps near-field speakers
-	// within the 1.25x source-volume target without audio-dependent gain
-	// pumping; this relative ceiling only catches residual peaks.
-	const float chunkSeconds = (float)chunkFrames / sampleRate;
-	const float envelopeDecay = expf(-chunkSeconds / ROOM_LEVEL_RELEASE_SEC);
-	inputLevelEnvelope = inputPeak > inputLevelEnvelope ? inputPeak : inputLevelEnvelope * envelopeDecay;
-	if (inputLevelEnvelope < 1.0e-9f)
-		inputLevelEnvelope = 0.0f;
-	const float outputCeiling = fminf(ROOM_OUTPUT_ABSOLUTE_CEILING, ROOM_OUTPUT_GAIN_CAP * inputLevelEnvelope);
-	const float wetGain = roomOutputScale;
-
 	for (unsigned i = 0; i < chunkFrames; i++)
 	{
 		if (roomFade < 1.0f)
@@ -1874,8 +1817,8 @@ void DynamicConvolutionFilter::Engine::processChunk(
 			dryLeft = dryGain * sampleHistoryLinear(historyLeft.data(), historyMask, currentIndex, dryDelay);
 			dryRight = dryGain * sampleHistoryLinear(historyRight.data(), historyMask, currentIndex, dryDelay);
 		}
-		const float wetLeft = softLimitRoom(roomLeft[i] * wetGain + dryLeft, outputCeiling);
-		const float wetRight = softLimitRoom(roomRight[i] * wetGain + dryRight, outputCeiling);
+		const float wetLeft = softLimitRoom(roomLeft[i]) + dryLeft;
+		const float wetRight = softLimitRoom(roomRight[i]) + dryRight;
 		float outputLeft = inputLeft[i] * (1.0f - fade) + wetLeft * fade;
 		float outputRight = inputRight[i] * (1.0f - fade) + wetRight * fade;
 		if (!isfinite(outputLeft))
@@ -1977,8 +1920,6 @@ void DynamicConvolutionFilter::Engine::process(
 		if (firstBlock)
 		{
 			roomFade = 0.0f;
-			inputLevelEnvelope = 0.0f;
-			roomOutputScale = 1.0f;
 			controlInitialized = true;
 			for (int speaker = 0; speaker < ROOM_SPEAKERS; speaker++)
 				for (int ear = 0; ear < ROOM_EARS; ear++)
