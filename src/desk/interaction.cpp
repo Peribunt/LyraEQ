@@ -1,0 +1,541 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "desk.h"
+#include "live_config.h"
+#include <shlobj.h>
+#include <shobjidl.h>
+#include <utility>
+
+using C = Control;
+fs::path presetFolder()
+{
+    PWSTR documents = nullptr;
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &documents)))
+        throw std::runtime_error("Cannot locate Documents");
+    fs::path folder(documents);
+    CoTaskMemFree(documents);
+    return folder / L"Lyra EQ";
+}
+
+float Desk::freqAt(float x) const
+{
+    return logarithmic(std::clamp((x-plot.left)/(plot.right-plot.left),0.f,1.f),plotMinHz,maxHz());
+}
+
+float Desk::gainAt(float y) const
+{
+    return eq.range*std::clamp(1-2*(y-plot.top)/(plot.bottom-plot.top),-1.f,1.f);
+}
+
+Hit Desk::hitAt(Point p) const
+{
+    const size_t first = menu == C::None ? 0 : popupStart;
+    for (size_t i = zones.size(); i > first; --i) {
+        const auto& r = zones[i-1].rect;
+        if (p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom) {
+            const auto hit = zones[i-1].hit;
+            if (hit.id == C::Orbit) {
+                const int face = camera.pick(p);
+                if (face >= 0) return {C::Face,face};
+            }
+            return hit;
+        }
+    }
+    return {};
+}
+
+void Desk::notify(const std::wstring& text)
+{
+    toast = text;
+    toastUntil = GetTickCount64()+5500;
+    refresh();
+}
+
+void Desk::remember()
+{
+    modified = true;
+    if (undo.size() >= 80) undo.pop_front();
+    undo.push_back({eq,room});
+    redo.clear();
+    lastWheel = {};
+}
+
+void Desk::apply()
+{
+    pending = false;
+    dirty = true;
+    audio.apply(eq,bypass,room.active());
+}
+
+void Desk::commit(bool acoustic)
+{
+    if (acoustic) room.edited = true;
+    else { eq.edited = true; dirty = true; }
+    if (!acoustic || room.enabled) {
+        // Throttle rather than debounce, so the listener follows a continuous drag.
+        if (!pending) updateAt = GetTickCount64() + 40;
+        pending = true;
+    }
+    refresh();
+}
+
+void Desk::switchEq(Equalizer next)
+{
+    next.limit(maxHz());
+    remember();
+    eq = std::move(next);
+    roomView = false;
+    apply();
+    refresh();
+}
+
+void Desk::open(const fs::path& path)
+{
+    menu = C::None;
+    toast.clear();
+    if (pending) apply();
+    if (_wcsicmp(path.extension().c_str(),L".lyraroom") == 0) {
+        try {
+            switchRoom(Room::load(path));
+        } catch (const std::exception&) {
+            notify(L"Could not read that room preset.");
+        }
+    } else if (!_wcsicmp(path.extension().c_str(),L".txt") || !_wcsicmp(path.extension().c_str(),L".peace") ||
+               !_wcsicmp(path.extension().c_str(),L".peq")) {
+        try {
+            switchEq(Equalizer::load(path));
+        } catch (const std::exception&) {
+            notify(L"Could not read that EQ preset.");
+        }
+    } else notify(L"Drop an Equalizer APO, Peace or Lyra room preset here.");
+    refresh();
+}
+
+void Desk::pick()
+{
+    Microsoft::WRL::ComPtr<IFileOpenDialog> dialog;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&dialog)))) {
+        notify(L"File picker unavailable. Drop a file onto the curve instead.");
+        return;
+    }
+    const COMDLG_FILTERSPEC presetType = roomView ? COMDLG_FILTERSPEC{L"Lyra rooms",L"*.lyraroom"}
+                                                  : COMDLG_FILTERSPEC{L"Equalizer APO / Peace presets",L"*.txt;*.peace;*.peq"};
+    dialog->SetOptions(FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR);
+    dialog->SetTitle(roomView ? L"Open room" : L"Open EQ preset");
+    dialog->SetFileTypes(1,&presetType);
+    {
+        Microsoft::WRL::ComPtr<IShellItem> folder;
+        if (SUCCEEDED(SHCreateItemFromParsingName(presetFolder().c_str(),nullptr,IID_PPV_ARGS(&folder))))
+            dialog->SetFolder(folder.Get());
+    }
+    if (dialog->Show(window) != S_OK) return;
+    Microsoft::WRL::ComPtr<IShellItem> item;
+    PWSTR path = nullptr;
+    if (SUCCEEDED(dialog->GetResult(&item)) && SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH,&path))) {
+        fs::path file(path);
+        CoTaskMemFree(path);
+        open(file);
+    }
+}
+
+void Desk::saveAs()
+{
+    Microsoft::WRL::ComPtr<IFileSaveDialog> dialog;
+    if (FAILED(CoCreateInstance(CLSID_FileSaveDialog,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&dialog)))) {
+        notify(L"Save dialog unavailable.");
+        return;
+    }
+    const COMDLG_FILTERSPEC type = roomView ? COMDLG_FILTERSPEC{L"Lyra rooms",L"*.lyraroom"}
+                                           : COMDLG_FILTERSPEC{L"Equalizer APO",L"*.txt"};
+    dialog->SetFileTypes(1,&type);
+    dialog->SetDefaultExtension(roomView?L"lyraroom":L"txt");
+    dialog->SetFileName((roomView?room.name:eq.name).c_str());
+    const auto dir = presetFolder();
+    fs::create_directories(dir);
+    Microsoft::WRL::ComPtr<IShellItem> folder, file;
+    if (SUCCEEDED(SHCreateItemFromParsingName(dir.c_str(),nullptr,IID_PPV_ARGS(&folder)))) dialog->SetFolder(folder.Get());
+    PWSTR path = nullptr;
+    if (dialog->Show(window)!=S_OK || FAILED(dialog->GetResult(&file)) || FAILED(file->GetDisplayName(SIGDN_FILESYSPATH,&path))) return;
+    fs::path target(path);
+    CoTaskMemFree(path);
+    live::writeAtomic(target,roomView?room.presetText():eq.presetText());
+    (roomView?room.name:eq.name) = target.stem().wstring();
+    (roomView?room.edited:eq.edited) = false;
+    modified = true;
+    notify(L"Saved "+target.filename().wstring());
+}
+
+void Desk::add(float hz, float db)
+{
+    remember();
+    eq.selected = static_cast<int>(eq.bands.size());
+    eq.bands.push_back({std::round(hz),std::round(db*10)/10,1});
+    commit();
+}
+
+void Desk::assign(int face, int material)
+{
+    surface = face;
+    inspector = 0;
+    if (room.material[face] == material) return;
+    remember();
+    room.material[face] = material;
+    commit(true);
+}
+
+void Desk::activate(Hit hit)
+{
+    if (pending) apply();
+    auto* b = eq.current();
+    const int count = static_cast<int>(eq.bands.size());
+    switch (hit.id) {
+    case C::Minimize: ShowWindow(window,SW_MINIMIZE); break;
+    case C::Maximize: ShowWindow(window,IsZoomed(window)?SW_RESTORE:SW_MAXIMIZE); break;
+    case C::Close: PostMessageW(window,WM_CLOSE,0,0); break;
+    case C::Dismiss: toast.clear(); break;
+    case C::PresetMenu: case C::ShapeMenu: case C::Channel: menu = hit.id; break;
+    case C::Outputs: case C::Refresh:
+        toast.clear();
+        menu = C::Outputs;
+        scroll = 0;
+        audio.scan();
+        break;
+    case C::Device: case C::Monitor: case C::Detach:
+        if (hit.index>=int(audio.devices.size()) || audio.installing()) break;
+        if (hit.id==C::Monitor) {
+            audio.watch(hit.index);
+            waves.clear();
+            dirty = true;
+        } else if (hit.id==C::Detach) audio.setup(hit.index,false);
+        else {
+            audio.select(hit.index);
+            modified = true;
+            if (!audio.installing()) {
+                apply();
+                if (audio.message.empty()) menu = C::Outputs;
+            }
+        }
+        break;
+    case C::UpdateRoomDriver: audio.updateRoomDriver(); break;
+    case C::Restore: audio.disconnect(); modified = true; apply(); break;
+    case C::Hold: audio.reset(); break;
+    case C::Split: split = !split; modified = true; break;
+    case C::Mode: remember(); eq.clamped = !eq.clamped; commit(); break;
+    case C::Scale: remember(); eq.range = eq.range==48?12:eq.range*2; dirty = true; break;
+    case C::Flatten:
+        remember();
+        eq.output = 0;
+        for (auto& band : eq.bands) {
+            band.db = 0;
+            if (!eq.clamped && !shapes[band.shape].gain) band.on = false;
+        }
+        commit();
+        break;
+    case C::CopyCurve: case C::PasteCurve: clipboard(hit.id==C::PasteCurve); break;
+    case C::Library: readLibrary(); menu = C::Library; scroll = 0; break;
+    case C::LoadSaved: loadSaved(hit.index); break;
+    case C::EqView: case C::RoomView: roomView = hit.id == C::RoomView; break;
+    case C::RoomPower:
+        room.enabled = !room.enabled;
+        modified = true;
+        apply();
+        break;
+    case C::Original:
+        remember();
+        room.original = !room.original;
+        commit(true);
+        break;
+    case C::Inspector: inspector = hit.index; break;
+    case C::Surface: menu = C::Surface; break;
+    case C::Face: case C::SelectSurface:
+        surface = hit.index;
+        if (hit.id == C::Face) inspector = 0;
+        break;
+    case C::Material: assign(surface,hit.index); break;
+    case C::Reflections: reflections = !reflections; waves.clear(); modified = true; break;
+    case C::WaveMode: approximate = hit.index!=0; waves.clear(); modified = true; break;
+    case C::Readout: case C::Dimension: editSize(hit); break;
+    case C::Projection:
+        camera = {};
+        if (hit.index) { camera.yaw = 0; camera.tilt = RoomCamera::overhead; }
+        break;
+    case C::Radiation: {
+        const int i = inspector-2;
+        auto& width = room.aim.width_deg[i];
+        if ((width>0)==(hit.index!=0)) break;
+        remember();
+        if (width) room.lastWidth[i] = width;
+        width = hit.index ? room.lastWidth[i] : 0;
+        commit(true);
+        break;
+    }
+    case C::Polarity:
+        remember();
+        room.speakers[inspector-2].polarity *= -1;
+        commit(true);
+        break;
+    case C::Preset: case C::Reset:
+        if (roomView) switchRoom(Room::preset(hit.id == C::Reset ? 0 : hit.index));
+        else switchEq(Equalizer::preset(hit.id == C::Reset ? 4 : hit.index));
+        break;
+    case C::Power:
+        bypass = !bypass;
+        modified = true;
+        apply();
+        break;
+    case C::Previous: case C::Next:
+        if (count) eq.selected = (eq.selected + count + (hit.id==C::Next?1:-1)) % count;
+        dirty = true;
+        break;
+    case C::Remove:
+        if (b) {
+            remember();
+            eq.bands.erase(eq.bands.begin()+eq.selected);
+            eq.selected = std::max(0,std::min(eq.selected,count-2));
+            commit();
+        }
+        break;
+    case C::Enable: if (b) { remember(); b->on = !b->on; commit(); } break;
+    case C::Shape: if (b) { remember(); b->shape = hit.index; commit(); } break;
+    case C::Add: {
+        // Place new nodes in the largest open interval on the logarithmic axis.
+        std::vector<float> cuts{plotMinHz,maxHz()};
+        for (const auto& band : eq.bands) cuts.push_back(band.hz);
+        std::sort(cuts.begin(),cuts.end());
+        float widest = 0, hz = 1000;
+        for (size_t i = 1; i < cuts.size(); ++i) {
+            const auto ratio = cuts[i]/cuts[i-1];
+            if (ratio > widest) { widest = ratio; hz = std::sqrt(cuts[i]*cuts[i-1]); }
+        }
+        add(hz,0);
+        break;
+    }
+    case C::Undo: case C::Redo: {
+        auto& from = hit.id == C::Undo ? undo : redo;
+        auto& to = hit.id == C::Undo ? redo : undo;
+        if (from.empty()) break;
+        auto next = from.back();
+        next.eq.limit(maxHz());
+        next.room.enabled = room.enabled;
+        to.push_back({std::move(eq),std::move(room)});
+        eq = std::move(next.eq);
+        room = std::move(next.room);
+        from.pop_back();
+        lastWheel = {};
+        modified = true;
+        apply();
+        break;
+    }
+    case C::OpenEq: case C::SaveEq: case C::SaveAs:
+        try {
+            if (hit.id == C::OpenEq) pick();
+            else if (hit.id == C::SaveAs) saveAs();
+            else {
+                const auto file = roomView ? room.save(presetFolder()) : eq.save(presetFolder());
+                (roomView ? room.name : eq.name) = file.stem().wstring();
+                (roomView ? room.edited : eq.edited) = false;
+                modified = true;
+                notify(L"Saved to Documents  /  Lyra EQ  /  " + file.filename().wstring());
+            }
+        } catch (const std::exception&) {
+            notify(L"Cannot access the preset folder in Documents.");
+        }
+        break;
+    case C::SetChannel:
+        if (b) { remember(); b->channel = channelNames[hit.index]; commit(); }
+        break;
+    default: break;
+    }
+    if (!audio.message.empty()) notify(std::exchange(audio.message,{}));
+    refresh();
+}
+
+void Desk::down(bool twice)
+{
+    if (editing.id!=C::None) finishSize(true);
+    lastWheel = {};
+    hover = hitAt(mouse);
+    if (menu != C::None) {
+        menu = C::None;
+        const Hit action = hover;
+        hover = {};
+        refresh();
+        if (action.id != C::None) activate(action);
+        return;
+    }
+    if (twice && hover.id == C::Plot) {
+        add(freqAt(mouse.x),gainAt(mouse.y));
+        return;
+    }
+    if (twice && hover.id == C::Node) {
+        eq.selected = hover.index;
+        remember();
+        setValue(C::Gain,0);
+        commit();
+        return;
+    }
+    if (hover.id == C::None || hover.id == C::Plot) return;
+    pressed = hover;
+    origin = mouse;
+    changed = false;
+    if (pressed.id == C::Node) { eq.selected = pressed.index; dirty = true; }
+    if (pressed.id == C::RoomPoint) {
+        inspector = pressed.index;
+        dragOffset = location(inspector);
+    }
+    if (pressed.id == C::Aim || pressed.id == C::BeamEdge) {
+        inspector = pressed.index;
+        const auto pos = location(inspector);
+        dragOffset = camera.project(pos.x,pos.y,inspector==1 ? 1.2f : room.speakers[inspector-2].z);
+    }
+    if (pressed.id == C::Orbit || pressed.id == C::Face) dragOffset = {camera.yaw,camera.tilt};
+    if (pressed.id == C::Dimension) {
+        const int axis = pressed.index;
+        dragSize = axis==0 ? room.width : axis==1 ? room.depth : room.height;
+        dragVector = camera.axis[axis];
+        if ((axis==0 && camera.side==LYRA_RIGHT) || (axis==1 && camera.end==LYRA_BACK)) {
+            dragVector.x *= -1;
+            dragVector.y *= -1;
+        }
+    }
+    if (parameter(pressed.id) && !pressed.index) {
+        dragTrack = std::find_if(zones.begin(),zones.end(),[&](const Zone& z){return z.hit==pressed;})->rect;
+        remember();
+        slide();
+    }
+    SetCapture(window);
+    refresh();
+}
+
+void Desk::move(Point p)
+{
+    mouse = p;
+    const Hit next = hitAt(mouse);
+    if (!(next == hover) || next.id == C::Plot) refresh();
+    hover = next;
+    if (parameter(pressed.id) && !pressed.index) { slide(); return; }
+    const float dx = mouse.x-origin.x, dy = origin.y-mouse.y;
+    if (pressed.id == C::Material || pressed.id == C::Orbit || pressed.id == C::Face) {
+        if (!changed && dx*dx+dy*dy < 16) return;
+        changed = true;
+        if (pressed.id != C::Material) {
+            camera.yaw = std::remainder(dragOffset.x+dx*.0045f,6.28318531f);
+            camera.tilt = std::clamp(dragOffset.y-dy*.004f,.18f,1.42f);
+        }
+        refresh();
+        return;
+    }
+    const bool aiming = pressed.id==C::Aim || pressed.id==C::BeamEdge;
+    if (pressed.id != C::Node && pressed.id != C::RoomPoint && pressed.id != C::Dimension && !aiming) return;
+    if (!changed) {
+        if (dx*dx+dy*dy < 4) return;
+        remember();
+        changed = true;
+    }
+    if (aiming) {
+        const Point offset{mouse.x-dragOffset.x,mouse.y-dragOffset.y};
+        if (pressed.id==C::BeamEdge) {
+            const auto axes = camera.beamAxes(room.aim,inspector-2);
+            const auto delta = axes.coordinates(offset);
+            if (std::hypot(axes.forward.x,axes.forward.y)<.05f*camera.scale) {
+                // Looking straight down the cone: drag the rim radially.
+                const float start = std::hypot(origin.x-dragOffset.x,origin.y-dragOffset.y);
+                const float span = std::max(1.45f*camera.scale,56.f);
+                const float initial = undo.back().room.aim.width_deg[inspector-2]*.00872664626f;
+                const float radius = std::sin(initial)+(std::hypot(offset.x,offset.y)-start)/span;
+                setValue(C::BeamWidth,2*std::asin(std::clamp(radius,0.f,1.f))*57.29577951f);
+                commit(true);
+            } else if (delta.x || delta.y) {
+                setValue(C::BeamWidth,2*std::atan2(std::abs(delta.y),delta.x)*57.29577951f);
+                commit(true);
+            }
+            return;
+        }
+        const auto delta = camera.floorDelta(offset);
+        if (delta.x || delta.y) {
+            const float angle = std::atan2(delta.x,-delta.y)*57.29577951f;
+            setValue(C::Facing,inspector==1 ? angle : std::remainder(angle-room.listenerBearing(inspector-2),360.f));
+            commit(true);
+        }
+        return;
+    }
+    if (pressed.id == C::Dimension) {
+        const auto v = dragVector;
+        const float size = dragSize + (dx*v.x-dy*v.y)/(v.x*v.x+v.y*v.y);
+        setValue(pressed.index==0 ? C::Width : pressed.index==1 ? C::Depth : C::Height,size);
+        commit(true);
+        return;
+    }
+    if (pressed.id == C::RoomPoint) {
+        const auto delta = camera.floorDelta({dx,-dy});
+        place(inspector,{dragOffset.x+delta.x,dragOffset.y+delta.y});
+        commit(true);
+        return;
+    }
+    setValue(C::Frequency,freqAt(mouse.x));
+    setValue(C::Gain,gainAt(mouse.y));
+    commit();
+}
+
+void Desk::slide()
+{
+    const float t = std::clamp((mouse.x-dragTrack.left)/(dragTrack.right-dragTrack.left),0.f,1.f);
+    const C id = pressed.id;
+    setValue(id,range(id).at(t));
+    commit(id >= C::Width);
+}
+
+void Desk::up()
+{
+    const Hit action = pressed;
+    pressed = {};
+    if (GetCapture() == window) ReleaseCapture();
+    if (pending) apply();
+    if (changed && action.id == C::Material) {
+        const int face = camera.pick(mouse);
+        if (face>=0) assign(face,action.index);
+    } else if (changed && (action.id==C::Face || action.id==C::Orbit)) {
+        hover = hitAt(mouse);
+    } else if (!(changed && action.id==C::Dimension) && action == hitAt(mouse)) {
+        if (parameter(action.id)) {
+            if (action.index) adjust(action,static_cast<float>(action.index));
+        } else if (action.id != C::None && action.id != C::Node) activate(action);
+    }
+    refresh();
+}
+
+void Desk::wheel(float delta)
+{
+    if (menu==C::Outputs || menu==C::Library) {
+        scroll = std::max(0,scroll-int(std::copysign(1.f,delta)));
+        hover = {};
+        refresh();
+        return;
+    }
+    if (pressed.id != C::None || menu != C::None) return;
+    finishSize(true);
+    const auto target = hitAt(mouse);
+    if (target.id==C::Orbit || target.id==C::Face || target.id==C::RoomPoint || target.id==C::Dimension) {
+        camera.zoom = std::clamp(camera.zoom*std::pow(1.11f,delta),.55f,2.5f);
+        refresh();
+    } else adjust(target,delta);
+}
+
+void Desk::adjust(Hit target, float steps)
+{
+    const bool node = target.id == C::Node;
+    if (node) {
+        if (eq.clamped) return;
+        eq.selected = target.index;
+        target.id = C::Quality;
+    }
+    if (!parameter(target.id)) return;
+    target.index = target.id >= C::Width ? inspector : eq.selected;
+    const auto now = GetTickCount64();
+    if (!(target == lastWheel) || now-wheelAt > 450) remember();
+    lastWheel = target;
+    wheelAt = now;
+    const float current = value(target.id);
+    const float step = node ? .1f : range(target.id).step;
+    setValue(target.id,current+steps*step);
+    commit(target.id >= C::Width);
+}

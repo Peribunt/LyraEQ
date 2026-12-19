@@ -1,7 +1,10 @@
-# Room Simulator
+# Lyra EQ room simulator
 
-Lyra EQ includes a deterministic native room acoustic simulator implemented in
-Rust (`backend/src/room_*.rs`; the UI controller remains in `studio/src/room_ui.rs`).
+For the DirectX 11 app, see [Desk controls](../README.md#lyra-desk-controls).
+Desk uses `src/desk/room_view.cpp`, `src/desk/scene.cpp` and `src/engine/room.cpp`.
+
+This document describes the shared Rust backend (`backend/src/room_*.rs`)
+and its original Studio controls.
 It models a rectangular listening room, surface
 absorption, listener and speaker geometry, early reflections, and a simplified
 outer-ear response, then synthesizes a stereo/4-channel binaural room impulse
@@ -22,9 +25,6 @@ assets are used.
 | `backend/src/room_audio.rs` | Discrete multi-channel BRIR synthesis, float32 WAV encoding, test stimuli, native playback |
 | `backend/src/room_simd.rs` | Runtime-dispatched AVX-512/AVX2/scalar f64 kernels for FIR, path accumulation, tail bank and FFTs |
 | `backend/src/room_config.rs` | Static Equalizer APO dynamic-convolution circuit generator |
-| `studio/src/room_topdown.rs` | Top-down room layout transforms and drag hit-testing |
-| `studio/src/room_view3d.rs` | 3D perspective projection, view-frustum math, dimension handles and hit-testing |
-| `studio/src/room_ui.rs` | Native egui Room Simulator controls, 2D/3D views, preview, saved rooms, persistence |
 
 ## Physics model
 
@@ -242,7 +242,7 @@ Open the **Room Simulator** tab in Lyra EQ:
 Run from the repository root:
 
 ```bat
-cd studio
+cd backend
 cargo test
 ```
 

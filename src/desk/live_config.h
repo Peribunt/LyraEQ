@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#pragma once
+#include <filesystem>
+#include <string>
+#include <vector>
+
+namespace live {
+namespace fs = std::filesystem;
+fs::path dataFolder();
+fs::path configDirectory();
+bool roomCapable(const fs::path& driver);
+bool roomUpdateRequired();
+void writeAtomic(const fs::path& path, const std::string& text);
+bool owned(const std::wstring& guid = {});
+void configure(const fs::path& dir, const std::vector<std::wstring>& devices, const std::string& processing, bool claim);
+void restore(const fs::path& dir);
+void removeDriver(const fs::path& folder);
+}

@@ -1,5 +1,4 @@
-//! Win32 integration for the Lyra EQ installer: elevation, registry,
-//! audio-device enumeration, APO registration, shortcuts and audio service.
+//! Device enumeration and Equalizer APO integration for Lyra Desk Audio.
 
 #![allow(non_snake_case)]
 
@@ -11,56 +10,37 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::ptr::{null, null_mut};
 
+#[path = "live/mod.rs"]
+pub(crate) mod live;
+
 type Hkey = isize;
 
 const HKEY_LOCAL_MACHINE: Hkey = 0x80000002u32 as i32 as isize;
 const KEY_READ: u32 = 0x20019;
 const KEY_WRITE: u32 = 0x20006;
-const KEY_QUERY_VALUE: u32 = 0x0001;
-const KEY_SET_VALUE: u32 = 0x0002;
-const KEY_DELETE: u32 = 0x0001_0000;
-const KEY_ALL_ACCESS: u32 = 0x000F_003F;
 const KEY_WOW64_64KEY: u32 = 0x0100;
-const READ_CONTROL: u32 = 0x0002_0000;
-const WRITE_DAC: u32 = 0x0004_0000;
-const WRITE_OWNER: u32 = 0x0008_0000;
-const DACL_SECURITY_INFORMATION: u32 = 0x0000_0004;
-const OWNER_SECURITY_INFORMATION: u32 = 0x0000_0001;
 const SE_PRIVILEGE_ENABLED: u32 = 0x0000_0002;
 const TOKEN_ADJUST_PRIVILEGES: u32 = 0x0020;
 const TOKEN_QUERY: u32 = 0x0008;
-const TRUSTEE_IS_SID: u32 = 0;
-const TRUSTEE_IS_GROUP: u32 = 2;
-const SET_ACCESS: u32 = 2;
-const SUB_CONTAINERS_AND_OBJECTS_INHERIT: u32 = 0x3;
-const SECURITY_DESCRIPTOR_REVISION: u32 = 1;
-const SECURITY_DESCRIPTOR_MIN_LENGTH: usize = 40;
-const SECURITY_BUILTIN_DOMAIN_RID: u32 = 0x20;
-const DOMAIN_ALIAS_RID_ADMINS: u32 = 0x220;
 const REG_SZ: u32 = 1;
 const REG_EXPAND_SZ: u32 = 2;
 const REG_DWORD: u32 = 4;
 const REG_MULTI_SZ: u32 = 7;
 const ERROR_SUCCESS: i32 = 0;
-const ERROR_INSUFFICIENT_BUFFER: i32 = 122;
 const ERROR_MORE_DATA: i32 = 234;
-const LMEM_ZEROINIT: u32 = 0x0040;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const MB_OK: u32 = 0x0000_0000;
 const MB_YESNO: u32 = 0x0000_0004;
 const MB_ICONERROR: u32 = 0x0000_0010;
-const MB_ICONQUESTION: u32 = 0x0000_0020;
 const MB_ICONWARNING: u32 = 0x0000_0030;
 const MB_ICONINFORMATION: u32 = 0x0000_0040;
 const IDYES: i32 = 6;
 
 const EQUALIZERAPO_KEY: &str = "SOFTWARE\\EqualizerAPO";
 const LYRA_KEY: &str = "SOFTWARE\\LyraEQ";
-pub const LYRA_UNINSTALLER_FILE: &str = "LyraEQ-Uninstall.exe";
 const CHILD_APO_KEY: &str = "SOFTWARE\\EqualizerAPO\\Child APOs";
 const MM_DEVICES_KEY: &str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\MMDevices\\Audio";
 const AUDIO_KEY: &str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Audio";
-const UNINSTALL_KEY: &str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\LyraEQ";
 const CLASSES_KEY: &str = "SOFTWARE\\Classes";
 
 const PRE_MIX_GUID: &str = "{EACD2258-FCAC-4FF4-B36D-419E924A6D79}";
@@ -96,17 +76,6 @@ extern "system" {
         samdesired: u32,
         phkresult: *mut Hkey,
     ) -> i32;
-    fn RegCreateKeyExW(
-        hkey: Hkey,
-        lpsubkey: *const u16,
-        reserved: u32,
-        lpclass: *const u16,
-        dwoptions: u32,
-        samdesired: u32,
-        lpsecurityattributes: *mut c_void,
-        phkresult: *mut Hkey,
-        lpdwdisposition: *mut u32,
-    ) -> i32;
     fn RegQueryValueExW(
         hkey: Hkey,
         lpvaluename: *const u16,
@@ -124,7 +93,6 @@ extern "system" {
         cbdata: u32,
     ) -> i32;
     fn RegDeleteValueW(hkey: Hkey, lpvaluename: *const u16) -> i32;
-    fn RegDeleteKeyExW(hkey: Hkey, lpsubkey: *const u16, samdesired: u32, reserved: u32) -> i32;
     fn RegEnumKeyExW(
         hkey: Hkey,
         dwindex: u32,
@@ -136,17 +104,6 @@ extern "system" {
         lpftlastwritetime: *mut c_void,
     ) -> i32;
     fn RegCloseKey(hkey: Hkey) -> i32;
-    fn RegGetKeySecurity(
-        hkey: Hkey,
-        securityinformation: u32,
-        psecuritydescriptor: *mut c_void,
-        lpcbsecuritydescriptor: *mut u32,
-    ) -> i32;
-    fn RegSetKeySecurity(
-        hkey: Hkey,
-        securityinformation: u32,
-        psecuritydescriptor: *mut c_void,
-    ) -> i32;
     fn OpenProcessToken(
         processhandle: *mut c_void,
         desiredaccess: u32,
@@ -165,60 +122,11 @@ extern "system" {
         previousstate: *mut c_void,
         returnlength: *mut u32,
     ) -> i32;
-    fn AllocateAndInitializeSid(
-        pidentifierauthority: *const SidIdentifierAuthority,
-        nsubauthority: u8,
-        subauthority0: u32,
-        subauthority1: u32,
-        subauthority2: u32,
-        subauthority3: u32,
-        subauthority4: u32,
-        subauthority5: u32,
-        subauthority6: u32,
-        subauthority7: u32,
-        psid: *mut *mut c_void,
-    ) -> i32;
-    fn FreeSid(psid: *mut c_void) -> *mut c_void;
-    fn GetSecurityDescriptorDacl(
-        psecuritydescriptor: *mut c_void,
-        lpdaclpresents: *mut i32,
-        ppdacl: *mut *mut c_void,
-        lpdacldefaulted: *mut i32,
-    ) -> i32;
-    fn InitializeSecurityDescriptor(
-        psecuritydescriptor: *mut c_void,
-        dwrevision: u32,
-    ) -> i32;
-    fn SetSecurityDescriptorOwner(
-        psecuritydescriptor: *mut c_void,
-        powner: *mut c_void,
-        bownerdefaulted: i32,
-    ) -> i32;
-    fn SetSecurityDescriptorDacl(
-        psecuritydescriptor: *mut c_void,
-        bdaclpresent: i32,
-        pdacl: *mut c_void,
-        bdacldefaulted: i32,
-    ) -> i32;
-    fn SetEntriesInAclW(
-        ulc: u32,
-        pexplicitentries: *const ExplicitAccessW,
-        poldexplicitentries: *mut c_void,
-        pnewacl: *mut *mut c_void,
-    ) -> u32;
 }
 
 #[link(name = "shell32")]
 extern "system" {
     fn IsUserAnAdmin() -> i32;
-    fn ShellExecuteW(
-        hwnd: *mut c_void,
-        lpOperation: *const u16,
-        lpFile: *const u16,
-        lpParameters: *const u16,
-        lpDirectory: *const u16,
-        nShowCmd: i32,
-    ) -> *mut c_void;
 }
 
 #[link(name = "user32")]
@@ -226,47 +134,10 @@ extern "system" {
     fn MessageBoxW(hwnd: *mut c_void, lptext: *const u16, lpcaption: *const u16, utype: u32) -> i32;
 }
 
-#[repr(C)]
-struct WinSystemTime {
-    year: u16,
-    month: u16,
-    day_of_week: u16,
-    day: u16,
-    hour: u16,
-    minute: u16,
-    second: u16,
-    milliseconds: u16,
-}
-
 #[link(name = "kernel32")]
 extern "system" {
-    fn GetLocalTime(lpSystemTime: *mut WinSystemTime);
     fn GetCurrentProcess() -> *mut c_void;
     fn CloseHandle(hObject: *mut c_void) -> i32;
-    fn LocalAlloc(uFlags: u32, uBytes: usize) -> *mut c_void;
-    fn LocalFree(hMem: *mut c_void) -> *mut c_void;
-}
-
-#[repr(C)]
-struct SidIdentifierAuthority {
-    value: [u8; 6],
-}
-
-#[repr(C)]
-struct TrusteeW {
-    multiple_trustee: *mut c_void,
-    multiple_trustee_operation: u32,
-    trustee_form: u32,
-    trustee_type: u32,
-    name: *mut u16,
-}
-
-#[repr(C)]
-struct ExplicitAccessW {
-    access_permissions: u32,
-    access_mode: u32,
-    inheritance: u32,
-    trustee: TrusteeW,
 }
 
 #[repr(C)]
@@ -287,26 +158,6 @@ struct TokenPrivileges {
     privileges: [LuidAndAttributes; 1],
 }
 
-pub fn local_timestamp() -> String {
-    let mut time = WinSystemTime {
-        year: 0,
-        month: 0,
-        day_of_week: 0,
-        day: 0,
-        hour: 0,
-        minute: 0,
-        second: 0,
-        milliseconds: 0,
-    };
-    unsafe {
-        GetLocalTime(&mut time);
-    }
-    format!(
-        "{:04}{:02}{:02}-{:02}{:02}{:02}",
-        time.year, time.month, time.day, time.hour, time.minute, time.second
-    )
-}
-
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
@@ -319,40 +170,6 @@ pub fn is_elevated() -> bool {
     unsafe { IsUserAnAdmin() != 0 }
 }
 
-fn quote_arg(arg: &str) -> String {
-    if arg.is_empty() {
-        return "\"\"".to_string();
-    }
-    if arg.chars().any(|c| c.is_whitespace() || c == '"') {
-        format!("\"{}\"", arg.replace('"', "\\\""))
-    } else {
-        arg.to_string()
-    }
-}
-
-pub fn relaunch_elevated(args: &[String]) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| format!("current exe: {}", e))?;
-    let exe_w = wide_os(exe.as_os_str());
-    let op_w = wide("runas");
-    let params = args.iter().map(|arg| quote_arg(arg)).collect::<Vec<_>>().join(" ");
-    let params_w = if params.is_empty() { None } else { Some(wide(&params)) };
-    let result = unsafe {
-        ShellExecuteW(
-            null_mut(),
-            op_w.as_ptr(),
-            exe_w.as_ptr(),
-            params_w.as_ref().map(|v| v.as_ptr()).unwrap_or(null()),
-            null(),
-            1,
-        )
-    };
-    if result as isize > 32 {
-        Ok(())
-    } else {
-        Err(format!("ShellExecuteW(runas) failed ({})", result as isize))
-    }
-}
-
 pub fn message_box(title: &str, text: &str, error: bool) {
     let title_w = wide(title);
     let text_w = wide(text);
@@ -362,18 +179,10 @@ pub fn message_box(title: &str, text: &str, error: bool) {
     }
 }
 
-pub fn confirm_yes_no(title: &str, text: &str) -> bool {
-    let title_w = wide(title);
-    let text_w = wide(text);
-    let result = unsafe {
-        MessageBoxW(
-            null_mut(),
-            text_w.as_ptr(),
-            title_w.as_ptr(),
-            MB_YESNO | MB_ICONQUESTION,
-        )
-    };
-    result == IDYES
+fn show_warning(title: &str, text: &str) {
+    unsafe {
+        MessageBoxW(null_mut(), wide(text).as_ptr(), wide(title).as_ptr(), MB_OK | MB_ICONWARNING);
+    }
 }
 
 struct RegKey(Hkey);
@@ -389,21 +198,6 @@ impl Drop for RegKey {
 impl RegKey {
     fn open(path: &str) -> Option<RegKey> {
         Self::open_with_access(path, KEY_READ | KEY_WOW64_64KEY)
-    }
-
-    fn open_write(path: &str) -> Option<RegKey> {
-        Self::open_with_access(
-            path,
-            KEY_QUERY_VALUE | KEY_SET_VALUE | KEY_WOW64_64KEY,
-        )
-    }
-
-    fn open_manage(path: &str) -> Option<RegKey> {
-        Self::open_with_access(path, KEY_READ | KEY_SET_VALUE | KEY_WOW64_64KEY)
-    }
-
-    fn open_delete(path: &str) -> Option<RegKey> {
-        Self::open_with_access(path, KEY_READ | KEY_WRITE | KEY_DELETE | KEY_WOW64_64KEY)
     }
 
     fn open_with_access(path: &str, access: u32) -> Option<RegKey> {
@@ -425,31 +219,11 @@ impl RegKey {
         }
     }
 
-    fn create(path: &str) -> Result<RegKey, String> {
-        let path_w = wide(path);
-        let mut handle: Hkey = 0;
-        let mut disposition: u32 = 0;
-        let status = unsafe {
-            RegCreateKeyExW(
-                HKEY_LOCAL_MACHINE,
-                path_w.as_ptr(),
-                0,
-                null(),
-                0,
-                KEY_READ | KEY_WRITE | KEY_WOW64_64KEY,
-                null_mut(),
-                &mut handle,
-                &mut disposition,
-            )
-        };
-        if status == ERROR_SUCCESS {
-            Ok(RegKey(handle))
-        } else {
-            Err(format!("RegCreateKeyExW({}) failed: {}", path, status))
-        }
+    fn raw_value(&self, name: &str) -> Option<(u32, Vec<u8>)> {
+        self.try_raw_value(name).ok().flatten()
     }
 
-    fn raw_value(&self, name: &str) -> Option<(u32, Vec<u8>)> {
+    fn try_raw_value(&self, name: &str) -> Result<Option<(u32, Vec<u8>)>, String> {
         let name_w = wide(name);
         let mut value_type: u32 = 0;
         let mut size: u32 = 0;
@@ -464,7 +238,11 @@ impl RegKey {
             )
         };
         if status != ERROR_SUCCESS && status != ERROR_MORE_DATA {
-            return None;
+            return if status == 2 {
+                Ok(None)
+            } else {
+                Err(format!("RegQueryValueExW({}) failed: {}", name, status))
+            };
         }
         let mut data = vec![0u8; size as usize];
         let mut actual = size;
@@ -478,11 +256,11 @@ impl RegKey {
                 &mut actual,
             )
         };
-        if status != ERROR_SUCCESS {
-            return None;
+        if status != ERROR_SUCCESS || actual > size {
+            return Err(format!("RegQueryValueExW({}) failed: {}", name, status));
         }
         data.truncate(actual as usize);
-        Some((value_type, data))
+        Ok(Some((value_type, data)))
     }
 
     fn get_string(&self, name: &str) -> Option<String> {
@@ -652,241 +430,6 @@ fn enable_privilege(privilege_name: &str) -> bool {
     adjusted
 }
 
-fn allocate_administrators_sid() -> Option<*mut c_void> {
-    let authority = SidIdentifierAuthority {
-        value: [0, 0, 0, 0, 0, 5],
-    };
-    let mut sid: *mut c_void = null_mut();
-    let status = unsafe {
-        AllocateAndInitializeSid(
-            &authority,
-            2,
-            SECURITY_BUILTIN_DOMAIN_RID,
-            DOMAIN_ALIAS_RID_ADMINS,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            &mut sid,
-        )
-    };
-    if status == 0 {
-        None
-    } else {
-        Some(sid)
-    }
-}
-
-fn take_registry_key_ownership(path: &str) -> Result<(), String> {
-    enable_privilege("SeTakeOwnershipPrivilege");
-    let key = RegKey::open_with_access(path, WRITE_OWNER | KEY_WOW64_64KEY)
-        .ok_or_else(|| format!("open {} with WRITE_OWNER failed", path))?;
-    let sid = allocate_administrators_sid()
-        .ok_or_else(|| "AllocateAndInitializeSid(Administrators) failed".to_string())?;
-    let sd = unsafe { LocalAlloc(LMEM_ZEROINIT, SECURITY_DESCRIPTOR_MIN_LENGTH) };
-    if sd.is_null() {
-        unsafe {
-            let _ = FreeSid(sid);
-        }
-        return Err("LocalAlloc(security descriptor) failed".to_string());
-    }
-    let initialized =
-        unsafe { InitializeSecurityDescriptor(sd, SECURITY_DESCRIPTOR_REVISION) } != 0;
-    let owner_set = initialized && unsafe { SetSecurityDescriptorOwner(sd, sid, 0) } != 0;
-    let status = if owner_set {
-        unsafe { RegSetKeySecurity(key.0, OWNER_SECURITY_INFORMATION, sd) }
-    } else {
-        -1
-    };
-    unsafe {
-        let _ = LocalFree(sd);
-        let _ = FreeSid(sid);
-    }
-    if status == ERROR_SUCCESS {
-        Ok(())
-    } else {
-        Err(format!("taking ownership of {} failed: {}", path, status))
-    }
-}
-
-fn make_registry_key_writable(path: &str) -> Result<(), String> {
-    let key = RegKey::open_with_access(path, READ_CONTROL | WRITE_DAC | KEY_WOW64_64KEY)
-        .ok_or_else(|| format!("open {} with WRITE_DAC failed", path))?;
-    let mut size: u32 = 0;
-    let status = unsafe {
-        RegGetKeySecurity(key.0, DACL_SECURITY_INFORMATION, null_mut(), &mut size)
-    };
-    if status != ERROR_SUCCESS && status != ERROR_INSUFFICIENT_BUFFER {
-        return Err(format!("RegGetKeySecurity({}) failed: {}", path, status));
-    }
-    if size == 0 {
-        size = 1;
-    }
-    let old_sd = unsafe { LocalAlloc(LMEM_ZEROINIT, size as usize) };
-    if old_sd.is_null() {
-        return Err("LocalAlloc(old security descriptor) failed".to_string());
-    }
-    let status = unsafe {
-        RegGetKeySecurity(key.0, DACL_SECURITY_INFORMATION, old_sd, &mut size)
-    };
-    if status != ERROR_SUCCESS {
-        unsafe {
-            let _ = LocalFree(old_sd);
-        }
-        return Err(format!("RegGetKeySecurity({}) failed: {}", path, status));
-    }
-    let mut acl_present = 0;
-    let mut old_acl: *mut c_void = null_mut();
-    let mut acl_defaulted = 0;
-    let got_acl = unsafe {
-        GetSecurityDescriptorDacl(old_sd, &mut acl_present, &mut old_acl, &mut acl_defaulted)
-    } != 0;
-    if !got_acl {
-        unsafe {
-            let _ = LocalFree(old_sd);
-        }
-        return Err(format!(
-            "GetSecurityDescriptorDacl({}) failed",
-            path
-        ));
-    }
-    let sid = match allocate_administrators_sid() {
-        Some(sid) => sid,
-        None => {
-            unsafe {
-                let _ = LocalFree(old_sd);
-            }
-            return Err("AllocateAndInitializeSid(Administrators) failed".to_string());
-        }
-    };
-    let entries = ExplicitAccessW {
-        access_permissions: KEY_ALL_ACCESS,
-        access_mode: SET_ACCESS,
-        inheritance: SUB_CONTAINERS_AND_OBJECTS_INHERIT,
-        trustee: TrusteeW {
-            multiple_trustee: null_mut(),
-            multiple_trustee_operation: 0,
-            trustee_form: TRUSTEE_IS_SID,
-            trustee_type: TRUSTEE_IS_GROUP,
-            name: sid as *mut u16,
-        },
-    };
-    let mut new_acl: *mut c_void = null_mut();
-    let acl_status =
-        unsafe { SetEntriesInAclW(1, &entries, old_acl, &mut new_acl) };
-    if acl_status != 0 {
-        unsafe {
-            let _ = FreeSid(sid);
-            let _ = LocalFree(old_sd);
-        }
-        return Err(format!("SetEntriesInAclW({}) failed: {}", path, acl_status));
-    }
-    let sd = unsafe { LocalAlloc(LMEM_ZEROINIT, SECURITY_DESCRIPTOR_MIN_LENGTH) };
-    if sd.is_null() {
-        unsafe {
-            let _ = LocalFree(new_acl);
-            let _ = FreeSid(sid);
-            let _ = LocalFree(old_sd);
-        }
-        return Err("LocalAlloc(new security descriptor) failed".to_string());
-    }
-    let initialized =
-        unsafe { InitializeSecurityDescriptor(sd, SECURITY_DESCRIPTOR_REVISION) } != 0;
-    let dacl_set =
-        initialized && unsafe { SetSecurityDescriptorDacl(sd, 1, new_acl, 0) } != 0;
-    let status = if dacl_set {
-        unsafe { RegSetKeySecurity(key.0, DACL_SECURITY_INFORMATION, sd) }
-    } else {
-        -1
-    };
-    unsafe {
-        let _ = LocalFree(sd);
-        let _ = LocalFree(new_acl);
-        let _ = FreeSid(sid);
-        let _ = LocalFree(old_sd);
-    }
-    if status == ERROR_SUCCESS {
-        Ok(())
-    } else {
-        Err(format!("making {} writable failed: {}", path, status))
-    }
-}
-
-fn open_fx_key_for_write(path: &str) -> Option<RegKey> {
-    if let Some(key) = RegKey::open_write(path) {
-        return Some(key);
-    }
-    if make_registry_key_writable(path).is_ok() {
-        if let Some(key) = RegKey::open_write(path) {
-            return Some(key);
-        }
-    }
-    if take_registry_key_ownership(path).is_ok() && make_registry_key_writable(path).is_ok() {
-        if let Some(key) = RegKey::open_write(path) {
-            return Some(key);
-        }
-    }
-    None
-}
-
-fn create_fx_key(fx_path: &str, device_path: &str) -> Result<RegKey, String> {
-    match RegKey::create(fx_path) {
-        Ok(key) => Ok(key),
-        Err(first_error) => {
-            take_registry_key_ownership(device_path).map_err(|error| {
-                format!(
-                    "create {}: {} (ownership fallback failed: {})",
-                    fx_path, first_error, error
-                )
-            })?;
-            make_registry_key_writable(device_path).map_err(|error| {
-                format!(
-                    "create {}: {} (writable fallback failed: {})",
-                    fx_path, first_error, error
-                )
-            })?;
-            RegKey::create(fx_path).map_err(|error| {
-                format!(
-                    "create {}: {} (after permission fallback; initial error: {})",
-                    fx_path, error, first_error
-                )
-            })
-        }
-    }
-}
-
-fn open_key_for_delete(path: &str) -> Option<RegKey> {
-    if let Some(key) = RegKey::open_delete(path) {
-        return Some(key);
-    }
-    if take_registry_key_ownership(path).is_ok() && make_registry_key_writable(path).is_ok() {
-        return RegKey::open_delete(path);
-    }
-    None
-}
-
-fn delete_reg_tree(path: &str) -> bool {
-    if let Some(key) = RegKey::open(path) {
-        let children = key.subkeys();
-        drop(key);
-        for child in children {
-            delete_reg_tree(&format!("{}\\{}", path, child));
-        }
-    }
-    if let Some((parent, name)) = path.rsplit_once('\\') {
-        if let Some(key) = open_key_for_delete(parent) {
-            let name_w = wide(name);
-            let status = unsafe {
-                RegDeleteKeyExW(key.0, name_w.as_ptr(), KEY_WOW64_64KEY, 0)
-            };
-            return status == ERROR_SUCCESS;
-        }
-    }
-    false
-}
-
 pub fn existing_install_path() -> Option<PathBuf> {
     let path = RegKey::open(LYRA_KEY)
         .and_then(|key| key.get_string("InstallPath"))
@@ -901,58 +444,6 @@ pub fn existing_install_path() -> Option<PathBuf> {
     }
 }
 
-pub fn existing_start_menu_folder() -> String {
-    RegKey::open(LYRA_KEY)
-        .and_then(|key| key.get_string("StartMenuFolder"))
-        .or_else(|| {
-            RegKey::open(EQUALIZERAPO_KEY).and_then(|key| key.get_string("Start Menu Folder"))
-        })
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| "Lyra EQ".to_string())
-}
-
-pub fn existing_start_menu_folder_raw() -> Option<String> {
-    if let Some(folder) = RegKey::open(LYRA_KEY).and_then(|key| key.get_string("StartMenuFolder")) {
-        return Some(folder);
-    }
-    RegKey::open(EQUALIZERAPO_KEY).and_then(|key| key.get_string("Start Menu Folder"))
-}
-
-pub fn existing_legacy_backup_path() -> Option<PathBuf> {
-    RegKey::open(LYRA_KEY)
-        .and_then(|key| key.get_string("LegacyBackupPath"))
-        .filter(|value| !value.trim().is_empty())
-        .map(PathBuf::from)
-}
-
-pub fn export_equalizerapo_registry(backup_dir: &Path) -> Result<(), String> {
-    if RegKey::open(EQUALIZERAPO_KEY).is_none() {
-        return Ok(());
-    }
-    let target = backup_dir.join("EqualizerAPO.reg");
-    let target_text = target.to_string_lossy().to_string();
-    run_command(
-        &system32("reg.exe"),
-        &[
-            "export",
-            "HKLM\\SOFTWARE\\EqualizerAPO",
-            &target_text,
-            "/y",
-            "/reg:64",
-        ],
-    )
-    .map(|_| ())
-}
-
-pub fn import_equalizerapo_registry(backup_dir: &Path) -> Result<(), String> {
-    let source = backup_dir.join("EqualizerAPO.reg");
-    if !source.is_file() {
-        return Ok(());
-    }
-    let source_text = source.to_string_lossy().to_string();
-    run_command(&system32("reg.exe"), &["import", &source_text, "/reg:64"]).map(|_| ())
-}
-
 pub fn config_path_from_registry() -> Option<PathBuf> {
     let key = RegKey::open(EQUALIZERAPO_KEY)?;
     key.get_string("ConfigPath").map(PathBuf::from)
@@ -961,11 +452,6 @@ pub fn config_path_from_registry() -> Option<PathBuf> {
 fn system32(tool: &str) -> String {
     let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
     format!("{}\\System32\\{}", root, tool)
-}
-
-fn powershell_exe() -> String {
-    let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
-    format!("{}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", root)
 }
 
 fn run_command(program: &str, args: &[&str]) -> Result<String, String> {
@@ -981,37 +467,6 @@ fn run_command(program: &str, args: &[&str]) -> Result<String, String> {
     } else {
         Err(format!("{} {:?} exited with {}: {}", program, args, output.status, text.trim()))
     }
-}
-
-fn run_powershell(script: &str) -> Result<String, String> {
-    run_command(
-        &powershell_exe(),
-        &["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script],
-    )
-}
-
-pub fn stop_audio_service() -> Result<(), String> {
-    run_powershell(
-        "Stop-Service -Name Audiosrv -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 500",
-    )
-    .map(|_| ())
-}
-
-pub fn start_audio_service() -> Result<(), String> {
-    run_powershell(
-        "Start-Service -Name Audiosrv -ErrorAction Stop; Start-Sleep -Milliseconds 400",
-    )
-    .map(|_| ())
-}
-
-pub fn grant_config_directory_access(dir: &Path) -> Result<(), String> {
-    let dir_text = dir.to_string_lossy().to_string();
-    let grant = "*S-1-5-32-545:(OI)(CI)F";
-    run_command(
-        &system32("icacls.exe"),
-        &[&dir_text, "/grant", grant, "/T", "/Q"],
-    )
-    .map(|_| ())
 }
 
 pub fn register_apo_dll(dll: &Path) -> Result<(), String> {
@@ -1040,11 +495,6 @@ pub fn apo_registered() -> bool {
         && RegKey::open(&post_clsid).is_some()
 }
 
-pub fn set_disable_protected_audio_dg() -> Result<(), String> {
-    let key = RegKey::create(AUDIO_KEY)?;
-    key.set_dword("DisableProtectedAudioDG", 1)
-}
-
 #[derive(Clone, Debug)]
 pub struct AudioDevice {
     pub id: String,
@@ -1063,26 +513,6 @@ impl AudioDevice {
             if self.input { "Capture" } else { "Render" },
             self.id
         )
-    }
-
-    pub fn kind_label(&self) -> &'static str {
-        if self.input { "Capture" } else { "Playback" }
-    }
-
-    pub fn state_label(&self) -> String {
-        let mut parts = Vec::new();
-        if self.disabled {
-            parts.push("Disabled");
-        }
-        if self.unplugged {
-            parts.push("Unplugged");
-        }
-        if self.installed {
-            parts.push("Equalizer APO installed");
-        } else {
-            parts.push("Not installed");
-        }
-        parts.join(" · ")
     }
 }
 
@@ -1160,50 +590,6 @@ pub fn enumerate_devices() -> Vec<AudioDevice> {
     devices
 }
 
-pub fn uninstall_device(device: &AudioDevice) -> Result<(), String> {
-    let fx_path = fx_path_for(device);
-    let child_path = format!("{}\\{}", CHILD_APO_KEY, device.id);
-    if let Some(child) = RegKey::open(&child_path) {
-        let original: Vec<Option<String>> = APO_VALUE_NAMES
-            .iter()
-            .map(|name| child.get_string(name))
-            .collect();
-        if original.first().and_then(|value| value.as_deref()) == Some("!KEY") {
-            if !delete_reg_tree(&fx_path) && RegKey::open(&fx_path).is_some() {
-                return Err(format!("cannot delete registry key {}", fx_path));
-            }
-        } else {
-            let fx = open_fx_key_for_write(&fx_path)
-                .ok_or_else(|| format!("cannot open registry key {} for writing", fx_path))?;
-            for (name, value) in APO_VALUE_NAMES.iter().zip(original.iter()) {
-                match value.as_deref() {
-                    Some("!VALUE") | Some("!KEY") | None => fx.delete_value(name),
-                    Some(guid) => fx.set_string(name, guid)?,
-                }
-            }
-        }
-    } else if RegKey::open(&fx_path).is_some() {
-        let fx = open_fx_key_for_write(&fx_path)
-            .ok_or_else(|| format!("cannot open registry key {} for writing", fx_path))?;
-        for name in APO_VALUE_NAMES {
-            if let Some(value) = fx.get_string(name) {
-                if guid_is_ours(&value) {
-                    fx.delete_value(name);
-                }
-            }
-        }
-    }
-    delete_reg_tree(&child_path);
-    if let Some(parent) = RegKey::open_manage(CHILD_APO_KEY) {
-        parent.delete_value(&device.id);
-        if parent.subkeys().is_empty() {
-            drop(parent);
-            delete_reg_tree(CHILD_APO_KEY);
-        }
-    }
-    Ok(())
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum InstallMode {
     LfxGfx,
@@ -1211,24 +597,14 @@ enum InstallMode {
     SfxEfx,
 }
 
-pub fn install_device(device: &AudioDevice) -> Result<(), String> {
-    if device_is_installed(device) {
-        uninstall_device(device)?;
-    }
-    let device_path = device.registry_path();
-    let fx_path = format!("{}\\FxProperties", device_path);
-    let props_path = format!("{}\\Properties", device_path);
-    let child_path = format!("{}\\{}", CHILD_APO_KEY, device.id);
-
-    let fx_existed = RegKey::open(&fx_path).is_some();
-    let existing_fx = if fx_existed {
-        open_fx_key_for_write(&fx_path)
-    } else {
-        None
-    };
-    if fx_existed && existing_fx.is_none() {
-        return Err(format!("cannot open registry key {} for writing", fx_path));
-    }
+fn install_effects(
+    device: &AudioDevice,
+    existing_fx: Option<RegKey>,
+    create_child: impl FnOnce() -> Result<RegKey, String>,
+    create_fx: impl FnOnce() -> Result<RegKey, String>,
+) -> Result<RegKey, String> {
+    let props_path = format!("{}\\Properties", device.registry_path());
+    let fx_existed = existing_fx.is_some();
     let mut original: HashMap<&str, String> = HashMap::new();
     for name in APO_VALUE_NAMES {
         let value = existing_fx
@@ -1264,7 +640,7 @@ pub fn install_device(device: &AudioDevice) -> Result<(), String> {
         }
     }
 
-    let child = RegKey::create(&child_path)?;
+    let child = create_child()?;
     for name in APO_VALUE_NAMES {
         let value = original.get(name).map(|value| value.as_str()).unwrap_or("!VALUE");
         child.set_string(name, value)?;
@@ -1353,7 +729,7 @@ pub fn install_device(device: &AudioDevice) -> Result<(), String> {
     let fx = if let Some(key) = existing_fx {
         key
     } else {
-        let key = create_fx_key(&fx_path, &device_path)?;
+        let key = create_fx()?;
         key.set_string(FX_TITLE_NAME, "Equalizer APO")?;
         key
     };
@@ -1397,176 +773,5 @@ pub fn install_device(device: &AudioDevice) -> Result<(), String> {
         }
     }
     fx.delete_value(DISABLE_ENHANCEMENTS_NAME);
-    Ok(())
-}
-
-pub fn write_install_registry(
-    install_dir: &Path,
-    start_menu_folder: &str,
-    legacy_backup_path: Option<&Path>,
-) -> Result<(), String> {
-    let key = RegKey::create(EQUALIZERAPO_KEY)?;
-    let install_text = install_dir.to_string_lossy().to_string();
-    let old_install = key.get_string("InstallPath").unwrap_or_default();
-    let config_dir = install_dir.join("config");
-    let config_text = config_dir.to_string_lossy().to_string();
-    key.set_string("InstallPath", &install_text)?;
-    if old_install.is_empty()
-        || !old_install.eq_ignore_ascii_case(&install_text)
-        || key
-            .get_string("ConfigPath")
-            .map(|value| value.trim().is_empty())
-            .unwrap_or(true)
-    {
-        key.set_string("ConfigPath", &config_text)?;
-    }
-    if !key.has_value("EnableTrace") {
-        key.set_string("EnableTrace", "false")?;
-    }
-
-    //
-    // Keep Lyra-owned preferences in SOFTWARE\LyraEQ so legacy Equalizer APO
-    // values (notably Start Menu Folder and Child APOs) remain intact for other
-    // Equalizer APO applications.
-    //
-    let lyra = RegKey::create(LYRA_KEY)?;
-    lyra.set_string("InstallPath", &install_text)?;
-    lyra.set_string("StartMenuFolder", start_menu_folder)?;
-    match legacy_backup_path {
-        Some(path) => lyra.set_string("LegacyBackupPath", &path.to_string_lossy())?,
-        None => lyra.delete_value("LegacyBackupPath"),
-    }
-    Ok(())
-}
-
-pub fn write_uninstall_registry(
-    install_dir: &Path,
-    version: &str,
-    publisher: &str,
-) -> Result<(), String> {
-    let key = RegKey::create(UNINSTALL_KEY)?;
-    let install_text = install_dir.to_string_lossy().to_string();
-    let exe = install_dir.join("LyraEQ.exe").to_string_lossy().to_string();
-    let uninstaller = install_dir
-        .join(LYRA_UNINSTALLER_FILE)
-        .to_string_lossy()
-        .to_string();
-    key.set_string("DisplayName", "Lyra EQ")?;
-    key.set_string("DisplayVersion", version)?;
-    key.set_string("Publisher", publisher)?;
-    key.set_string("InstallLocation", &install_text)?;
-    key.set_string("DisplayIcon", &exe)?;
-    key.set_string("UninstallString", &format!("\"{}\" --uninstall", uninstaller))?;
-    key.set_dword("NoModify", 1)?;
-    key.set_dword("NoRepair", 1)?;
-    Ok(())
-}
-
-pub fn remove_install_registry() {
-    delete_reg_tree(LYRA_KEY);
-    delete_reg_tree(UNINSTALL_KEY);
-}
-
-pub fn create_shortcut(
-    shortcut_path: &Path,
-    target: &Path,
-    arguments: &str,
-    working_dir: &Path,
-    description: &str,
-) -> Result<(), String> {
-    if let Some(parent) = shortcut_path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("create shortcut dir: {}", e))?;
-    }
-    let script = "$w=New-Object -ComObject WScript.Shell; $s=$w.CreateShortcut($env:LYRA_LNK); $s.TargetPath=$env:LYRA_TARGET; $s.WorkingDirectory=$env:LYRA_WORKDIR; if($env:LYRA_ARGS){$s.Arguments=$env:LYRA_ARGS}; $s.IconLocation=$env:LYRA_TARGET; if($env:LYRA_DESC){$s.Description=$env:LYRA_DESC}; $s.Save()";
-    let output = Command::new(powershell_exe())
-        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script])
-        .env("LYRA_LNK", shortcut_path)
-        .env("LYRA_TARGET", target)
-        .env("LYRA_WORKDIR", working_dir)
-        .env("LYRA_ARGS", arguments)
-        .env("LYRA_DESC", description)
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|error| format!("create shortcut: {}", error))?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(format!(
-            "create shortcut failed: {} {}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        ))
-    }
-}
-
-pub fn remove_shortcut(path: &Path) {
-    let _ = std::fs::remove_file(path);
-}
-
-pub fn remove_directory_if_empty(path: &Path) {
-    if let Ok(entries) = std::fs::read_dir(path) {
-        if entries.count() == 0 {
-            let _ = std::fs::remove_dir(path);
-        }
-    }
-}
-
-pub fn start_menu_programs_dir() -> PathBuf {
-    let program_data = std::env::var_os("ProgramData")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("C:\\ProgramData"));
-    program_data
-        .join("Microsoft")
-        .join("Windows")
-        .join("Start Menu")
-        .join("Programs")
-}
-
-pub fn public_desktop_dir() -> PathBuf {
-    std::env::var_os("PUBLIC")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("C:\\Users\\Public"))
-        .join("Desktop")
-}
-
-pub fn launch_unelevated(path: &Path) -> Result<(), String> {
-    let path_text = path.to_string_lossy().to_string();
-    Command::new("explorer.exe")
-        .arg(path_text)
-        .spawn()
-        .map(|_| ())
-        .map_err(|error| format!("launch Lyra EQ: {}", error))
-}
-
-pub fn show_warning(title: &str, text: &str) {
-    let title_w = wide(title);
-    let text_w = wide(text);
-    unsafe {
-        MessageBoxW(
-            null_mut(),
-            text_w.as_ptr(),
-            title_w.as_ptr(),
-            MB_OK | MB_ICONWARNING,
-        );
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn opens_existing_fxproperties_with_minimal_write_access() {
-        let Some(device) = enumerate_devices().into_iter().find(|device| !device.input) else {
-            return;
-        };
-        let path = format!("{}\\FxProperties", device.registry_path());
-        if RegKey::open(&path).is_some() {
-            assert!(
-                RegKey::open_write(&path).is_some(),
-                "open_write must not request DELETE or CREATE_SUB_KEY on {}",
-                path
-            );
-        }
-    }
+    Ok(fx)
 }

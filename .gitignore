@@ -1,10 +1,14 @@
 # Rust build outputs
 /backend/target/
-/studio/target/
-/installer/target/
 
 # Visual Studio build intermediates in the EqualizerAPO source tree
 /src/EqualizerAPO/**/x64/
+/build/optimized/obj/
+/build/optimized/*.pdb
+/build/optimized/*.exp
+/build/optimized/EqualizerAPO.lib
+/build/headless/
+/ui/data/desk.state
 
 # Local editor / OS files
 .vs/

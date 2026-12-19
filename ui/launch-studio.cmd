@@ -1,4 +1,2 @@
 @echo off
-setlocal
-start "" "%~dp0..\LyraEQ.exe" %*
-endlocal
+"%~dp0..\launch-desk.cmd" %*

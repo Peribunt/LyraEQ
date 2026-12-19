@@ -1,15 +1,15 @@
 # `ui/` — Lyra EQ runtime data
 
-The legacy Node/Edge browser UI has been removed. All UI code now lives in
-`../studio/` (native Rust + eframe/egui).
+The DirectX 11 interface lives in `../src/desk/`. Run `launch-studio.cmd`
+to open Desk. In the repository, Desk saves the current session to
+`data/desk.state`. Installed builds use `%LOCALAPPDATA%\Lyra EQ` instead.
 
-This directory remains for compatibility with the native app's repository data
-layout:
+Desk can read the previous Studio EQ, room and preset files without overwriting them:
 
 - `data/state.json` — EQ bands, preamp, bypass, range, and curve mode
 - `data/room-state.json` — Room Simulator room/layout state
 - `data/room-applied.json` — applied room-circuit toggle and original-mix settings
 - `data/saved-configs.json` — saved EQ configurations
 - `data/saved-rooms.json` — saved rooms
-- `data/ui-theme.json` — selected theme
-- `launch-studio.cmd` — launches `../LyraEQ.exe`
+
+The old theme and head-tracking settings are not used by Desk.

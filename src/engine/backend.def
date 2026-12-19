@@ -1,0 +1,7 @@
+LIBRARY LyraEQBackend.dll
+EXPORTS
+    lyra_studio_create
+    lyra_studio_destroy
+    lyra_studio_call
+    lyra_backend_string_free
+    lyra_backend_call
