@@ -289,15 +289,22 @@ void Desk::trackingTick()
         notify(t.error);
         return;
     }
-    if (t.step || t.status==Status::Tracking) {
-        const double mapped = t.facing();
-        if (std::abs(std::remainder(mapped-room.facing_deg,360.))>.02) {
-            room.facing_deg = float(mapped);
-            if (room.enabled) apply();
-            if (!advanced && roomView) refresh();
-        }
-    }
+    if (t.step || t.status==Status::Tracking) followPose(float(t.facing()));
     if (visible) refresh();
+}
+
+void Desk::followPose(float angle)
+{
+    const auto update = [angle](Room& target,bool follow) {
+        if (!follow || std::abs(std::remainder(angle-target.facing_deg,360.f))<=.02f) return false;
+        target.facing_deg = angle;
+        return true;
+    };
+    const bool music = update(editingMedia ? otherRoom : room,musicTracking);
+    const bool media = update(editingMedia ? room : otherRoom,mediaTracking && (routing || editingMedia));
+    if ((music && (editingMedia ? otherRoom : room).enabled) ||
+        (media && routing && (editingMedia ? room : otherRoom).enabled)) apply();
+    if ((editingMedia ? media : music) && !advanced && !mixerView && roomView) refresh();
 }
 
 void Desk::trackingSpace()
@@ -363,10 +370,7 @@ void Desk::trackingAction(int index)
                 else if (t.status==Status::Tracking) t.recenter(t.yaw);
                 else { notify(L"Face the camera before recentering."); return; }
             }
-            if ((index==Begin || save) && room.facing_deg!=0) {
-                room.facing_deg = 0;
-                if (room.enabled) apply();
-            }
+            if (index==Begin || save) followPose(0);
             break;
         default: return;
         }
@@ -472,7 +476,8 @@ void Desk::trackingPanel()
     const bool valid = t.status==Status::Tracking;
     canvas.circle({x+25,163},4,valid ? white : t.status==Status::Off ? faint : warning);
     canvas.text(status,box(x+40,145,w-195,36),17,white,600);
-    canvas.text(room.enabled ? L"Room on" : L"Room off  /  Preview",box(x+w-155,145,135,36),13,soft,500,2);
+    canvas.text(t.active() && !followingHead() ? L"Off in Mixer" : room.enabled ? L"Room on" : L"Room off  /  Preview",
+                box(x+w-155,145,135,36),13,soft,500,2);
     const float bottom = 128+h;
     const float info = x+w-215, span = x+w-info-16;
     const Rect preview{x+20,186,info-20,bottom-171};

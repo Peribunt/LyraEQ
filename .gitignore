@@ -9,6 +9,8 @@
 /build/optimized/EqualizerAPO.lib
 /build/headless/
 /ui/data/desk.state
+/ui/data/mixer.state
+/ui/data/mixer.routes
 
 # Local editor / OS files
 .vs/

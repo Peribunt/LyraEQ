@@ -23,6 +23,7 @@ bool Desk::start(const fs::path& path,bool noSync,bool checkUpdates)
     audio.noSync = noSync;
     preferences(false);
     loadSession();
+    mixer.load(live::dataFolder(),noSync);
     if (checkUpdates && !noSync) checkUpdate(false);
     SetTimer(window,1,16,nullptr);
     if (!path.empty()) open(path);
@@ -52,6 +53,7 @@ LRESULT Desk::message(UINT msg, WPARAM wp, LPARAM lp)
         const bool active = installing || audio.updating(), tap = audio.tap, available = audio.available;
         const bool visible = animating();
         const bool devices = audio.tick(visible && !approximate);
+        mixerTick(devices);
         correctionTick();
         analysisTick();
         trackingTick();
@@ -84,7 +86,7 @@ LRESULT Desk::message(UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     }
     case WM_RBUTTONUP:
-        if (roomView && !advanced && menu==C::None && pressed.id==C::None) {
+        if (roomView && !advanced && !mixerView && menu==C::None && pressed.id==C::None) {
             wallOrigin = pointer(lp);
             const int face = camera.pick(wallOrigin);
             if (face>=0) {
@@ -106,7 +108,7 @@ LRESULT Desk::message(UINT msg, WPARAM wp, LPARAM lp)
                           id == C::Aim || id == C::BeamEdge ? IDC_CROSS :
                           id == C::SearchField || id == C::Readout || (id==C::Dimension && target==editing) ? IDC_IBEAM :
                           id == C::Dimension ? (target.index == 2 ? IDC_SIZENS : IDC_SIZEWE) :
-                          parameter(id) && !target.index ? IDC_SIZEWE : IDC_HAND;
+                          id==C::AppVolume || (parameter(id) && !target.index) ? IDC_SIZEWE : IDC_HAND;
             SetCursor(LoadCursorW(nullptr,cursor));
             return TRUE;
         }
@@ -118,11 +120,17 @@ LRESULT Desk::message(UINT msg, WPARAM wp, LPARAM lp)
     case WM_KEYDOWN:
         if (editing.id!=C::None) sizeKey(wp);
         else if (advanced && page==0 && menu==C::None && correctionKey(wp)) return 0;
+        else if (menu==C::ProfileMenu && (wp==VK_UP || wp==VK_DOWN)) {
+            keyboard = true;
+            focus = {C::SetProfile,int(wp==VK_DOWN)};
+            refresh();
+        }
         else if (wp==VK_ESCAPE) {
-            if (menu==C::None) advanced = false;
+            if (menu==C::ProfileMenu && keyboard) focus = {C::ProfileMenu};
+            if (menu==C::None) advanced = mixerView = false;
             menu = C::None; toast.clear(); refresh();
         }
-        else if (advanced && page==1 && tracking.step && wp==VK_SPACE && !(lp & (1LL<<30))) trackingSpace();
+        else if (menu==C::None && advanced && page==1 && tracking.step && wp==VK_SPACE && !(lp & (1LL<<30))) trackingSpace();
         else if (wp==VK_TAB) return Host::message(msg,wp,lp);
         else if (keyboard && focus && (wp==VK_RETURN || wp==VK_SPACE)) {
             if (lp & (1LL<<30)) return 0;
@@ -133,11 +141,17 @@ LRESULT Desk::message(UINT msg, WPARAM wp, LPARAM lp)
                 menu=C::None;
                 activate(focus);
             }
+        } else if (keyboard && focus.id==C::AppVolume && (wp==VK_LEFT || wp==VK_RIGHT)) {
+            if (!audio.noSync && size_t(focus.index)<mixer.apps.size() && mixer.apps[focus.index].adjustable) {
+                const auto volume = mixer.apps[focus.index].volume;
+                mixer.volume(focus.index,std::clamp(volume+(wp==VK_LEFT ? -.01f : .01f),0.f,1.f));
+                refresh();
+            }
         } else if (keyboard && parameter(focus.id) && (wp==VK_LEFT || wp==VK_RIGHT)) {
             adjust(focus,wp==VK_LEFT?-1.f:1.f);
         } else if (const auto command=ui::shortcut(shortcuts,ui::Chord::current(wp))) {
             activate(command);
-        } else if (wp==VK_DELETE && !advanced && menu==C::None && GetKeyState(VK_CONTROL)>=0) {
+        } else if (wp==VK_DELETE && !advanced && !mixerView && menu==C::None && GetKeyState(VK_CONTROL)>=0) {
             if (!roomView) activate(C::Remove);
             else if (inspector>=2 && inspector<=room.speakerCount+1) activate(C::RemoveSpeaker);
         }

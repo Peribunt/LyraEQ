@@ -34,24 +34,35 @@ void Desk::button(Rect r, Control id, std::wstring_view label, bool enabled)
 void Desk::header()
 {
     brand(canvas,width);
-    const auto preset = box(180,13,180,36);
-    if (zone(preset,C::PresetMenu) || menu == C::PresetMenu) canvas.fill(preset, raised, 7);
-    const auto& name = roomView ? room.name : eq.name;
-    canvas.text(name + ((roomView ? room.edited : eq.edited) ? L"  ·" : L""), box(192,12,136,36), 15, white, 550);
-    icon(C::PresetMenu, {342,31}, soft);
-    button(box(368,14,34,34), C::Undo, L"", !undo.empty());
-    button(box(404,14,34,34), C::Redo, L"", !redo.empty());
-    const float center = (438+width-298)/2;
-    constexpr C pages[] = {C::EqView,C::RoomView,C::Advanced};
-    constexpr const wchar_t* titles[] = {L"Equalizer",L"Room",L"Advanced"};
-    for (int i=0; i<3; ++i) {
-        const auto r = ui::cell(box(center-129,9,258,44),i,3);
-        tab(r,{pages[i]},titles[i],(advanced ? 2 : int(roomView))==i,59,navigation);
-        if ((i==1 && room.enabled) || (i==2 && tracking.active())) canvas.circle({r.right-8,30},3,bypass && i==1 ? faint : accent);
-    }
+    const bool compact = width<1110;
     const float x = width - 298;
-    const bool hot = toggle(box(x-5,11,148,40),{C::Power},{x+95,20},powerKnob,!bypass);
-    canvas.text(bypass ? L"Bypassed" : audio.connected ? L"Processing" : L"EQ on", box(x,11,82,40), 14, hot ? white : soft, 500, 2);
+    const float end = compact ? x+82 : x-4;
+    const float pageWidth = compact ? 294 : 336;
+    const float start = std::max(440.f,(width-pageWidth)*.5f);
+    const float tabs = std::min(start,end-pageWidth);
+    if (mixerView) {
+        canvas.text(L"Application mixer",box(184,12,tabs-195,36),15,soft,550);
+    } else {
+        const float right = std::min(365.f,tabs-68);
+        const auto preset = box(184,13,right-184,36);
+        if (zone(preset,C::PresetMenu) || menu == C::PresetMenu) canvas.fill(preset,raised,7);
+        const auto& name = roomView ? room.name : eq.name;
+        canvas.text(name + ((roomView ? room.edited : eq.edited) ? L"  ·" : L""),box(192,12,right-219,36),14,white,550);
+        icon(C::PresetMenu,{right-13,31},soft);
+        button(box(right+1,14,31,34),C::Undo,L"",!undo.empty());
+        button(box(right+33,14,31,34),C::Redo,L"",!redo.empty());
+    }
+    constexpr C pages[] = {C::EqView,C::RoomView,C::MixerView,C::Advanced};
+    constexpr const wchar_t* titles[] = {L"Equalizer",L"Room",L"Mixer",L"Advanced"};
+    const auto selected = mixerView ? C::MixerView : advanced ? C::Advanced : roomView ? C::RoomView : C::EqView;
+    for (int i=0;i<4;++i) {
+        const auto r = ui::cell(box(tabs,9,pageWidth,44),i,4);
+        tab(r,{pages[i]},titles[i],selected==pages[i],59,navigation);
+        if ((i==1 && room.enabled) || (i==2 && routing) || (i==3 && tracking.active() && !compact))
+            canvas.circle({r.right-7,30},3,bypass && i==1 ? faint : accent);
+    }
+    const bool hot = toggle(compact ? box(x+86,11,57,40) : box(x-5,11,148,40),{C::Power},{x+95,20},powerKnob,!bypass);
+    if (!compact) canvas.text(bypass ? L"Bypassed" : audio.connected ? L"Processing" : L"EQ on",box(x,11,82,40),14,hot ? white : soft,500,2);
     canvas.line({width-144,20},{width-144,42},border);
     button(box(width-137,12,40,38), C::Minimize);
     button(box(width-94,12,40,38), C::Maximize);
@@ -291,6 +302,7 @@ void Desk::controls(Rect bounds)
 
 void Desk::popup()
 {
+    if (menu==C::RouteMusic || menu==C::RouteMedia) { mixerMenu(); return; }
     if (menu == C::Surface) { surfaceMenu(); return; }
     if (menu == C::WallMenu) { wallMenu(); return; }
     if (menu == C::HeadsetMenu) { headphoneMenu(); return; }
@@ -315,6 +327,7 @@ void Desk::popup()
     if (menu == C::Outputs || menu == C::Inputs) { outputMenu(); return; }
     if (menu == C::CameraMenu) { cameraMenu(); return; }
     if (menu == C::SavedPhones) { savedPhonesMenu(); return; }
+    if (menu == C::ProfileMenu) { profileMenu(); return; }
     if (menu == C::Library) { library(); return; }
     if (menu == C::Channel) {
         card(box(506,109,144,285));
@@ -330,7 +343,7 @@ void Desk::popup()
     const int count = types ? int(std::size(shapes)) : roomView ? int(std::size(acoustics::rooms)) : int(std::size(presets));
     const int n = count+(types ? 0 : roomView?4:6);
     const float step = std::min(35.f,(height-88)/n);
-    const float h = 14.f+n*step+(types ? 0 : 12), x = types ? 23.f : 180.f, y = types ? height-147-h : 54;
+    const float h = 14.f+n*step+(types ? 0 : 12), x = types ? 23.f : 184.f, y = types ? height-147-h : 54;
     card(box(x,y,222,h),10);
     for (int i = 0; i < n; ++i) {
         constexpr C actions[] = {C::OpenEq,C::SaveEq,C::SaveAs,C::Library,C::CopyCurve,C::PasteCurve};
@@ -365,7 +378,8 @@ void Desk::compose()
     page.top(62);
     const auto footer=page.bottom(77);
     header();
-    if (advanced) advancedPanel();
+    if (mixerView) mixerPanel();
+    else if (advanced) advancedPanel();
     else {
         const auto parameters=page.bottom(116);
         if (roomView) roomPanel();

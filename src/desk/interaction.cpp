@@ -48,7 +48,7 @@ void Desk::remember()
 {
     modified = true;
     if (undo.size() >= 80) undo.pop_front();
-    undo.push_back({eq,room,bypass});
+    undo.push_back({eq,room});
     redo.clear();
     lastWheel = {};
 }
@@ -57,7 +57,11 @@ void Desk::apply()
 {
     pending = false;
     dirty = true;
-    audio.apply(eq,bypass,room.active());
+    const auto& music = editingMedia ? otherRoom : room;
+    const auto& media = editingMedia ? room : otherRoom;
+    audio.apply(editingMedia ? otherEq : eq,bypass,music.active(),mediaGuid,
+                routing ? (editingMedia ? &eq : &otherEq) : nullptr,
+                routing ? media.active() : nullptr,musicCorrection,mediaCorrection);
 }
 
 void Desk::commit(bool acoustic)
@@ -77,8 +81,7 @@ void Desk::switchEq(Equalizer next)
     next.limit(maxHz());
     remember();
     eq = std::move(next);
-    roomView = false;
-    advanced = false;
+    roomView = advanced = mixerView = false;
     apply();
     refresh();
 }
@@ -196,6 +199,10 @@ void Desk::activate(Hit hit)
         break;
     case C::Device: case C::Monitor: case C::Detach:
         if (hit.index>=int(audio.devices.size()) || audio.installing()) break;
+        if (routing && hit.id!=C::Monitor) {
+            notify(L"Turn off routing in Mixer before changing APO outputs.");
+            break;
+        }
         if (hit.id==C::Monitor) {
             audio.watch(hit.index);
             updateHeadset();
@@ -213,7 +220,13 @@ void Desk::activate(Hit hit)
         }
         break;
     case C::UpdateRoomDriver: audio.updateRoomDriver(); break;
-    case C::Restore: audio.disconnect(); modified = true; apply(); break;
+    case C::Restore:
+        routing = false;
+        simpleOutputs.clear();
+        audio.disconnect();
+        modified = true;
+        apply();
+        break;
     case C::Hold: audio.reset(); break;
     case C::Split: split = !split; modified = true; break;
     case C::Mode: remember(); eq.clamped = !eq.clamped; commit(); break;
@@ -241,9 +254,19 @@ void Desk::activate(Hit hit)
     case C::Library: readLibrary(); menu = C::Library; scroll = 0; break;
     case C::LoadSaved: loadSaved(hit.index); break;
     case C::DeleteSaved: deleteSaved(hit.index); break;
-    case C::EqView: case C::RoomView: advanced = false; roomView = hit.id==C::RoomView; break;
-    case C::Advanced: advanced = true; break;
-    case C::CorrectionLink: advanced = true; page = 0; break;
+    case C::EqView: case C::RoomView: advanced = mixerView = false; roomView = hit.id==C::RoomView; break;
+    case C::MixerView: advanced = false; mixerView = true; break;
+    case C::ProfileMenu:
+        menu = hit.id;
+        if (keyboard) focus = {C::SetProfile,int(editingMedia)};
+        break;
+    case C::SetProfile: case C::EditProfile:
+        switchProfile(hit.index!=0);
+        if (hit.id==C::EditProfile) mixerView = roomView = false;
+        else if (keyboard) focus = {C::ProfileMenu};
+        break;
+    case C::Advanced: mixerView = false; advanced = true; break;
+    case C::CorrectionLink: mixerView = false; advanced = true; page = 0; break;
     case C::SavedPhones: case C::UsePhone: case C::DeletePhone: savedPhoneAction(hit); break;
     case C::Page: page = hit.index; break;
     case C::SearchField: focusSearch(true); break;
@@ -385,6 +408,7 @@ void Desk::activate(Hit hit)
         break;
     case C::Power:
         remember();
+        undo.back().togglePower = true;
         bypass = !bypass;
         apply();
         break;
@@ -422,8 +446,8 @@ void Desk::activate(Hit hit)
         auto next = from.back();
         next.eq.limit(maxHz());
         next.room.enabled = room.enabled;
-        to.push_back({std::move(eq),std::move(room),bypass});
-        bypass = next.bypass;
+        to.push_back({std::move(eq),std::move(room),next.togglePower});
+        if (next.togglePower) bypass = !bypass;
         eq = std::move(next.eq);
         room = std::move(next.room);
         if (inspector!=Room::soundTab && inspector!=Room::allTab) inspector = std::min(inspector,room.speakerCount+1);
@@ -451,7 +475,9 @@ void Desk::activate(Hit hit)
     case C::SetChannel:
         if (b) { remember(); b->channel = channelNames[hit.index]; commit(); }
         break;
-    default: break;
+    default:
+        if (hit.id>=C::Routing && hit.id<=C::WindowsMixer) mixerActivate(hit);
+        break;
     }
     if (!audio.message.empty()) notify(std::exchange(audio.message,{}));
     refresh();
@@ -485,6 +511,7 @@ void Desk::down(bool twice)
     if (hover.id == C::None || hover.id == C::Plot) return;
     capture(hover);
     changed = false;
+    if (pressed.id==C::AppRoute || pressed.id==C::AppVolume) { mixerDown(); return; }
     if (pressed.id == C::Node) { eq.selected = pressed.index; dirty = true; }
     if (pressed.id == C::RoomPoint) {
         inspector = pressed.index;
@@ -519,6 +546,7 @@ void Desk::move(Point p)
     const Hit next = hitAt(mouse);
     if (!(next == hover) || next.id == C::Plot || (advanced && page==0 && menu==C::None)) refresh();
     hover = next;
+    if (pressed.id==C::AppRoute || pressed.id==C::AppVolume) { mixerMove(p); return; }
     if (parameter(pressed.id) && !pressed.index) { slide(); return; }
     const float dx = mouse.x-origin.x, dy = origin.y-mouse.y;
     if (pressed.id == C::Material || pressed.id == C::Orbit || pressed.id == C::Face) {
@@ -603,6 +631,7 @@ void Desk::slide()
 
 void Desk::up()
 {
+    if (pressed.id==C::AppRoute || pressed.id==C::AppVolume) { mixerUp(); return; }
     const Hit action = pressed;
     const auto clicked=releasePointer();
     if (pending) apply();
@@ -621,6 +650,10 @@ void Desk::up()
 
 void Desk::wheel(float delta)
 {
+    if (mixerView && !pressed && (menu==C::None || menu==C::RouteMusic || menu==C::RouteMedia)) {
+        mixerWheel(delta);
+        return;
+    }
     if (menu==C::Inputs && pressed.id==C::None && hitAt(mouse).id==C::InputGain) {
         adjust({C::InputGain},delta);
         return;

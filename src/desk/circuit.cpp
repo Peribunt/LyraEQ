@@ -40,20 +40,36 @@ static Session create(const std::filesystem::path& data)
     return session;
 }
 
-Session open(const std::filesystem::path& data)
+enum class Mapping { Music, Media, Preview };
+
+static Session openMapping(const std::filesystem::path& data,Mapping mapping)
 {
-    const auto preview = data/L"preview";
-    std::filesystem::create_directories(preview/L"LyraEQ");
     std::lock_guard lock(publisher);
+    if (mapping==Mapping::Music) return create(data);
     const auto size = GetEnvironmentVariableW(L"PUBLIC",nullptr,0);
     std::wstring old(size,L'\0');
     if (size) GetEnvironmentVariableW(L"PUBLIC",old.data(),size);
-    if (!SetEnvironmentVariableW(L"PUBLIC",preview.c_str())) throw std::runtime_error("Cannot isolate preview");
+    const auto root = mapping==Mapping::Preview ? data/L"preview" :
+        std::filesystem::path(size>1 ? old.c_str() : L"C:\\Users\\Public")/L"LyraEQ-Media";
+    std::filesystem::create_directories(root);
+    if (!SetEnvironmentVariableW(L"PUBLIC",root.c_str())) throw std::runtime_error("Cannot isolate room mapping");
     struct Restore {
         const wchar_t* path;
         ~Restore() { SetEnvironmentVariableW(L"PUBLIC",path); }
     } restore{size ? old.c_str() : nullptr};
     return create(data);
+}
+
+Session open(const std::filesystem::path& data) { return openMapping(data,Mapping::Preview); }
+
+static LyraStudio* live(const std::filesystem::path& data,Mapping mapping)
+{
+    auto session = openMapping(data,mapping);
+    // Studio caches the mapping on first publication. Creation can succeed
+    // even when that failed; never let a Media retry open the Music file.
+    if (!call(session.get(),"room.live_enabled").GetBoolean())
+        throw std::runtime_error("Cannot open live room mapping");
+    return session.release();
 }
 
 std::string eqState(const Equalizer& eq)
@@ -125,100 +141,161 @@ static std::string roomState(const SoundRoom& r,bool live)
 std::string roomJson(const SoundRoom& r) { return roomState(r,false); }
 }
 
-void Circuit::reloadCorrection(const std::filesystem::path& data)
+namespace {
+// Correction is shared, not part of either room. Use the stateless backend
+// curve generator so even EQ-only playback never publishes a room snapshot.
+std::string correctionConfig(const std::filesystem::path& data)
 {
-    if (!studio) return;
-    std::ifstream file(data/L"headphone-correction.json",std::ios::binary);
-    std::string correction(std::istreambuf_iterator<char>{file},{});
-    if (correction.empty() || correction=="null") studio::call(studio,"headphones.clear");
-    else studio::call(studio,"headphones.apply",correction);
+    const auto file = data/L"headphone-correction.json";
+    std::ifstream in(file,std::ios::binary);
+    if (!in && std::filesystem::exists(file)) throw std::runtime_error("Cannot read headphone correction");
+    const std::string text(std::istreambuf_iterator<char>{in},{});
+    if (text.empty()) return {};
+    using namespace winrt::Windows::Data::Json;
+    const auto value = JsonValue::Parse(winrt::to_hstring(text));
+    if (value.ValueType()==JsonValueType::Null) return {};
+    const auto profile = value.GetObject();
+    JsonObject curve;
+    curve.SetNamedValue(L"preamp",profile.GetNamedValue(L"preampDb"));
+    curve.SetNamedValue(L"bands",profile.GetNamedValue(L"bands"));
+    auto label = [&](const wchar_t* key) {
+        auto name = winrt::to_string(profile.GetNamedString(key,L""));
+        std::replace_if(name.begin(),name.end(),[](char c){ return c=='\r' || c=='\n'; },' ');
+        return name;
+    };
+    std::string config = "# Headphone correction: "+label(L"name")+" ("+label(L"source")+")\r\n";
+    if (auto target = label(L"target"); !target.empty()) config += "# Headphone target: "+target+"\r\n";
+    config += winrt::to_string(studio::call(nullptr,"eq.generate_curve_config",winrt::to_string(curve.Stringify())).GetString());
+    return config;
 }
 
-std::string Circuit::build(const std::filesystem::path& data,const std::vector<Endpoint>& selected,
-                           const Equalizer& eq,bool bypass,const SoundRoom* room)
-{
-    if (bypass || selected.empty()) return {};
+struct Outputs {
     std::string devices, stereo, eqOnly;
-    for (const auto& endpoint : selected) {
-        if (!desk_ir::guid(std::wstring_view(endpoint.guid))) throw std::invalid_argument("Invalid output GUID");
-        auto add = [&](std::string& list) {
+
+    void add(const Endpoint& endpoint)
+    {
+        auto append = [&](std::string& list) {
             if (!list.empty()) list += "; ";
             list.append(endpoint.guid.begin(),endpoint.guid.end());
         };
-        add(devices);
-        add(endpoint.supportsRoom() ? stereo : eqOnly);
+        append(devices);
+        append(endpoint.supportsRoom() ? stereo : eqOnly);
     }
-    if (room) {
+
+    bool wet(const SoundRoom* room) const
+    {
+        if (!room || stereo.empty() || (!room->original && room->mix<=0)) return false;
         LyraReflection paths[LYRA_SURFACES];
         if (lyra_room_reflections_3d(room,&room->aim,0,paths)!=LYRA_OK) throw std::invalid_argument("Invalid room");
+        return true;
     }
+};
+
+std::string publishRoom(LyraStudio* session,const SoundRoom& room,double dryGain,bool media)
+{
+    using studio::call;
+    call(session,"room.set",studio::roomState(room,true));
+    const double mix = room.original ? 1. : room.mix;
+    call(session,"room.set_preamp",std::to_string(room.preampDb+20*std::log10(mix)));
+    call(session,"room.set_original_mix",std::string("{\"enabled\":")+(dryGain && !room.bypassEq?"true":"false")+
+         ",\"db\":"+std::to_string(dryGain ? 20*std::log10(dryGain) : -60)+"}");
+    {
+        std::lock_guard lock(studio::publisher);
+        call(session,"room.publish");
+    }
+    auto snippet = winrt::to_string(call(session,"room.snippet").GetString());
+    std::string options;
+    if (room.mains()!=2) options = " speakers="+std::to_string(room.mains());
+    if (std::any_of(std::begin(room.material),std::end(room.material),[](int id){ return id>=LYRA_BRICK; })) {
+        options += " surfaces=";
+        for (int i=0;i<LYRA_SURFACES;++i) {
+            if (i) options += ',';
+            const int id = room.material[i];
+            options += std::to_string(id>=LYRA_BRICK ? id : 0);
+        }
+    }
+    if (media) options += " profile=media";
+    if (!options.empty()) {
+        const auto command = snippet.find("DynamicConvolution: LyraEQRoom");
+        if (command==std::string::npos) throw std::runtime_error("Missing room filter");
+        snippet.insert(snippet.find_first_of("\r\n",command),options);
+    }
+    return snippet;
+}
+
+void compose(std::string& result,const Outputs& outputs,const Equalizer& eq,const SoundRoom* room,
+             LyraStudio* session,bool media,const std::string* correction)
+{
+    const auto route = [&](const std::string& ids,const std::string& config) {
+        result += "Device: "+ids+"\r\nIf: stage != \"capture\"\r\nChannel: all\r\n";
+        result += config;
+        result += "EndIf:\r\n";
+    };
+    // room.set_applied flushes the entire global configuration. Compose the
+    // same dry/room split inside this profile's playback scope instead.
+    const bool bypassEq = room && room->bypassEq;
+    const double dryGain = !room ? 0 : room->original ? std::pow(10.,room->originalDb/20.) : 1.-room->mix;
+    std::string filters;
+    if (!bypassEq || dryGain || !outputs.eqOnly.empty())
+        filters = winrt::to_string(studio::call(nullptr,"eq.generate_config",studio::eqState(eq)).GetString());
+    if (!bypassEq) route(outputs.devices,filters);
+    if (room) {
+        auto snippet = publishRoom(session,*room,dryGain,media);
+        if (bypassEq && dryGain) {
+            const auto gain = std::to_string(dryGain);
+            auto dryFilters = filters;
+            // A per-band reset to 'all' would include the virtual wet channels.
+            for (size_t i=0;(i=dryFilters.find("Channel: all\r\n",i))!=std::string::npos;)
+                dryFilters.replace(i,12,"Channel: L R");
+            snippet = "Copy: LROOM=L RROOM=R\r\nChannel: LROOM RROOM\r\n"+snippet+
+                      "Channel: L R\r\n"+dryFilters+"Channel: L R\r\nCopy: L=LROOM+"+gain+"*L R=RROOM+"+gain+"*R\r\n";
+        }
+        route(outputs.stereo,snippet);
+        if (bypassEq && !outputs.eqOnly.empty()) route(outputs.eqOnly,filters);
+    }
+    if (correction && !correction->empty()) route(outputs.devices,*correction);
+}
+}
+
+void Circuit::reloadCorrection(const std::filesystem::path& data)
+{
+    correction.reset();
+    try { correction = correctionConfig(data); }
+    catch (const winrt::hresult_error& e) { throw std::runtime_error(winrt::to_string(e.message())); }
+}
+
+std::string Circuit::build(const std::filesystem::path& data,const std::vector<Endpoint>& selected,
+                           const Equalizer& eq,bool bypass,const SoundRoom* room,const std::wstring& mediaGuid,
+                           const Equalizer* mediaEq,const SoundRoom* mediaRoom,bool musicCorrection,bool mediaCorrection)
+{
+    if (bypass || selected.empty()) return {};
+    Outputs musicOutputs, mediaOutputs;
+    for (const auto& endpoint : selected) {
+        if (!desk_ir::guid(std::wstring_view(endpoint.guid))) throw std::invalid_argument("Invalid output GUID");
+        const bool match = mediaEq && !mediaGuid.empty() && !_wcsicmp(endpoint.guid.c_str(),mediaGuid.c_str());
+        (match ? mediaOutputs : musicOutputs).add(endpoint);
+    }
+    if (!musicOutputs.wet(room)) room = nullptr;
+    if (!mediaOutputs.wet(mediaRoom)) mediaRoom = nullptr;
+    if (!correction && ((musicCorrection && !musicOutputs.devices.empty()) || (mediaCorrection && !mediaOutputs.devices.empty())))
+        reloadCorrection(data);
     try {
-        using studio::call;
-        if (!studio) {
-            std::lock_guard lock(studio::publisher);
-            studio = studio::create(data).release();
-        }
-        const auto curve = studio::eqState(eq);
-        call(studio,"eq.set",curve);
-        const bool wet = room && !stereo.empty() && (room->original || room->mix>0);
-        const bool dry = wet && (room->original || room->mix<1);
-        const double dryGain = !dry ? 0 : room->original ? std::pow(10.,room->originalDb/20.) : 1.-room->mix;
-        if (wet) {
-            call(studio,"room.set",studio::roomState(*room,true));
-            const double mix = room->original ? 1. : room->mix;
-            call(studio,"room.set_preamp",std::to_string(room->preampDb+20*std::log10(mix)));
-            call(studio,"room.set_original_mix",std::string("{\"enabled\":")+(dry && !room->bypassEq?"true":"false")+
-                 ",\"db\":"+std::to_string(dry ? 20*std::log10(dryGain) : -60)+"}");
-            std::lock_guard lock(studio::publisher);
-            call(studio,"room.publish");
-        }
-        auto body = winrt::to_string(call(studio,"config.compose").GetString());
+        if (room && !music) music = studio::live(data,studio::Mapping::Music);
+        if (mediaRoom && !media) media = studio::live(data,studio::Mapping::Media);
         std::string result;
-        const auto route = [&](const std::string& ids,const std::string& config) {
-            result += "Device: "+ids+"\r\nIf: stage != \"capture\"\r\nChannel: all\r\n";
-            result += config;
-            result += "EndIf:\r\n";
-        };
-        const auto correction = body.find("# Headphone correction:");
-        // 0.4's room.set_applied flushes the entire global configuration.
-        // Compose the same dry/room split inside Desk's playback scope instead.
-        const auto filters = winrt::to_string(call(nullptr,"eq.generate_config",curve).GetString());
-        if (!wet || !room->bypassEq) route(devices,filters);
-        if (wet) {
-            auto snippet = winrt::to_string(call(studio,"room.snippet").GetString());
-            if (room->bypassEq && dry) {
-                const auto gain = std::to_string(dryGain);
-                auto dryFilters = filters;
-                // A per-band reset to 'all' would include the virtual wet channels.
-                for (size_t i=0;(i=dryFilters.find("Channel: all\r\n",i))!=std::string::npos;)
-                    dryFilters.replace(i,12,"Channel: L R");
-                snippet = "Copy: LROOM=L RROOM=R\r\nChannel: LROOM RROOM\r\n"+snippet+
-                          "Channel: L R\r\n"+dryFilters+"Channel: L R\r\nCopy: L=LROOM+"+gain+"*L R=RROOM+"+gain+"*R\r\n";
-            }
-            route(stereo,snippet);
-            if (room->bypassEq && !eqOnly.empty()) route(eqOnly,filters);
-        }
-        if (correction!=std::string::npos) route(devices,body.substr(correction));
-        if (wet) {
-            std::string options;
-            if (room->mains()!=2) options = " speakers="+std::to_string(room->mains());
-            if (std::any_of(std::begin(room->material),std::end(room->material),[](int id){ return id>=LYRA_BRICK; })) {
-                options += " surfaces=";
-                for (int i=0;i<LYRA_SURFACES;++i) {
-                    if (i) options += ',';
-                    const int id = room->material[i];
-                    options += std::to_string(id>=LYRA_BRICK ? id : 0);
-                }
-            }
-            if (!options.empty()) {
-                const auto command = result.find("DynamicConvolution: LyraEQRoom");
-                if (command==std::string::npos) throw std::runtime_error("Missing room filter");
-                result.insert(result.find_first_of("\r\n",command),options);
-            }
-        }
-        return result+"Device: all\r\n";
+        if (!musicOutputs.devices.empty())
+            compose(result,musicOutputs,eq,room,music,false,musicCorrection ? &*correction : nullptr);
+        if (!mediaOutputs.devices.empty())
+            compose(result,mediaOutputs,*mediaEq,mediaRoom,media,true,mediaCorrection ? &*correction : nullptr);
+        result += "Device: all\r\n";
+        return result;
     } catch (const winrt::hresult_error& e) { throw std::runtime_error(winrt::to_string(e.message())); }
 }
 
-void Circuit::disconnect() noexcept { lyra_studio_destroy(std::exchange(studio,nullptr)); }
+void Circuit::disconnect() noexcept
+{
+    lyra_studio_destroy(std::exchange(music,nullptr));
+    lyra_studio_destroy(std::exchange(media,nullptr));
+    correction.reset();
+}
 Circuit::~Circuit() { disconnect(); }

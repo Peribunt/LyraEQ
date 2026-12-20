@@ -31,7 +31,7 @@ struct ROOM_PARAMS_SHARED;
 class DynamicConvolutionFilter : public IFilter
 {
 public:
-	DynamicConvolutionFilter(float dryGainLinear, const acoustics::SurfaceOverrides& surfaces, int fullRange);
+	DynamicConvolutionFilter(float dryGainLinear, const acoustics::SurfaceOverrides& surfaces, int fullRange, bool media);
 	virtual ~DynamicConvolutionFilter();
 	bool getInPlace() override { return true; }
 	bool getSelectChannels() override { return true; }
@@ -49,6 +49,7 @@ private:
 	float dryGain;
 	unsigned channelCount;
 	bool directStereoMode;
+	bool media;
 	unsigned leftInputChannel;
 	unsigned rightInputChannel;
 

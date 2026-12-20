@@ -20,7 +20,10 @@ class Audio : public Meter {
 public:
     Audio();
     ~Audio();
-    void apply(const Equalizer& eq, bool bypass, const SoundRoom* room);
+    void apply(const Equalizer& eq, bool bypass, const SoundRoom* room,
+               const std::wstring& mediaGuid = {}, const Equalizer* mediaEq = nullptr,
+               const SoundRoom* mediaRoom = nullptr, bool musicCorrection = true, bool mediaCorrection = true);
+    void setOutputs(std::vector<std::wstring> guids);
     void scan();
     void watch(int index);
     void select(int index);

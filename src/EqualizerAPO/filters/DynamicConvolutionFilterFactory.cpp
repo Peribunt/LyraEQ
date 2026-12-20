@@ -40,6 +40,20 @@ vector<IFilter*> DynamicConvolutionFilterFactory::createFilter(const wstring& co
 		while (!value.empty() && iswspace(value.back()))
 			value.pop_back();
 
+		// Only fixed locations are selectable; never accept a path from config.
+		constexpr wchar_t profile[] = L" profile=";
+		const size_t profilePos = value.find(profile);
+		const bool media = profilePos != wstring::npos;
+		if (media)
+		{
+			if (value.compare(profilePos, wstring::npos, L" profile=media") != 0)
+			{
+				LogF(L"Invalid room profile: %s", parameters.c_str());
+				return {};
+			}
+			value.resize(profilePos);
+		}
+
 		// A missing suffix leaves all six surfaces under shared-memory control.
 		acoustics::SurfaceOverrides surfaces{};
 		constexpr wchar_t prefix[] = L" surfaces=";
@@ -111,7 +125,7 @@ vector<IFilter*> DynamicConvolutionFilterFactory::createFilter(const wstring& co
 		void* mem = MemoryHelper::alloc(sizeof(DynamicConvolutionFilter));
 		if (mem != NULL)
 		{
-			DynamicConvolutionFilter* filter = new(mem) DynamicConvolutionFilter(dryGainLinear, surfaces, fullRange);
+			DynamicConvolutionFilter* filter = new(mem) DynamicConvolutionFilter(dryGainLinear, surfaces, fullRange, media);
 			return vector<IFilter*>(1, filter);
 		}
 	}

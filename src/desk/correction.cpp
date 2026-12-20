@@ -131,17 +131,17 @@ struct Browser {
     }
 };
 
-struct Profile {
+struct HeadphoneProfile {
     std::wstring id, target, name, source, signature, details;
-    bool sameModel(const Profile& other) const { return id==other.id && target==other.target; }
+    bool sameModel(const HeadphoneProfile& other) const { return id==other.id && target==other.target; }
     std::string json;
     bool speaker = false;
     double trim = 0;
 };
 
-Profile profileOf(const JsonObject& obj)
+HeadphoneProfile profileOf(const JsonObject& obj)
 {
-    Profile p;
+    HeadphoneProfile p;
     p.id = obj.GetNamedString(L"id");
     p.name = obj.GetNamedString(L"name");
     p.source = obj.GetNamedString(L"source",L"");
@@ -161,7 +161,7 @@ Profile profileOf(const JsonObject& obj)
 struct Sample { float x, hz, db[3]; };
 struct Curve {
     Entry entry;
-    Profile profile;
+    HeadphoneProfile profile;
     std::vector<Sample> samples;
     float bottom = -12, top = 12;
 };
@@ -228,8 +228,8 @@ struct RoomKey {
 
 struct Result {
     std::shared_ptr<LyraStudio> session;
-    Profile active;
-    std::vector<Profile> saved;
+    HeadphoneProfile active;
+    std::vector<HeadphoneProfile> saved;
     Index catalogs[2];
     Curve curves[2], match;
     RoomKey room;
@@ -330,8 +330,8 @@ void chart(Canvas& canvas, Rect bounds, const Curve& curve, Kind kind, bool sing
 struct CorrectionState {
     Browser lists[2];
     Curve curves[2], match;
-    Profile active;
-    std::vector<Profile> saved;
+    HeadphoneProfile active;
+    std::vector<HeadphoneProfile> saved;
     std::shared_ptr<LyraStudio> session;
     std::future<Result> work;
     int operation = Retry, rows = 1;
@@ -404,12 +404,12 @@ struct CorrectionState {
         });
     }
 
-    void storeLibrary(const Profile* recent, int remove = -1)
+    void storeLibrary(const HeadphoneProfile* recent, int remove = -1)
     {
         // Most recent first. Store the filters, not just a catalog reference:
         // switching must work even if the measurement cache is gone.
         std::string library;
-        auto add = [&](const Profile& p) {
+        auto add = [&](const HeadphoneProfile& p) {
             if (library.empty()) {
                 auto name = JsonValue::CreateStringValue(p.name).Stringify();
                 library = "{\"name\":"+winrt::to_string(name)+",\"profiles\":[";
@@ -428,10 +428,10 @@ struct CorrectionState {
         if (recent) saved.insert(saved.begin(),*recent);
     }
 
-    void save(const Profile* profile)
+    void save(const HeadphoneProfile* profile)
     {
         const bool clear = !profile;
-        Profile next;
+        HeadphoneProfile next;
         if (!clear) {
             next = profileOf(studio::call(session.get(),"headphones.apply",profile->json).GetObject());
             storeLibrary(&next);
@@ -669,7 +669,7 @@ void Desk::savedPhonesMenu()
         canvas.text(p.name,box(x+20,top+3,w-119,23),14,active ? accent : white,550);
         canvas.text(p.source+L"  ·  "+p.details,box(x+20,top+25,w-119,20),12,muted);
         const auto end=box(x+w-85,top+7,69,36);
-        if (active) canvas.text(bypass ? L"Bypassed" : L"Applied",end,13,accent,550,1);
+        if (active) canvas.text(bypass ? L"Bypassed" : correctionEnabled() ? L"Applied" : L"Off",end,13,accent,550,1);
         else action(end,C::DeletePhone,i,L"Delete",!s.busy());
     }
     if (count>rows) canvas.fill(box(x+w-7,y+71+54.f*rows*scroll/count,3,54.f*rows*rows/count),muted,2);

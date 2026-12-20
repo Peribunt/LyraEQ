@@ -38,7 +38,7 @@ void Desk::outputBar(Rect bounds)
     const float over=menu==C::SavedPhones ? 1.f : highlight({selector});
     if (over) canvas.fill(shortcut,panel,8,over);
     if (saved) chevron({x-28,y},correctionArrow,menu==C::SavedPhones);
-    const bool applied=!headphoneId.empty();
+    const bool applied=!headphoneId.empty() && correctionEnabled();
     const auto ink=applied && !bypass ? accent : soft;
     const float cx=divider+30;
     canvas.ring({cx,y-1},9,ink,1.8f);
@@ -47,41 +47,62 @@ void Desk::outputBar(Rect bounds)
     for (float s : {-1.f,1.f}) canvas.fill(box(cx+s*8-2.5f,y-1,5,10),ink,2);
     const float textWidth=x-divider-(saved ? 94 : 62);
     canvas.text(saved ? headphoneName : L"Headphones",box(divider+50,y-23,textWidth,24),15,white,550);
-    canvas.text(!saved ? L"Set up correction  →" : !applied ? L"Last used  ·  Off" : bypass ? L"Correction  ·  Bypassed" : L"Headphone correction",
+    canvas.text(!saved ? L"Set up correction  →" : !correctionEnabled() ? L"Off in Mixer" :
+                !applied ? L"Last used  ·  Off" : bypass ? L"Correction  ·  Bypassed" : L"Headphone correction",
                 box(divider+50,y+1,textWidth,24),13,saved ? muted : accent);
     canvas.line({x,y-19},{x,y+19},border);
     const float end = width-141;
-    const auto count = std::count_if(audio.devices.begin(),audio.devices.end(),[&](const Endpoint& e){return audio.chosen(e) && e.attached;});
-    const bool stereo = std::any_of(audio.devices.begin(),audio.devices.end(),[&](const Endpoint& e){
-        return audio.chosen(e) && e.attached && e.supportsRoom();
-    });
-    if (!audio.monitorInput.source().empty()) {
-        canvas.circle({x+21,y-11},4,accent);
-        canvas.text(L"Listening to input",box(x+34,y-23,end-x-147,24),14,white,550);
-        canvas.text(L"Input gain  ·  "+reading(C::InputGain),box(x+18,y+1,end-x-130,24),13,muted);
-        action(box(end-107,y-17,98,34),C::Listen,-1,L"Stop input");
-    } else if (audio.noSync) {
-        canvas.text(L"Preview mode",box(x+22,y-23,end-x-28,24),14,white,550);
-        canvas.text(L"Live routing and audio setup are disabled",box(x+22,y+1,end-x-28,24),13,muted);
-    } else if (audio.needsRoomUpdate && !audio.installing() && (roomView || room.enabled)) {
-        const auto update = box(end-138,y-17,130,34);
-        canvas.text(L"Room needs a driver update",box(x+17,y-23,end-x-160,24),14,white,550);
-        canvas.text(L"Restarts Windows Audio",box(x+17,y+1,end-x-160,24),13,muted);
-        canvas.fill(update,zone(update,C::UpdateRoomDriver)?white:soft,7);
-        canvas.text(L"Update audio…",update,14,background,600,1);
-    } else {
-        std::wstring line = audio.installing() ? L"Setting up audio…" : audio.updating() ? L"Applying changes…" :
-            !audio.failure.empty() ? L"Changes not applied" : !count ? (audio.selected.empty()?L"No output selected":L"Output disconnected") :
-            bypass ? L"Bypassed" : audio.connected ? L"Applied to "+std::to_wstring(count)+(count==1?L" output":L" outputs") : L"Not connected";
-        const auto sub = !audio.failure.empty()?L"Open the device menu for details" : !count ? L"Choose a device from the menu on the left" :
-            bypass?L"Direct signal":!room.active() || (!room.original && room.mix==0)?L"Equalizer":
-            !stereo?L"EQ only · Room needs front L/R":L"Equalizer   +   Room";
-        canvas.text(line,box(x+22,y-23,end-x-28,24),14,white,550);
-        canvas.text(sub,box(x+22,y+1,end-x-28,24),13,muted);
+    const bool listening = !audio.monitorInput.source().empty();
+    const bool update = !listening && !audio.noSync && audio.needsRoomUpdate && !audio.installing() &&
+                        (roomView || room.enabled || (routing && otherRoom.enabled));
+    const float right = std::min(x+290,end-(listening ? 145 : update ? 146 : 0));
+    profileSelector = box(x+7,y-30,right-x-14,60);
+    const bool open = menu==C::ProfileMenu;
+    zone(profileSelector,C::ProfileMenu);
+    if (const float amount = open ? 1.f : highlight({C::ProfileMenu}))
+        canvas.fill(profileSelector,panel,8,amount);
+    const float px=x+29;
+    for (int i=0;i<3;++i) {
+        const float sy=y+(i-1)*7.f;
+        canvas.line({px-9,sy},{px+9,sy},soft,1.5f);
+        canvas.circle({px+(i==1 ? 4.f : -4.f),sy},2.6f,soft);
+    }
+    const auto label = audio.noSync ? L"Profile  ·  Preview" : audio.installing() ? L"Setting up audio…" :
+        !audio.failure.empty() ? L"Changes not applied" : update ? L"Driver update needed" :
+        editingMedia && !routing ? L"Profile  ·  Not routed" :
+        routing && routeIndex(editingMedia)<0 ? L"Output unavailable" : L"Audio profile";
+    canvas.text(editingMedia ? L"Media" : L"Music",box(x+50,y-23,right-x-94,24),15,white,550);
+    canvas.text(label,box(x+50,y+1,right-x-94,24),13,muted);
+    chevron({right-28,y},profileArrow,open);
+    if (listening) {
+        canvas.text(L"Input  ·  "+reading(C::InputGain),box(end-145,y-27,138,22),13,accent,500,1);
+        action(box(end-131,y-3,110,30),C::Listen,-1,L"Stop input");
+    } else if (update) {
+        const auto r = box(end-138,y-17,130,34);
+        canvas.fill(r,zone(r,C::UpdateRoomDriver)?white:soft,7);
+        canvas.text(L"Update audio…",r,14,background,600,1);
     }
     if (zone(box(end,y-27,118,54),C::Split)) canvas.fill(box(end,y-27,118,54),panel,6);
     canvas.text(split?L"L / R peaks":L"Peak",box(end+8,y-23,110,24),13,soft,500);
     canvas.text(audio.status,box(end+8,y+1,110,24),12,muted);
+}
+
+void Desk::profileMenu()
+{
+    const float x = profileSelector.left, y = profileSelector.top-128;
+    const float w = std::max(240.f,ui::widthOf(profileSelector));
+    card(box(x,y,w,120),10);
+    for (int i=0;i<2;++i) {
+        const bool selected = i==int(editingMedia);
+        const auto& curve = selected ? eq : otherEq;
+        const auto& space = selected ? room : otherRoom;
+        const auto r = box(x+6,y+6+i*54.f,w-12,54);
+        row(r,{C::SetProfile,i},selected,6);
+        canvas.text(i ? L"Media" : L"Music",box(x+18,r.top+4,w-58,23),15,selected ? accent : white,550);
+        canvas.text(space.enabled ? curve.name+L"  ·  "+space.name : curve.name,
+                    box(x+18,r.top+26,w-58,22),13,muted);
+        if (selected) ui::draw::icon(canvas,ui::Icon::Check,{x+w-25,r.top+27},accent);
+    }
 }
 
 void Desk::outputMenu()
@@ -103,7 +124,8 @@ void Desk::outputMenu()
             audio.noSync ? L"Listening is disabled in preview mode." : bypass ? L"Turn EQ on to listen through the filter." :
             L"Select a playback output and monitor it to enable filtered listening.";
         canvas.text(guide,box(x+24,y+46,w-48,21),13,soft);
-    } else canvas.text(L"Click a device to monitor it and suggest headphone matches. Select to route EQ.",
+    } else canvas.text(routing ? L"Choose a device to monitor. Manage Music and Media outputs in Mixer." :
+                       L"Click a device to monitor it and suggest headphone matches. Select to route EQ.",
                        box(x+24,y+46,w-48,21),13,soft);
     if (!recording && audio.needsRoomUpdate && !audio.noSync) button(box(end-248,y+16,132,34),C::UpdateRoomDriver,L"Update audio…",!audio.installing());
     button(box(end-106,y+16,90,34),recording ? C::Inputs : C::Refresh,L"Refresh");
@@ -135,8 +157,9 @@ void Desk::outputMenu()
         auto desc = (d.normal?L"Default   ·   ":L"")+format(d)+(stereo?L"":L"   ·   EQ only");
         if (i==audio.monitored) desc += L"   ·   Monitoring";
         canvas.text(desc,box(x+54,cy,w-310,22),12,muted);
-        if (audio.noSync) {
-            canvas.text(L"Monitor only",box(end-200,cy-18,163,36),13,muted,450,2);
+        if (audio.noSync || routing) {
+            const auto label = routing && d.guid==mediaGuid ? L"Media" : routing && d.guid==musicGuid ? L"Music" : L"Monitor only";
+            canvas.text(label,box(end-200,cy-18,163,36),13,muted,450,2);
             continue;
         }
         const bool detach = !selected && live::owned(d.guid);

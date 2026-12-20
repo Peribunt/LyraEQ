@@ -2215,8 +2215,8 @@ void DynamicConvolutionFilter::Engine::process(
 	}
 }
 
-DynamicConvolutionFilter::DynamicConvolutionFilter(float dryGainLinear, const acoustics::SurfaceOverrides& surfaceOverrides, int layout)
-	: engine(NULL), surfaces(surfaceOverrides), fullRange(layout), dryGain(dryGainLinear), channelCount(0), directStereoMode(false),
+DynamicConvolutionFilter::DynamicConvolutionFilter(float dryGainLinear, const acoustics::SurfaceOverrides& surfaceOverrides, int layout, bool mediaProfile)
+	: engine(NULL), surfaces(surfaceOverrides), fullRange(layout), dryGain(dryGainLinear), channelCount(0), directStereoMode(false), media(mediaProfile),
 	  leftInputChannel(0), rightInputChannel(0), fileHandle(NULL), mappingHandle(NULL),
 	  sharedView(NULL), sharedHeader(NULL)
 {
@@ -2285,7 +2285,7 @@ vector<wstring> DynamicConvolutionFilter::initialize(float sampleRate, unsigned 
 		? wstring(publicDir) : wstring(L"C:\\Users\\Public");
 	if (!sharedDirectory.empty() && (sharedDirectory.back() == L'\\' || sharedDirectory.back() == L'/'))
 		sharedDirectory.pop_back();
-	sharedDirectory += L"\\LyraEQ";
+	sharedDirectory += media ? L"\\LyraEQ-Media\\LyraEQ" : L"\\LyraEQ";
 
 	if (!CreateDirectoryW(sharedDirectory.c_str(), &securityAttributes))
 	{

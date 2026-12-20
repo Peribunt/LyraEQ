@@ -18,6 +18,10 @@ struct Update {
     Equalizer eq;
     bool bypass = false;
     std::optional<SoundRoom> room;
+    std::wstring mediaGuid;
+    std::optional<Equalizer> mediaEq;
+    std::optional<SoundRoom> mediaRoom;
+    bool musicCorrection = true, mediaCorrection = true;
     bool claim = false;
     bool reload = false;
 };
@@ -57,9 +61,13 @@ struct Audio::State {
             if (dir.empty()) return {false,L"Equalizer APO has no configuration folder. Check the device installation."};
             std::vector<std::wstring> ids;
             for (const auto& d : change.targets) ids.push_back(d.guid);
-            if (change.reload) circuit.reloadCorrection(live::dataFolder());
-            const auto body = circuit.build(live::dataFolder(),change.targets,change.eq,change.bypass,
-                                            change.room ? &*change.room : nullptr);
+            const auto data = live::dataFolder();
+            if (change.reload) circuit.reloadCorrection(data);
+            const auto body = circuit.build(data,change.targets,change.eq,change.bypass,
+                                            change.room ? &*change.room : nullptr,change.mediaGuid,
+                                            change.mediaEq ? &*change.mediaEq : nullptr,
+                                            change.mediaRoom ? &*change.mediaRoom : nullptr,
+                                            change.musicCorrection,change.mediaCorrection);
             live::configure(dir,ids,body,change.claim);
             return {true,{}};
         } catch (const std::exception& e) { return {false,std::filesystem::path(e.what()).wstring()}; }
@@ -125,11 +133,17 @@ void Audio::select(int index)
     }
 }
 
+void Audio::setOutputs(std::vector<std::wstring> guids)
+{
+    selected = std::move(guids);
+    state->claim = !selected.empty();
+    if (selected.empty()) state->routed = true;
+    if (!monitorInput.destination().empty() && (!current() || !chosen(*current()))) monitorInput.stop();
+}
+
 void Audio::disconnect()
 {
-    monitorInput.stop();
-    selected.clear();
-    state->routed = true;
+    setOutputs({});
 }
 
 void Audio::setup(int index,bool attach)
@@ -178,18 +192,31 @@ void Audio::runHelper(const std::wstring& args)
 
 void Audio::reloadCorrection() { state->reload = true; }
 
-void Audio::apply(const Equalizer& eq,bool bypass,const SoundRoom* room)
+void Audio::apply(const Equalizer& eq,bool bypass,const SoundRoom* room,const std::wstring& mediaGuid,
+                  const Equalizer* mediaEq,const SoundRoom* mediaRoom,bool musicCorrection,bool mediaCorrection)
 {
     if (bypass) monitorInput.stop();
     if (noSync) return;
     Update change;
-    for (const auto& d : devices) if (chosen(d) && d.attached) change.targets.push_back(d);
+    bool music = false, media = false;
+    for (const auto& d : devices) if (chosen(d) && d.attached) {
+        change.targets.push_back(d);
+        if (mediaEq && !mediaGuid.empty() && !_wcsicmp(d.guid.c_str(),mediaGuid.c_str())) media = true;
+        else music = true;
+    }
     if (change.targets.empty() && (!state->routed || !selected.empty())) return;
     state->routed = !change.targets.empty();
     change.bypass = bypass;
-    if (!bypass) {
+    if (!bypass && music) {
         change.eq = eq;
         if (room && !needsRoomUpdate) change.room = *room;
+        change.musicCorrection = musicCorrection;
+    }
+    if (!bypass && media) {
+        change.mediaGuid = mediaGuid;
+        change.mediaEq = *mediaEq;
+        if (mediaRoom && !needsRoomUpdate) change.mediaRoom = *mediaRoom;
+        change.mediaCorrection = mediaCorrection;
     }
     change.claim = std::exchange(state->claim,false) || (state->queued && state->queued->claim);
     change.reload = std::exchange(state->reload,false) || (state->queued && state->queued->reload);

@@ -1,9 +1,9 @@
 # The launcher must run even on machines without the VC++ redistributable.
-add_library(DeskSetupUI STATIC live_config.cpp setup/window.cpp setup/deploy.cpp)
+add_library(DeskSetupUI STATIC live_config.cpp mixer.cpp setup/window.cpp setup/deploy.cpp)
 target_compile_features(DeskSetupUI PUBLIC cxx_std_17)
 target_compile_definitions(DeskSetupUI PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_include_directories(DeskSetupUI PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}" "${root}/assets")
-target_link_libraries(DeskSetupUI PUBLIC LyraUIStaticCRT shell32 ole32 uuid advapi32 bcrypt)
+target_link_libraries(DeskSetupUI PUBLIC LyraUIStaticCRT shell32 ole32 uuid advapi32 bcrypt runtimeobject)
 add_executable(Uninstall WIN32 setup/main.cpp desk.rc)
 target_compile_definitions(Uninstall PRIVATE LYRA_REMOVE)
 add_executable(LyraDesk-Setup WIN32 setup/main.cpp desk.rc "${CMAKE_CURRENT_BINARY_DIR}/payload.rc")

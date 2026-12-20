@@ -164,7 +164,7 @@ void Desk::switchRoom(Room next)
     if (room.autoFace) room.faceAllSpeakers();
     if (room.enabled) apply();
     roomView = true;
-    advanced = false;
+    advanced = mixerView = false;
     inspector = 0;
     pending = false;
     refresh();

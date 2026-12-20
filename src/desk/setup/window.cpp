@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "setup.h"
 #include "live_config.h"
+#include "mixer.h"
+#include <roapi.h>
 #include "style.h"
 #include <dwmapi.h>
 #include <windowsx.h>
@@ -28,6 +30,7 @@ struct Wizard {
     std::atomic<unsigned> progress{0};
     std::wstring error;
     bool done = false, keyboard = false;
+    bool routesRestored = true;
     Action hover = none, down = none, focus = primary;
     std::vector<Point> curve;
     const ULONGLONG started = GetTickCount64();
@@ -85,6 +88,16 @@ struct Wizard {
                 error = describe(removing?L"Uninstall":package.installed?L"Update":L"Install",e);
             }
             if (SUCCEEDED(hr)) CoUninitialize();
+            if (removing && error.empty()) {
+                // The shortcut worker needs an STA; Core Audio callbacks use an MTA.
+                const auto initialized = RoInitialize(RO_INIT_MULTITHREADED);
+                routesRestored = SUCCEEDED(initialized);
+                if (routesRestored) {
+                    const auto local = package.directory.parent_path().parent_path();
+                    routesRestored = mixer::restoreOutputs(local/L"Lyra EQ");
+                    RoUninitialize();
+                }
+            }
             PostMessageW(window,finished,0,0);
         });
         updateTimer();
@@ -153,7 +166,8 @@ struct Wizard {
             canvas.text(L"View error details",reportButton,14,white,550,1);
         } else {
             canvas.text(line1,box(37,166,358,26),15,soft,450);
-            canvas.text(removing ? L"Your presets and audio files stay where they are." :
+            canvas.text(removing && done && !routesRestored ? L"Check remaining app outputs in Windows Mixer." :
+                        removing ? L"Your presets and audio files stay where they are." :
                         !done && engine!=live::EngineStatus::Current ? L"Audio changes require approval and restart playback." :
                         L"Choose playback outputs in Desk after setup.",box(37,192,363,26),14,soft);
         }

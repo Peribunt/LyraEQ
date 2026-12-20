@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 #include "LyraEQBackend.h"
@@ -9,8 +10,8 @@ struct Endpoint;
 struct SoundRoom;
 struct Equalizer;
 
-// One serialized Studio publisher per live connection. Desk owns only the
-// device scope and backup; the original backend owns EQ and room processing.
+// One Studio publisher per active room. The two snapshots must stay mapped
+// independently, even while Desk is updating only one of them.
 class Circuit {
 public:
     Circuit() = default;
@@ -18,9 +19,13 @@ public:
     Circuit& operator=(const Circuit&) = delete;
     ~Circuit();
     std::string build(const std::filesystem::path& data, const std::vector<Endpoint>& selected,
-                      const Equalizer& eq, bool bypass, const SoundRoom* room);
+                      const Equalizer& eq, bool bypass, const SoundRoom* room,
+                      const std::wstring& mediaGuid = {}, const Equalizer* mediaEq = nullptr,
+                      const SoundRoom* mediaRoom = nullptr, bool musicCorrection = true, bool mediaCorrection = true);
     void reloadCorrection(const std::filesystem::path& data);
     void disconnect() noexcept;
 private:
-    LyraStudio* studio = nullptr;
+    LyraStudio* music = nullptr;
+    LyraStudio* media = nullptr;
+    std::optional<std::string> correction;
 };

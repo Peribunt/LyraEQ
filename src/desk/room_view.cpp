@@ -169,7 +169,7 @@ void Desk::roomPanel()
         const float labelWidth = w < 300 ? 74 : 94;
         canvas.text(label,box(x,y-17,labelWidth,34),13,soft);
         const auto r = range(id);
-        const bool enabled = !(id==C::Facing && inspector==1 && tracking.active()) &&
+        const bool enabled = !(id==C::Facing && inspector==1 && followingHead()) &&
                              !(room.autoFace && (inspector>=2 || inspector==Room::allTab) && (id==C::Facing || id==C::Pitch));
         track(x+labelWidth,y,w-labelWidth-73,id,enabled,r.low<0?r.fraction(0):0);
         const auto readout = box(end-72,y-14,72,28);

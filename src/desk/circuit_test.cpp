@@ -56,35 +56,125 @@ auto roomFilter(const std::string& config)
     return std::unique_ptr<IFilter,decltype(cleanup)>(filters.front(),cleanup);
 }
 
+int arrival(IFilter& filter)
+{
+    constexpr int block = 256;
+    std::array<float,block> left{},right{};
+    float* channels[]{left.data(),right.data()};
+    double energy = 0;
+    int first = -1;
+    for (int i=-120;i<16;++i) {
+        left.fill(0);
+        right.fill(0);
+        if (!i) left[0] = .25f;
+        filter.process(channels,channels,block);
+        if (i<0) continue;
+        for (int k=0;k<block;++k) {
+            if (first<0 && std::abs(right[k])>.0001f) first = i*block+k;
+            energy += right[k]*right[k];
+        }
+    }
+    require(std::isfinite(energy) && energy>1e-7 && first>0,"Left impulse never reached the opposite ear");
+    return first;
+}
+
 void checkRoomAudio(const std::string& config, Circuit& circuit, const fs::path& data,
                     const Endpoint& output, const Equalizer& eq, SoundRoom room)
 {
     auto filter = roomFilter(config);
-    constexpr int block = 256;
-    filter->initialize(48000,block,{L"L",L"R"});
-    auto arrival = [&]() {
-        std::array<float,block> left{},right{};
-        float* channels[]{left.data(),right.data()};
-        double energy = 0;
-        int first = -1;
-        for (int i=-120;i<16;++i) {
-            left.fill(0);
-            right.fill(0);
-            if (!i) left[0] = .25f;
-            filter->process(channels,channels,block);
-            if (i<0) continue;
-            for (int k=0;k<block;++k) {
-                if (first<0 && std::abs(right[k])>.0001f) first = i*block+k;
-                energy += right[k]*right[k];
-            }
-        }
-        require(std::isfinite(energy) && energy>1e-7 && first>0,"Left impulse never reached the opposite ear");
-        return first;
-    };
-    const int initial = arrival();
+    filter->initialize(48000,256,{L"L",L"R"});
+    const int initial = arrival(*filter);
     room.listener_x = 6;
     circuit.build(data,{output},eq,false,&room);
-    require(arrival()>initial+150,"Moving the listener did not change the live acoustic delay");
+    require(arrival(*filter)>initial+150,"Moving the listener did not change the live acoustic delay");
+}
+
+std::string playback(const std::string& config,const Endpoint& output)
+{
+    const std::string id(output.guid.begin(),output.guid.end());
+    std::string chain;
+    for (auto pos=config.find("Device: ");pos!=std::string::npos;) {
+        const auto end = config.find("\r\n",pos);
+        const auto devices = config.substr(pos+8,end-pos-8);
+        const auto next = config.find("Device: ",end);
+        if (devices=="all" || devices.find(id)!=std::string::npos)
+            chain.append(config,end+2,next-end-2);
+        pos = next;
+    }
+    return chain;
+}
+
+void checkProfiles(const fs::path& dir,const Endpoint& a,const Endpoint& b,const Endpoint& noFront,
+                   const Equalizer& eq,SoundRoom room)
+{
+    const auto musicFile = dir/L"LyraEQ"/L"room-params-v2.bin";
+    const auto mediaFile = dir/L"LyraEQ-Media"/L"LyraEQ"/L"room-params-v2.bin";
+    const std::vector<Endpoint> selected{a,b,noFront};
+    Circuit circuit;
+    Equalizer mediaEq;
+    mediaEq.output = -4;
+    mediaEq.bands = {{3200,3,1}};
+    room.order = 0;
+    SoundRoom media = room;
+    media.listener_x = 6;
+    media.speakerCount = 1;
+    media.material[LYRA_LEFT] = LYRA_CORK;
+    media.original = true;
+    media.originalDb = -8;
+    media.preampDb = -5;
+    live::writeAtomic(dir/L"headphone-correction.json",
+        R"({"id":"one","name":"Test","source":"Local","preampDb":-11,"bands":[]})");
+    const auto none = std::string::npos;
+    require(circuit.build(dir,selected,eq,true,&room,b.guid,&mediaEq,&media).empty(),"Split bypass leaked filters");
+    const auto fallback = circuit.build(dir,{a},eq,false,nullptr,b.guid,&mediaEq,&media);
+    require(fallback==circuit.build(dir,{a},eq,false,nullptr,a.guid,nullptr,&media) &&
+            fallback.find("Fc 1300 Hz")!=none && fallback.find("Fc 3200 Hz")==none,
+            "Unselected or incomplete Media profile changed Music");
+    const auto dry = circuit.build(dir,{noFront},eq,false,&room,noFront.guid,&mediaEq,&media);
+    require(dry.find("Fc 3200 Hz")!=none && dry.find("Fc 1300 Hz")==none && dry.find("DynamicConvolution:")==none,
+            "Media without front channels did not keep its own EQ");
+    require(!fs::exists(musicFile) && !fs::exists(mediaFile),"EQ-only playback published a live room");
+
+    const auto alone = circuit.build(dir,{b},eq,false,&room,b.guid,&mediaEq,&media);
+    require(!fs::exists(musicFile) && fs::exists(mediaFile) && alone.find("Fc 1300 Hz")==none &&
+            alone.find("Fc 3200 Hz")!=none,"Media alone activated Music");
+    const auto both = [&] { return circuit.build(dir,selected,eq,false,&room,b.guid,&mediaEq,&media,true,false); };
+    const auto config = both();
+    const auto musicChain = playback(config,a), mediaChain = playback(config,b), plain = playback(config,noFront);
+    const auto once = [](const std::string& text,const char* token) {
+        const auto pos = text.find(token);
+        return pos!=std::string::npos && text.rfind(token)==pos;
+    };
+    require(once(musicChain,"Fc 1300 Hz") && once(musicChain,"DynamicConvolution: LyraEQRoom\r\n") &&
+            musicChain.find("Fc 3200 Hz")==none && once(musicChain,"Preamp: -11") &&
+            musicChain.find("Preamp: -11")>musicChain.find("DynamicConvolution:"),"Music received the wrong chain");
+    require(once(mediaChain,"Fc 3200 Hz") && once(mediaChain,"DynamicConvolution:") &&
+            mediaChain.find("LyraEQRoom -8.0 speakers=1 surfaces=")!=none && mediaChain.find(" profile=media\r\n")!=none &&
+            mediaChain.find("Fc 1300 Hz")==none && mediaChain.find("Preamp: -11")==none,"Media received the wrong chain");
+    require(once(plain,"Fc 1300 Hz") && once(plain,"Preamp: -11") && plain.find("DynamicConvolution:")==none,
+            "Room or correction leaked across output layouts");
+
+    // Keep both real processors alive. Geometry changes must propagate through
+    // the correct mapping without changing the circuit or the other ear delay.
+    auto musicFilter = roomFilter(musicChain), mediaFilter = roomFilter(mediaChain);
+    musicFilter->initialize(48000,256,{L"L",L"R"});
+    mediaFilter->initialize(48000,256,{L"L",L"R"});
+    const auto nearMusic = arrival(*musicFilter), farMedia = arrival(*mediaFilter);
+    require(farMedia>nearMusic+150,"Music and Media shared one room impulse");
+    media.listener_x = room.listener_x;
+    require(both()==config && arrival(*mediaFilter)<farMedia-150 && arrival(*musicFilter)==nearMusic,
+            "Moving the Media listener changed Music or failed to update Media");
+    room.listener_x = 6;
+    require(both()==config && arrival(*musicFilter)>nearMusic+150 && arrival(*mediaFilter)<farMedia-150,
+            "Moving the Music listener changed Media or failed to update Music");
+
+    const auto swapped = circuit.build(dir,selected,eq,false,nullptr,b.guid,&mediaEq,&media,false,true);
+    require(playback(swapped,a).find("Preamp: -11")==none && playback(swapped,a).find("DynamicConvolution:")==none &&
+            once(playback(swapped,b),"Preamp: -11"),"Profile correction toggles were coupled");
+    live::writeAtomic(dir/L"headphone-correction.json","null");
+    circuit.reloadCorrection(dir);
+    require(circuit.build(dir,selected,eq,false,&room,b.guid,&mediaEq,&media).find("Preamp: -11")==none,
+            "Cleared correction remained active on a profile");
 }
 
 void checkLayout(Circuit& circuit, const fs::path& data, const Endpoint& output, const Equalizer& eq)
@@ -232,6 +322,7 @@ void run()
     Equalizer eq;
     eq.output = -6;
     eq.bands = {{1300,-3,1.2f},{70,2,1,0,false}};
+    checkProfiles(dir,a,b,noFront,eq,room);
     const std::string legacy = "Preamp: -12 dB\r\n";
     const auto file = dir/L"config.txt";
     live::writeAtomic(file,legacy);

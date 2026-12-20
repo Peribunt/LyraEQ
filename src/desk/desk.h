@@ -4,6 +4,7 @@
 #include <ui/window.h>
 #include "equalizer.h"
 #include "audio.h"
+#include "mixer.h"
 #include "lyra_engine.h"
 #include "scene.h"
 #include "waves.h"
@@ -30,7 +31,9 @@ enum class Control {
     Outputs, Device, Monitor, Detach, UpdateRoomDriver, Refresh, Restore, Mode, Scale, Channel, Flatten,
     CopyCurve, PasteCurve, Hold, Split, Library, LoadSaved, SetChannel, SaveAs,
     EqView, RoomView, RoomPower, RoomPoint, Inspector, AddSpeaker, RemoveSpeaker, Surface, Material, Polarity,
-    Face, Orbit, Dimension, Readout, Projection, Reflections, MirrorPlacement, SelectSurface, Aim, BeamEdge, Radiation, WaveMode
+    Face, Orbit, Dimension, Readout, Projection, Reflections, MirrorPlacement, SelectSurface, Aim, BeamEdge, Radiation, WaveMode,
+    MixerView, ProfileMenu, SetProfile, EditProfile, Routing, RouteMusic, RouteMedia, RouteDevice, AppRoute, AppAuto, AppVolume,
+    AppMute, ProfileCorrection, ProfileTracking, WindowsMixer
 };
 
 inline bool parameter(Control id) { return id >= Control::Frequency && id <= Control::InputGain; }
@@ -79,7 +82,7 @@ struct Room : SoundRoom {
 struct Snapshot {
     Equalizer eq;
     Room room;
-    bool bypass;
+    bool togglePower = false;
 };
 
 using Hit = ui::Hit<Control>;
@@ -92,11 +95,38 @@ public:
 private:
     using Host = ui::Window<Control, Canvas>;
     view::Indicator navigation, settingsTabs, inspectorTabs, measurementTabs, deviceTabs;
-    view::Tween powerKnob, roomKnob, outputArrow, correctionArrow;
+    view::Tween powerKnob, roomKnob, outputArrow, correctionArrow, profileArrow, routingKnob;
     Audio audio;
     Equalizer eq = Equalizer::preset(0);
     Room room = Room::preset(0);
     std::deque<Snapshot> undo, redo;
+    // The editor and its history swap as one unit. Editing never reroutes playback.
+    Equalizer otherEq = Equalizer::preset(4);
+    Room otherRoom = Room::preset(0);
+    std::deque<Snapshot> otherUndo, otherRedo;
+    AppMixer mixer;
+    bool mixerView = false, routing = false, editingMedia = false;
+    bool musicCorrection = true, mediaCorrection = true, musicTracking = true, mediaTracking = false;
+    std::wstring musicGuid, mediaGuid, focusedApp;
+    std::vector<std::wstring> simpleOutputs;
+    int mixerScroll[2]{}, routeScroll = 0;
+    Rect mixerDragTrack{};
+    void setRouting(bool enable);
+    void setRoute(Profile profile,int deviceIndex);
+    void switchProfile(bool media);
+    int routeIndex(bool media) const;
+    void monitorProfile();
+    void mixerTick(bool devicesChanged);
+    void mixerPanel();
+    void mixerMenu();
+    void mixerActivate(Hit hit);
+    void mixerDown();
+    void mixerMove(Point p);
+    void mixerUp();
+    void mixerWheel(float delta);
+    bool correctionEnabled() const { return editingMedia ? mediaCorrection : musicCorrection; }
+    bool followingHead() const { return tracking.active() && (editingMedia ? mediaTracking : musicTracking); }
+    void followPose(float angle);
     bool roomView = false;
     bool advanced = false, imperial = false;
     int page = 0, theme = 0;
@@ -154,7 +184,7 @@ private:
     void sizeChar(wchar_t ch);
     void finishSize(bool accept, bool keepInvalid = false);
     void drawSize(Rect r);
-    bool animating() const { return roomView && !advanced && reflections && !IsIconic(window); }
+    bool animating() const { return roomView && !advanced && !mixerView && reflections && !IsIconic(window); }
     bool bypass = false;
     bool pending = false;
     bool split = true, modified = false;
@@ -168,6 +198,8 @@ private:
     bool copyText(std::wstring_view text);
     void outputBar(Rect bounds);
     void outputMenu();
+    Rect profileSelector{};
+    void profileMenu();
     std::vector<Equalizer> savedEq;
     std::vector<Room> savedRooms;
     ULONGLONG updateAt = 0, toastUntil = 0, wheelAt = 0;

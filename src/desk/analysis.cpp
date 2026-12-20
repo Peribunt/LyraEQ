@@ -532,7 +532,7 @@ void Desk::analysisAction(int index)
         SoundRoom renderRoom = room;
         renderRoom.facing_deg = state.snapshot.facing_deg;
         state.job = std::async(std::launch::async,render,index,std::move(renderRoom),state.source,
-            play && !bypass ? eq : Equalizer{},bypass,std::move(path),state.ir);
+            play && !bypass ? eq : Equalizer{},bypass || !correctionEnabled(),std::move(path),state.ir);
         state.pendingPlay = play;
     } catch (const winrt::hresult_error& e) { notify(e.message().c_str()); }
     catch (const std::exception& e) { notify(winrt::to_hstring(e.what()).c_str()); }
@@ -553,7 +553,7 @@ void Desk::analysisTick()
     try {
         auto result = state.job.get();
         if (state.command==Export) notify(result.status);
-        if (sameRoom(room,state.snapshot,tracking.active())) {
+        if (sameRoom(room,state.snapshot,followingHead())) {
             if (result.metrics) state.metrics = std::move(result.metrics);
             if (result.ir) state.ir = std::move(result.ir);
             if (state.pendingPlay) state.play(std::move(result.pcm));
@@ -572,7 +572,7 @@ void Desk::analysisPanel()
     const bool first = !analysis.state;
     if (first) analysis.state = std::make_unique<RoomAnalysis::State>();
     auto& state = *analysis.state;
-    const bool changedRoom = first || !sameRoom(state.snapshot,room,tracking.active());
+    const bool changedRoom = first || !sameRoom(state.snapshot,room,followingHead());
     if (changedRoom && !state.job.valid()) analysisAction(Measure);
     const bool busy = state.job.valid();
     const float end = width-28, w = end-28, top = 168, footer = height-208, bottom = footer-10;
@@ -582,7 +582,7 @@ void Desk::analysisPanel()
     button(28,128,98,Overview,L"Overview",true,state.tab==Overview);
     button(132,128,90,Bands,L"Bands",true,state.tab==Bands);
     button(228,128,108,Paths,L"Reflections",true,state.tab==Paths);
-    if (tracking.active()) {
+    if (followingHead()) {
         canvas.text(number(L"Analysis pose: %+.1f°",state.snapshot.facing_deg),{346,128,end-135,158},13,soft,500,2);
         button(end-120,128,120,Measure,L"Update pose",!busy);
     } else {

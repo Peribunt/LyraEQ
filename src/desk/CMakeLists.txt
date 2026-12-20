@@ -7,7 +7,7 @@ target_include_directories(DeskCircuit PUBLIC "${root}/src/engine" "${apo}")
 target_link_libraries(DeskCircuit PUBLIC Backend ole32 advapi32 shell32 windowsapp bcrypt)
 add_executable(LyraDesk WIN32 main.cpp interaction.cpp dimension.cpp view.cpp room_view.cpp room_state.cpp
     scene.cpp models.cpp listener.cpp materials.cpp canvas.cpp audio.cpp equalizer.cpp endpoints.cpp input_monitor.cpp session.cpp output_view.cpp
-    advanced.cpp correction.cpp tracking.cpp camera.cpp analysis.cpp
+    advanced.cpp correction.cpp tracking.cpp camera.cpp analysis.cpp mixer.cpp mixer_view.cpp profiles.cpp
     "${apo}/filters/BiQuad.cpp" desk.rc listener.rc)
 set_source_files_properties(desk.rc PROPERTIES OBJECT_DEPENDS "${root}/assets/lyra-eq.ico")
 set_source_files_properties(listener.rc PROPERTIES OBJECT_DEPENDS "${root}/assets/david.mesh")
@@ -15,7 +15,7 @@ set_source_files_properties(listener.rc PROPERTIES OBJECT_DEPENDS "${root}/asset
 set_source_files_properties(session.cpp circuit.cpp advanced.cpp correction.cpp tracking.cpp camera.cpp analysis.cpp
     PROPERTIES COMPILE_OPTIONS "/std:c++20;/Zc:char8_t-")
 target_include_directories(LyraDesk PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${root}/assets")
-target_link_libraries(LyraDesk PRIVATE DeskCircuit Lyra::UI uuid winmm comdlg32 mfplat mf mfuuid)
+target_link_libraries(LyraDesk PRIVATE DeskCircuit Lyra::UI uuid winmm comdlg32 mfplat mf mfuuid runtimeobject)
 include(setup/live.cmake)
 if(BUILD_TESTING)
     # The real APO's Common.lib contains MSVC /GL objects, not LLVM bitcode.
@@ -48,6 +48,10 @@ if(BUILD_TESTING)
     target_compile_features(waves_test PRIVATE cxx_std_17)
     target_compile_options(waves_test PRIVATE /UNDEBUG)
     add_test(NAME live_waves COMMAND waves_test)
+    add_executable(mixer_test tests/mixer_test.cpp mixer.cpp)
+    target_compile_options(mixer_test PRIVATE /UNDEBUG)
+    target_link_libraries(mixer_test PRIVATE DeskCircuit runtimeobject uuid)
+    add_test(NAME live_mixer COMMAND mixer_test)
 endif()
 set_target_properties(LyraDesk PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${dist}")
 
