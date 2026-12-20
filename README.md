@@ -72,7 +72,6 @@
 ## Highlights
 
 - **Native DirectX 11 UI** built on the standalone C++ Lyra UI framework — no Electron, WebView or browser runtime.
-- **[Application mixer](#application-mixer)** separates music players from calls, games and browsers, with independent Music and Media profiles and native Windows volume controls.
 - **Six-source room simulation** in the live Windows audio service: mains plus up to four movable bass-only WF woofers with a 24 dB/oct low-pass, 13 room presets, 24 materials and a Glass room 2.2 layout.
 - **Room-scoped EQ bypass** keeps the main EQ and preamp on original channels when mixed in; headphone correction follows the final mix.
 - **System-level integration** with per-output APO setup, post-APO meters, atomic config writes, backup/restore and a per-user installer that installs or updates the bundled Equalizer APO engine.
@@ -95,21 +94,6 @@ LyraEQ.exe --no-sync --no-update --data-dir "%TEMP%\LyraDeskPreview"
 `--no-sync` disables live routing and device setup, `--no-update` skips the startup update check, and `--data-dir` selects an isolated settings and cache folder.
 
 > **Audio changes interrupt playback.** Installing or updating Equalizer APO and attaching or removing devices require administrator approval and restart Windows Audio and its running dependent services. Finish calls and recordings first. Desk setup does not attach devices.
-
-## Application mixer
-
-In the current branch build, open **Mixer** to see which apps are playing. **Music** starts with your existing EQ and room. **Media** starts flat, with room simulation and head tracking off. Use the **Music / Media** dropdown beside headphone correction in the bottom bar to choose which profile to edit. Each has its own EQ, preamp and room, and can enable head tracking and the shared headphone correction separately.
-
-- **Volume and mute** control the same sessions as Windows Volume Mixer, even with **App routing** off. The EQ preamp is separate. `--no-sync` disables changes to Windows volume and routing.
-- **Automatic:** Spotify, Apple Music, TIDAL, foobar2000, MusicBee and other recognized music players go to Music. Discord, games, browsers, VLC and unknown apps go to Media. Browser tabs sharing an app identity share one assignment.
-- **Manual:** play something so the app appears, then drag it between columns or click its arrow. **Reset to auto** removes the saved override.
-
-With **App routing** off, all selected outputs use Music. **To hear both profiles at once:**
-
-1. Choose two different Windows playback outputs. For one headset, use two installed virtual cables. In Windows **More sound settings → Recording**, open each cable’s recording end and choose **Properties → Listen → Listen to this device**. Send both to the physical headset, never back to a cable. Leave the headset out of Lyra processing to avoid applying effects twice. Cables are not bundled and forwarding can add latency.
-2. Use the lower-left playback menu to set up Equalizer APO on both outputs. In **Mixer**, choose one for **Music** and one for **Media**. Use the Windows default for Media so system sounds and new apps start there.
-3. Turn on **App routing**. Keep Desk running to recognize new sessions. Some apps require a restart or select a device directly. For those, choose the corresponding output in the app itself.
-4. Turn routing off to restore your previous Desk output selection. Windows can remember per-app outputs after Desk exits. Before removing a cable or uninstalling, turn routing off while your apps are running. Use **Windows mixer** to return any remaining per-app output to **Default**.
 
 <details>
 <summary><b>Technical details</b></summary>
@@ -188,7 +172,7 @@ See [ui.h](src/ui/include/ui/ui.h) and the [interactive gallery](src/ui/examples
 
 ### Verification and limits
 
-- Desk has 8 CTest suites (`live_engine_setup`, `live_routing`, `live_curves`, `live_waves`, `live_mixer`, `ui_input`, `ui_layout`, `ui_text`); the backend suite has 84 passing tests.
+- Desk has 7 CTest suites (`live_engine_setup`, `live_routing`, `live_curves`, `live_waves`, `ui_input`, `ui_layout`, `ui_text`); the backend suite has 84 passing tests.
 - SIMD dispatch supports AVX-512F, AVX2+FMA, SSE2 and scalar fallbacks (`EAPO_SIMD_LEVEL` can cap dispatch for testing). Implementation notes are in [docs/simd-implementation.md](docs/simd-implementation.md).
 - Convolution accepts varying callback sizes; multiples of the configured block size avoid extra FFTs for partial blocks. Long hybrid convolution adds a few milliseconds of one-time filter initialization on the config-loader thread, not in `process`.
 - SIMD fast paths target x64; ARM64 builds remain scalar. Equalizer APO is GPLv2; distributed modifications must include source.
