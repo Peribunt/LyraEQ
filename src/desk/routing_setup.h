@@ -13,6 +13,9 @@ namespace lyra::routing {
 // True when the standard VB-CABLE driver is installed on this Windows install,
 // whether it was installed by Lyra, the vendor setup, or another product.
 bool installed();
+enum class CableStatus { Missing, Unknown, Existing, LyraInstalled };
+CableStatus cableStatus();
+void recordCableInstall();
 struct InstallResult {
     bool reboot = false;
     std::wstring error;

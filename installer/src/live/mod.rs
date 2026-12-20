@@ -65,13 +65,33 @@ fn confirm(action: &str, change: Change) -> bool {
     dialog("Confirm audio changes", &message, Some("Apply changes"), DialogTone::Warning)
 }
 
+#[derive(Default, Clone, Copy)]
+struct Keep {
+    cable: bool,
+    apo: bool,
+}
+
+impl Keep {
+    fn parse(flags: &[String]) -> Option<Self> {
+        let mut keep = Self::default();
+        for flag in flags {
+            match flag.as_str() {
+                "--keep-cable" if !keep.cable => keep.cable = true,
+                "--keep-apo" if !keep.apo => keep.apo = true,
+                _ => return None,
+            }
+        }
+        Some(keep)
+    }
+}
+
 fn operation(action: &str, ids: &[String]) -> Option<&'static str> {
     match (action, ids) {
         ("--attach", [id]) if guid(id) => Some("Enable playback effects"),
         ("--route", [a, b]) if guid(a) && guid(b) && !a.eq_ignore_ascii_case(b) => Some("Set up Music and Media outputs"),
         ("--attach-input", [id]) if guid(id) => Some("Enable recording effects"),
         ("--detach", [id]) if guid(id) => Some("Remove audio effects"),
-        ("--detach-all", []) => Some("Restore all audio devices"),
+        ("--detach-all", flags) if Keep::parse(flags).is_some() => Some("Remove Desk audio integration"),
         ("--ensure-engine", []) => Some("Set up Equalizer APO"),
         _ => None,
     }
@@ -82,9 +102,9 @@ pub(crate) fn run() -> Result<i32, String> {
     let Some((action, ids)) = args.split_first() else { return Ok(87); };
     let Some(operation) = operation(action, ids) else { return Ok(87); };
     if !is_elevated() { return Ok(740); }
-    configure(action, ids).map_err(|error| match ids {
-        [] => format!("{operation}\n\n{error}"),
-        _ => format!("{operation}\nDevice: {}\n\n{error}", ids.join("\nDevice: ")),
+    configure(action, ids).map_err(|error| {
+        if ids.is_empty() || action == "--detach-all" { format!("{operation}\n\n{error}") }
+        else { format!("{operation}\nDevice: {}\n\n{error}", ids.join("\nDevice: ")) }
     })
 }
 
@@ -122,7 +142,7 @@ fn configure(action: &str, ids: &[String]) -> Result<i32, String> {
                 return Err("Select VB-CABLE for Music and a physical playback output for Media.".into());
             }
             (Setup::Route { music: first, media }, format!(
-                "{} → Lyra Music\n{}\nPlayback: {}\n{}\n\nEnable missing audio effects and repair VB-CABLE if needed. Only the cable gets a Lyra name. Restore previous output names unless you changed them.",
+                "{} → Lyra Music\n{}\nPlayback: {}\n{}\n\nSet the Music name and icon, disable the unused 16-channel cable input and enable missing effects. Physical output names are preserved.",
                 first.name, first.id, media.name, media.id))
         } else {
             let kind = if input { "recording" } else { "playback" };
@@ -133,60 +153,65 @@ fn configure(action: &str, ids: &[String]) -> Result<i32, String> {
         return engine.enable(setup, plan);
     }
 
+    if action == "--detach-all" {
+        let keep = Keep::parse(ids).ok_or("Invalid uninstall options.")?;
+        detach(None, keep)
+    } else {
+        detach(Some(&ids[0]), Keep { cable: true, apo: false })
+    }
+}
+
+fn detach(selected: Option<&str>, keep: Keep) -> Result<i32, String> {
     // Snapshot the scope of consent, not a live registry transaction. A modal
     // prompt can be left open indefinitely while other audio clients run.
-    let engine = Engine::locate()?;
     let ownership = owned_outputs(&Transaction::begin()?)?;
     let owned = &ownership.devices;
-    let selected = ids.first();
     let last = selected.is_none() || owned.len() == 1;
-    let restore = ownership.legacy.as_ref().filter(|_| selected.is_none());
-    let plan = if restore.is_some() { Change::Restore }
-        else if last && ownership.private { Change::Remove }
-        else { Change::Keep };
+    let plan = ownership.detach_plan(selected.is_none(), keep);
+    let remove_cable = !keep.cable && vbcable::present();
     let targets = if let Some(id) = selected {
         let target = owned.iter().find(|saved| saved.eq_ignore_ascii_case(id))
             .ok_or("Desk does not own this output.")?;
         let name = enumerate_devices().into_iter().find(|d| d.id.eq_ignore_ascii_case(id))
             .map(|d| d.name).unwrap_or_default();
-        if !confirm(&format!("Restore the name and audio effects changed by Desk for {name}?\n{id}"), plan) { return Ok(1223); }
+        if !confirm(&format!("Restore the device settings changed by Desk for {name}?\n{id}"), plan) { return Ok(1223); }
         std::slice::from_ref(target)
     } else {
-        if owned.is_empty() && plan == Change::Keep {
-            if action == "--detach-all" {
-                return vbcable::remove().map(|_| 0);
-            }
-            return Ok(0);
-        }
-        let message = if owned.is_empty() { "Remove Lyra Desk audio integration?".to_string() }
-            else { format!("Restore names and audio effects changed by Desk on all {} devices?", owned.len()) };
+        if owned.is_empty() && plan == Change::Keep && !remove_cable { return Ok(0); }
+        let mut message = String::from("Remove Lyra Desk audio integration?");
+        if !owned.is_empty() { message.push_str("\nRestore device settings changed by Desk."); }
+        if keep.apo { message.push_str("\nKeep Equalizer APO installed."); }
+        if remove_cable { message.push_str("\nRemove standard VB-CABLE for all apps and users. Windows may need a restart."); }
         if !confirm(&message, plan) { return Ok(1223); }
         owned.as_slice()
     };
-    let result = engine.disable(restore, |tx| {
-        if owned_outputs(tx)? != ownership {
-            return Err("Desk output ownership changed during setup. Refresh outputs and retry.".into());
-        }
-        for id in targets {
-            endpoints::detach(tx, id).map_err(|error| format!("Restore output {id}:\n{error}"))?;
-        }
-        if !last { return Ok(Change::Keep); }
-        let owner = tx.read(OWNER)?.ok_or("Desk no longer owns this output.")?;
-        let change = engine.last_detach(tx, &owner)?;
-        drop(owner);
-        if ownership.legacy.is_none() || restore.is_some() { tx.delete(OWNER)?; }
-        Ok(change)
-    });
-    if action == "--detach-all" {
-        let cable = vbcable::remove();
-        return match (result, cable) {
-            (Ok(status), Ok(())) => Ok(status),
-            (Err(error), Ok(())) => Err(error),
-            (Ok(_), Err(error)) => Err(error),
-            (Err(a), Err(b)) => Err(format!("{a}\n{b}")),
-        };
+    // Never remove a driver if its device backups failed to restore.
+    let mut status = 0;
+    if !targets.is_empty() || plan != Change::Keep {
+        let engine = Engine::locate()?;
+        let restore = ownership.legacy.as_ref().filter(|_| plan == Change::Restore);
+        status = engine.disable(restore, |tx| {
+            if owned_outputs(tx)? != ownership {
+                return Err("Desk output ownership changed during setup. Refresh outputs and retry.".into());
+            }
+            for id in targets {
+                endpoints::detach(tx, id).map_err(|error| format!("Restore output {id}:\n{error}"))?;
+            }
+            if !last { return Ok(Change::Keep); }
+            let owner = tx.read(OWNER)?.ok_or("Desk no longer owns this output.")?;
+            if owner.get_dword("CreatedChildKey") == Some(1) { tx.remove_empty(CHILD_APO_KEY)?; }
+            let change = if plan == Change::Remove { engine.last_detach(tx, &owner)? } else { Change::Keep };
+            drop(owner);
+            // Keep the private install metadata or shared-engine backup for
+            // a future uninstall if the user elects to retain the engine.
+            if !(keep.apo && ownership.private) && (ownership.legacy.is_none() || restore.is_some()) {
+                tx.delete(OWNER)?;
+            }
+            Ok(change)
+        })?;
     }
-    result
+    if remove_cable && vbcable::remove()? == 3010 { status = 3010; }
+    Ok(status)
 }
 
 #[derive(Default, PartialEq)]
@@ -194,6 +219,15 @@ struct Ownership {
     devices: Vec<String>,
     private: bool,
     legacy: Option<(PathBuf, PathBuf)>,
+}
+
+impl Ownership {
+    fn detach_plan(&self, all: bool, keep: Keep) -> Change {
+        if keep.apo { return Change::Keep; }
+        if all && self.legacy.is_some() { return Change::Restore; }
+        if self.private && (all || self.devices.len() == 1) { return Change::Remove; }
+        Change::Keep
+    }
 }
 
 fn owned_outputs(tx: &Transaction) -> Result<Ownership, String> {

@@ -124,7 +124,7 @@ private:
     std::future<lyra::routing::InstallResult> routingSetup;
     bool routingAfterInstall = false;
     RoutePhase routePhase = RoutePhase::Off;
-    std::wstring routeOutput, routeTarget, routeCapture, routeMusic;
+    std::wstring routeOutput, routeTarget, routeCapture, routeMusic, resumeOutput;
     ULONGLONG routeDeadline = 0, routeCheck = 0;
     bool routingActive() const { return routePhase==RoutePhase::Active; }
     bool hasRoutingPair() const { return routePhase!=RoutePhase::Off && !routeOutput.empty(); }

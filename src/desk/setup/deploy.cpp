@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "setup.h"
-#include "live_config.h"
+#include "routing_setup.h"
 #include <shlobj.h>
 #include <wrl/client.h>
 #include <system_error>
@@ -22,7 +22,7 @@ std::wstring describe(const wchar_t* operation,const std::exception& error)
 }
 
 namespace {
-constexpr wchar_t keyName[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\LyraDesk";
+constexpr auto& keyName = live::uninstallKey;
 struct File { int id; const wchar_t* name; };
 constexpr File files[] = {
 #include "payload.inc"
@@ -233,8 +233,10 @@ Package::Package(bool removing)
     if (!removing) for (const auto& file : files) bytes += SizeofResource(nullptr,resource(file));
 }
 
-void Package::deploy(bool removing, bool createDesktop, std::atomic<unsigned>& progress) const
+void Package::deploy(bool createDesktop, const live::UninstallOptions* removal,
+                     std::atomic<unsigned>& progress, bool& restartRequired) const
 {
+    const bool removing = removal!=nullptr;
     if (registered(directory)!=installed || (removing && !installed))
         throw std::runtime_error("The installation has changed. Reopen setup.");
     const auto attributes = GetFileAttributesW(directory.c_str());
@@ -260,7 +262,9 @@ void Package::deploy(bool removing, bool createDesktop, std::atomic<unsigned>& p
     }
     if (removing) {
         const auto config = live::configDirectory();
-        live::setupEngine(directory,true);
+        auto options = *removal;
+        if (!options.keepCable && !lyra::routing::installed()) options.keepCable = true;
+        restartRequired |= live::setupEngine(directory,&options);
         live::restore(config);
     }
     progress = 10;
@@ -308,10 +312,11 @@ void Package::deploy(bool removing, bool createDesktop, std::atomic<unsigned>& p
     link(desktop,L"desktop.lnk",!removing && createDesktop);
     progress = 90;
     if (removing) {
+        // This also forgets the cable provenance, even when the driver stays.
         const auto result = RegDeleteKeyW(HKEY_CURRENT_USER,keyName);
         if (result!=ERROR_SUCCESS && result!=ERROR_FILE_NOT_FOUND) fileFailure(result,L"Could not remove the uninstall registration.",keyName);
     } else {
-        live::setupEngine(directory,false);
+        restartRequired |= live::setupEngine(directory);
         registerApp(*this);
     }
     changes.committed = true;

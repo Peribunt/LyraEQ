@@ -28,5 +28,6 @@ if /i "%~2"=="--test" (
   "%RUSTC%" --edition=2021 --target x86_64-pc-windows-msvc --test %LIBS% -C "link-arg=%DIST%\live_dialog.obj" "%ROOT%\installer\src\live.rs" -o "%DIST%\live_test.exe" || exit /b 1
   exit /b 0
 )
-"%RUSTC%" --edition=2021 --target x86_64-pc-windows-msvc %LIBS% -C "link-arg=%DIST%\live_dialog.obj" -C opt-level=s -C target-feature=+crt-static -C link-arg=/MANIFEST:EMBED -C link-arg=/MANIFESTUAC:level='requireAdministrator' "%ROOT%\installer\src\live.rs" -o "%DIST%\LyraLive.exe"
+rc /nologo /i "%ROOT%\assets" /fo "%DIST%\live_icon.res" "%ROOT%\src\desk\desk.rc" || exit /b 1
+"%RUSTC%" --edition=2021 --target x86_64-pc-windows-msvc %LIBS% -C "link-arg=%DIST%\live_dialog.obj" -C "link-arg=%DIST%\live_icon.res" -C opt-level=s -C target-feature=+crt-static -C link-arg=/MANIFEST:EMBED -C link-arg=/MANIFESTUAC:level='requireAdministrator' "%ROOT%\installer\src\live.rs" -o "%DIST%\LyraLive.exe"
 exit /b %errorlevel%

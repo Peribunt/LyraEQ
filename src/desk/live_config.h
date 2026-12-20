@@ -9,6 +9,7 @@ namespace fs = std::filesystem;
 // WM_CLOSE normally hides Desk. Setup and the tray's Quit command pass
 // this wParam to request a full shutdown (older builds always quit).
 inline constexpr unsigned quitDesk = 1;
+inline constexpr wchar_t uninstallKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\LyraDesk";
 inline fs::path dataOverride, configOverride;
 fs::path dataFolder();
 fs::path configDirectory();
@@ -18,7 +19,16 @@ EngineStatus engineStatus();
 bool roomUpdateRequired();
 void writeAtomic(const fs::path& path, const std::string& text);
 bool owned(const std::wstring& guid = {});
-void configure(const fs::path& dir, const std::vector<std::wstring>& devices, const std::string& processing, bool claim);
+// Identical config bytes are reusable only within a live audio session.
+class Publisher {
+    bool published = false;
+public:
+    void configure(const fs::path& dir, const std::vector<std::wstring>& devices, const std::string& processing, bool claim);
+};
 void restore(const fs::path& dir);
-void setupEngine(const fs::path& folder, bool removing);
+struct UninstallOptions {
+    bool keepCable = true, keepApo = false;
+};
+// Returns true when Windows needs a restart to complete the change.
+bool setupEngine(const fs::path& folder, const UninstallOptions* removal = nullptr);
 }

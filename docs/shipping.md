@@ -14,6 +14,8 @@ see [Desk controls](../README.md#lyra-desk-controls) and the
   DLLs, the original backend, models, the bundled VB-CABLE package, audio setup
   helper and uninstaller under `%LOCALAPPDATA%\Programs\Lyra Desk`. Setup
   closes the installed copy before an update or removal.
+  When you reopen Desk after an update, it reapplies the saved EQ and Room
+  settings and reconnects app routing to the selected playback output.
 - **X** and **Alt+F4** hide Desk in the Windows notification area. Audio
   processing, app routing and any active head tracking continue. Click the
   tray icon or reopen Desk to show the window. Right-click the icon and
@@ -22,6 +24,10 @@ see [Desk controls](../README.md#lyra-desk-controls) and the
   mixer label; the physical playback device keeps its Windows name. If a
   standard VB-CABLE driver is already installed, Desk uses that installation
   and its existing endpoints instead of installing the bundled package.
+  Routing setup applies the Lyra icon to Music and disables the unused
+  **CABLE In 16ch** playback endpoint on that same adapter. If you already
+  set up routing with an older version, switch **App routing** off and on
+  once to apply these changes.
 - Device setup is separate. Select the output in Desk and choose **Set up…**
   to attach Equalizer APO. Device changes and driver removal require elevation
   and restart Windows Audio and its running dependent services. Finish calls
@@ -33,12 +39,14 @@ see [Desk controls](../README.md#lyra-desk-controls) and the
   non-Lyra installation. The **Update audio…** command uses the same check.
 - Uninstall from Windows Settings → Apps → Installed apps → Lyra Desk.
   Saved presets in `Documents\Lyra EQ` and the session in `%LOCALAPPDATA%\Lyra EQ`
-  are retained. Desk restores the original engine from its legacy backup
-  without overwriting your current configuration. A private Desk engine is
-  removed only when no other devices or applications have adopted it.
-  Uninstall also removes the bundled VB-CABLE virtual cable driver, its PnP
-  device, service, driver package, audio endpoints, policy-store entries and
-  install files, including leftovers from an earlier vendor uninstall.
+  are retained. Choose **Keep VB-CABLE** and **Keep Equalizer APO** independently.
+  Desk restores the device settings it changed, including the Music icon and
+  the 16-channel endpoint if Desk disabled it.
+  - Keep VB-CABLE if other apps use it. Removing the standard driver affects
+    every user. Restart Windows if prompted to finish unloading it.
+  - Keeping Equalizer APO leaves the installed engine in place. Otherwise,
+    Desk restores a backed-up installation or removes its private engine if
+    no other devices or applications have adopted it.
 
 ## Updating from Studio
 

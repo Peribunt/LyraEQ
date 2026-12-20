@@ -21,6 +21,33 @@ fn route_requires_two_distinct_playback_guids() {
     }
 }
 
+#[test]
+fn uninstall_choices_are_independent_and_scoped_to_detach_all() {
+    let private = Ownership { private: true, devices: vec!["music".into(), "speakers".into()], legacy: None };
+    let shared = Ownership { legacy: Some(("driver".into(), "backup".into())), ..Default::default() };
+    for (flags, cable, apo) in [
+        (vec![], false, false),
+        (vec!["--keep-apo"], false, true),
+        (vec!["--keep-cable"], true, false),
+        (vec!["--keep-cable", "--keep-apo"], true, true),
+        (vec!["--keep-apo", "--keep-cable"], true, true),
+    ] {
+        let flags = flags.into_iter().map(String::from).collect::<Vec<_>>();
+        assert!(operation("--detach-all", &flags).is_some());
+        let keep = Keep::parse(&flags).unwrap();
+        assert_eq!(keep.cable, cable);
+        assert_eq!(private.detach_plan(true, keep), if apo { Change::Keep } else { Change::Remove });
+        assert_eq!(shared.detach_plan(true, keep), if apo { Change::Keep } else { Change::Restore });
+        assert_eq!(Ownership::default().detach_plan(true, keep), Change::Keep);
+        assert_eq!(private.detach_plan(false, keep), Change::Keep);
+    }
+    for flag in ["--keep-apo", "--keep-cable"] {
+        assert!(operation("--detach-all", &[flag.into(), flag.into()]).is_none());
+        assert!(operation("--detach", &[flag.into()]).is_none());
+    }
+    assert!(operation("--detach-all", &["--keep-ap0".into()]).is_none());
+}
+
 struct Temp(PathBuf);
 impl Temp {
     fn new(name: &str) -> Self {

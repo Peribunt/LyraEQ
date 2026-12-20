@@ -38,83 +38,6 @@ bool managed(const fs::path& target)
     return in.read(prefix,sizeof marker-1) && std::string_view(prefix)==marker;
 }
 
-bool policyStoreHasCable()
-{
-    HKEY root{};
-    constexpr wchar_t store[] = L"Software\\Microsoft\\Internet Explorer\\LowRegistry\\Audio\\PolicyConfig\\PropertyStore";
-    if (RegOpenKeyExW(HKEY_CURRENT_USER,store,0,KEY_READ,&root)!=ERROR_SUCCESS) return false;
-    bool found = false;
-    for (DWORD index=0; !found; ++index) {
-        wchar_t name[256]{};
-        DWORD length = 256;
-        const auto status = RegEnumKeyExW(root,index,name,&length,nullptr,nullptr,nullptr,nullptr);
-        if (status==ERROR_NO_MORE_ITEMS) break;
-        if (status!=ERROR_SUCCESS) break;
-        HKEY key{};
-        if (RegOpenKeyExW(root,name,0,KEY_READ,&key)!=ERROR_SUCCESS) continue;
-        for (DWORD valueIndex=0; !found; ++valueIndex) {
-            wchar_t valueName[512]{};
-            DWORD valueNameLength = 512;
-            DWORD type = 0;
-            DWORD size = 0;
-            const auto valueStatus = RegEnumValueW(key,valueIndex,valueName,&valueNameLength,nullptr,&type,nullptr,&size);
-            if (valueStatus==ERROR_NO_MORE_ITEMS) break;
-            if (valueStatus!=ERROR_SUCCESS && valueStatus!=ERROR_MORE_DATA) break;
-            if (type!=REG_SZ && type!=REG_EXPAND_SZ && type!=REG_MULTI_SZ) continue;
-            std::wstring data(size/2,L'\0');
-            DWORD actual = size;
-            valueNameLength = 512;
-            if (RegEnumValueW(key,valueIndex,valueName,&valueNameLength,nullptr,&type,
-                reinterpret_cast<BYTE*>(data.data()),&actual)!=ERROR_SUCCESS) continue;
-            data.resize(actual/2);
-            if (!data.empty()) CharLowerBuffW(data.data(),static_cast<DWORD>(data.size()));
-            if (data.find(L"vbaudiovacwdm")!=std::wstring::npos || data.find(L"vb-audio")!=std::wstring::npos) found = true;
-        }
-        RegCloseKey(key);
-    }
-    RegCloseKey(root);
-    return found;
-}
-
-bool routingLeftovers()
-{
-    if (policyStoreHasCable()) return true;
-    constexpr const wchar_t* keys[] = {
-        L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\VB:VBCABLE {87459874-1236-4469}",
-        L"SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\VB:VBCABLE {87459874-1236-4469}",
-        L"SYSTEM\\CurrentControlSet\\Services\\VBAudioVACMME",
-        L"SOFTWARE\\VB-Audio\\Cable",
-        L"SOFTWARE\\VB-Audio",
-        L"SOFTWARE\\WOW6432Node\\VB-Audio",
-        L"SYSTEM\\CurrentControlSet\\Control\\MediaCategories\\{B961F7FC-8C2D-4378-9DA3-5A3A89511B74}",
-        L"SYSTEM\\CurrentControlSet\\Control\\MediaCategories\\{B961F7FD-8C2D-4378-9DA3-5A3A89511B74}",
-        L"SYSTEM\\CurrentControlSet\\Control\\MediaCategories\\{B961F7FD-8C2D-4378-9DA3-5A3A89511B75}",
-    };
-    for (const auto* path : keys) {
-        HKEY key{};
-        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,path,0,KEY_READ,&key)==ERROR_SUCCESS) {
-            RegCloseKey(key);
-            return true;
-        }
-    }
-    for (const auto* variable : {L"ProgramFiles", L"ProgramFiles(x86)"}) {
-        wchar_t base[MAX_PATH]{};
-        const auto length = GetEnvironmentVariableW(variable,base,MAX_PATH);
-        if (length && length<MAX_PATH && fs::is_directory(fs::path(base)/L"VB"/L"CABLE")) return true;
-    }
-    wchar_t windows[MAX_PATH]{};
-    const auto windowsLength = GetEnvironmentVariableW(L"SystemRoot",windows,MAX_PATH);
-    if (windowsLength && windowsLength<MAX_PATH) {
-        std::error_code error;
-        const auto repository = fs::path(windows)/L"System32"/L"DriverStore"/L"FileRepository";
-        for (fs::directory_iterator entry(repository,error), end; !error && entry!=end; entry.increment(error)) {
-            auto name = entry->path().filename().wstring();
-            if (!name.empty()) CharLowerBuffW(name.data(),static_cast<DWORD>(name.size()));
-            if (name.rfind(L"vbmmecable64_win10.inf_",0)==0 || name.rfind(L"vbaudio",0)==0) return true;
-        }
-    }
-    return false;
-}
 }
 
 fs::path configDirectory()
@@ -225,7 +148,7 @@ void writeAtomic(const fs::path& path,const std::string& text)
     }
 }
 
-void configure(const fs::path& dir, const std::vector<std::wstring>& devices, const std::string& processing, bool claim)
+void Publisher::configure(const fs::path& dir, const std::vector<std::wstring>& devices, const std::string& processing, bool claim)
 {
     if (dir.empty() || devices.empty()) throw std::runtime_error("No active Equalizer APO output.");
     const auto target = configPath(dir), original = fs::path(target.wstring()+L".lyra-desk-original");
@@ -244,9 +167,10 @@ void configure(const fs::path& dir, const std::vector<std::wstring>& devices, co
     config += "\r\nEval: LyraDeskSelected = 1\r\nDevice: all\r\nIf: LyraDeskSelected == 0\r\n"
               "Include: "+original.filename().u8string()+"\r\nEndIf:\r\n";
     config += processing;
-    // Moving the listener updates Studio's shared parameters. Don't restart
-    // the filter (or cut off a reverb tail) for an unchanged APO circuit.
-    if (existing && fs::file_size(target)==config.size()) {
+    // An updated APO may have loaded the old file before Desk recreated the
+    // room mapping. Signal its file watcher once after publishing the mapping,
+    // but don't rebuild filters for subsequent listener/head movement.
+    if (published && existing && fs::file_size(target)==config.size()) {
         std::ifstream current(target,std::ios::binary);
         using Reader = std::istreambuf_iterator<char>;
         if (std::equal(config.begin(),config.end(),Reader(current),Reader())) return;
@@ -259,6 +183,7 @@ void configure(const fs::path& dir, const std::vector<std::wstring>& devices, co
     }
     try { writeAtomic(target,config); }
     catch (...) { if (!existing) DeleteFileW(original.c_str()); throw; }
+    published = true;
 }
 
 void restore(const fs::path& dir)
@@ -272,15 +197,18 @@ void restore(const fs::path& dir)
     for (const auto& file : responses) DeleteFileW(file.c_str());
 }
 
-void setupEngine(const fs::path& folder, bool removing)
+bool setupEngine(const fs::path& folder, const UninstallOptions* removal)
 {
-    if (removing ? (!owned() && !routingLeftovers()) : engineStatus()==EngineStatus::Current) return;
+    if (removal ? (removal->keepCable && !owned()) : engineStatus()==EngineStatus::Current) return false;
+    std::wstring arguments = removal ? L"--detach-all" : L"--ensure-engine";
+    if (removal && removal->keepCable) arguments += L" --keep-cable";
+    if (removal && removal->keepApo) arguments += L" --keep-apo";
     const auto exe = folder/L"LyraLive.exe";
     SHELLEXECUTEINFOW request{sizeof request};
     request.fMask = SEE_MASK_NOCLOSEPROCESS|SEE_MASK_NOASYNC;
     request.lpVerb = L"runas";
     request.lpFile = exe.c_str();
-    request.lpParameters = removing ? L"--detach-all" : L"--ensure-engine";
+    request.lpParameters = arguments.c_str();
     request.nShow = SW_SHOWNORMAL;
     if (!ShellExecuteExW(&request)) {
         const auto code = GetLastError();
@@ -294,5 +222,6 @@ void setupEngine(const fs::path& folder, bool removing)
     if (result==ERROR_CANCELLED) throw std::runtime_error("Audio setup was cancelled. No app changes were saved.");
     if (result && result!=ERROR_SUCCESS_REBOOT_REQUIRED)
         throw std::runtime_error("Audio setup failed (LyraLive.exe exit code "+std::to_string(result)+"). No app changes were saved.");
+    return result==ERROR_SUCCESS_REBOOT_REQUIRED;
 }
 }

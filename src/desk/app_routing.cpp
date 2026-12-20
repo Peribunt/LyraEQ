@@ -26,6 +26,7 @@ void Desk::startRouting(std::wstring_view outputId)
     if (routePhase!=Phase::Off && (!routingActive() || outputId==routeOutput)) return;
     const Path path(audio.devices,audio.inputs,outputId);
     if (!path.output) { notify(L"Choose an available physical playback output."); return; }
+    resumeOutput.clear();
     if (!path.music || !path.capture) {
         if (!lyra::routing::installed()) {
             if (routingActive() || !installPrompt(window)) return;
@@ -74,6 +75,7 @@ void Desk::stopRouting(bool closing)
     routePhase = Phase::Off;
     routeMusic.clear();
     routeOutput.clear();
+    resumeOutput.clear();
     routeTarget.clear();
     routeCapture.clear();
     routingAfterInstall = false;
@@ -125,18 +127,28 @@ void Desk::routingTick(bool devicesChanged)
         return;
     }
     if (routePhase==Phase::Off) {
-        if (routeOutput.empty() || !devicesChanged || audio.devices.empty()) return;
-        const Path resume(audio.devices,audio.inputs,routeOutput);
-        if (!resume.problem().empty() || !resume.attached() ||
-            audio.needsRoomUpdate) {
-            routeOutput.clear();
+        if (resumeOutput.empty() || audio.needsRoomUpdate || (!devicesChanged && now<routeCheck)) return;
+        const Path resume(audio.devices,audio.inputs,resumeOutput);
+        // Windows can enumerate the physical output before the cable or
+        // its effects after an update. Don't discard the saved pair on the
+        // first partial scan. Never fall back to a different output.
+        if (!resume.music || !resume.capture || !resume.output || !resume.attached()) {
+            if (!routeDeadline) routeDeadline = now+20000;
+            if (now<routeDeadline) {
+                audio.scan();
+                routeCheck = now+500;
+                return;
+            }
+        }
+        if (!resume.problem().empty() || !resume.attached()) {
+            resumeOutput.clear();
             modified = true;
             notify(resume.music && resume.music->needsCableRepair
                 ? L"Turn on App routing in Mixer to repair Room on Lyra Music."
                 : L"App routing paused. Check your devices and turn it on in Mixer.");
             return;
         }
-        routeTarget = std::exchange(routeOutput,{});
+        routeTarget = resumeOutput;
         routeCapture = resume.capture->id;
         routeMusic = resume.music->id;
         routePhase = Phase::Verify;
@@ -201,6 +213,7 @@ void Desk::routingTick(bool devicesChanged)
         mixer.load(live::dataFolder(),false);
         if (!hasRoutingPair()) simpleOutputs = std::move(audio.selected);
         routeOutput = std::exchange(routeTarget,{});
+        resumeOutput.clear();
         audio.setOutputs({path.music->guid,path.output->guid},true);
         audio.connected = false;
         routePhase = Phase::Active;

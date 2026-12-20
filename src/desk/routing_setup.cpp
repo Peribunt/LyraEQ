@@ -7,51 +7,10 @@
 #include <bcrypt.h>
 #include <shlobj.h>
 #include <shellapi.h>
-#include <algorithm>
-#include <cwchar>
 #include <filesystem>
 #include <fstream>
 #include <string>
-#include <string_view>
 #include <vector>
-
-namespace lyra::detail {
-namespace {
-bool containsIgnoreCase(std::wstring_view text, std::wstring_view needle)
-{
-    if (needle.empty() || text.size() < needle.size()) return false;
-    for (size_t index = 0; index + needle.size() <= text.size(); ++index) {
-        if (_wcsnicmp(text.data() + index, needle.data(), needle.size()) == 0) return true;
-    }
-    return false;
-}
-
-bool equalsIgnoreCase(std::wstring_view text, std::wstring_view value)
-{
-    return text.size() == value.size() && _wcsnicmp(text.data(), value.data(), value.size()) == 0;
-}
-
-bool tokenIgnoreCase(std::wstring_view text, std::wstring_view token)
-{
-    for (size_t start = 0; start <= text.size();) {
-        const size_t end = text.find(L'\0', start);
-        const size_t length = (end == std::wstring_view::npos ? text.size() : end) - start;
-        if (equalsIgnoreCase(text.substr(start, length), token)) return true;
-        if (end == std::wstring_view::npos) break;
-        start = end + 1;
-    }
-    return false;
-}
-}
-
-bool standardCableIdentity(std::wstring_view service, std::wstring_view description,
-                           std::wstring_view hardwareIds)
-{
-    return containsIgnoreCase(description, L"VB-Audio Virtual Cable") ||
-           tokenIgnoreCase(hardwareIds, L"VBAudioVACWDM") ||
-           equalsIgnoreCase(service, L"VBAudioVACMME");
-}
-}
 
 namespace lyra::routing {
 namespace {
@@ -61,9 +20,6 @@ constexpr wchar_t host[] = L"download.vb-audio.com";
 constexpr wchar_t path[] = L"/Download_CABLE/VBCABLE_Driver_Pack46.zip";
 constexpr wchar_t packageName[] = L"VBCABLE_Driver_Pack46.zip";
 constexpr char packageHash[] = "bc44e8974191a5a2427d6c979e2dab08dbb09925f3f435dfa2f0ba3e45b6eb90";
-constexpr wchar_t uninstallKey[] =
-    L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\VB:VBCABLE {87459874-1236-4469}";
-constexpr wchar_t cableEnumKey[] = L"SYSTEM\\CurrentControlSet\\Enum\\ROOT\\MEDIA";
 constexpr ULONGLONG setupTimeout = 10 * 60 * 1000;
 
 struct Internet {
@@ -100,47 +56,6 @@ struct PartialFile {
 std::wstring systemError(const wchar_t* action, DWORD code)
 {
     return setup::windowsError(action, code);
-}
-
-std::wstring registryString(HKEY key, const wchar_t* name)
-{
-    DWORD type = 0, size = 0;
-    if (RegQueryValueExW(key, name, nullptr, &type, nullptr, &size) != ERROR_SUCCESS ||
-        (type != REG_SZ && type != REG_EXPAND_SZ && type != REG_MULTI_SZ) ||
-        size < sizeof(wchar_t) || size > 64 * 1024) return {};
-    std::wstring value(size / sizeof(wchar_t), L'\0');
-    DWORD actual = size;
-    if (RegQueryValueExW(key, name, nullptr, &type, reinterpret_cast<BYTE*>(value.data()), &actual) != ERROR_SUCCESS)
-        return {};
-    value.resize(actual / sizeof(wchar_t));
-    while (!value.empty() && value.back() == L'\0') value.pop_back();
-    return value;
-}
-
-bool standardCableDevicePresent()
-{
-    HKEY root = nullptr;
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, cableEnumKey, 0, KEY_READ | KEY_WOW64_64KEY, &root) != ERROR_SUCCESS)
-        return false;
-    bool found = false;
-    for (DWORD index = 0; !found; ++index) {
-        wchar_t name[256]{};
-        DWORD length = static_cast<DWORD>(std::size(name));
-        const auto status = RegEnumKeyExW(root, index, name, &length, nullptr, nullptr, nullptr, nullptr);
-        if (status == ERROR_NO_MORE_ITEMS) break;
-        if (status != ERROR_SUCCESS) break;
-        const std::wstring path = std::wstring(cableEnumKey) + L"\\" + name;
-        HKEY device = nullptr;
-        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, path.c_str(), 0, KEY_READ | KEY_WOW64_64KEY, &device) != ERROR_SUCCESS)
-            continue;
-        const auto service = registryString(device, L"Service");
-        const auto description = registryString(device, L"DeviceDesc");
-        const auto hardware = registryString(device, L"HardwareID");
-        RegCloseKey(device);
-        if (lyra::detail::standardCableIdentity(service, description, hardware)) found = true;
-    }
-    RegCloseKey(root);
-    return found;
 }
 
 fs::path cacheFolder()
@@ -298,7 +213,7 @@ std::wstring extract(const fs::path& archive, const fs::path& folder)
     return {};
 }
 
-InstallResult runSetup(const fs::path& folder)
+InstallResult runSetup(const fs::path& folder, bool& vendorSucceeded)
 {
     const fs::path setup = folder / L"VBCABLE_Setup_x64.exe";
     if (!fs::exists(setup))
@@ -326,6 +241,7 @@ InstallResult runSetup(const fs::path& folder)
     DWORD code = 0;
     if (!GetExitCodeProcess(process.value, &code))
         return {false, systemError(L"Could not read the VB-CABLE setup result.", GetLastError())};
+    vendorSucceeded = code == ERROR_SUCCESS || code == ERROR_SUCCESS_REBOOT_REQUIRED;
     if (code == ERROR_SUCCESS_REBOOT_REQUIRED) return {true, {}};
     if (code != 0 && !installed())
         return {false, L"VB-CABLE setup failed (exit code " + std::to_wstring(code) + L")."};
@@ -334,20 +250,6 @@ InstallResult runSetup(const fs::path& folder)
         return {false, L"VB-CABLE setup finished, but Windows did not register the driver. Restart Windows and retry."};
     return {false, {}};
 }
-}
-
-bool installed()
-{
-    for (HKEY root : {HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER}) {
-        for (DWORD view : {KEY_WOW64_64KEY, KEY_WOW64_32KEY}) {
-            HKEY key = nullptr;
-            if (RegOpenKeyExW(root, uninstallKey, 0, KEY_READ | view, &key) == ERROR_SUCCESS) {
-                RegCloseKey(key);
-                return true;
-            }
-        }
-    }
-    return standardCableDevicePresent();
 }
 
 InstallResult install()
@@ -396,7 +298,11 @@ InstallResult install()
     AudioDefaults defaults;
     if (!defaults.capture())
         return {false,L"Could not read Windows playback and recording defaults. Check Windows Audio before installing VB-CABLE."};
-    auto result = runSetup(folder.path);
+    // Another installer may have finished while we downloaded the package.
+    const auto before = cableStatus();
+    if (before == CableStatus::Existing || before == CableStatus::LyraInstalled) return {};
+    bool vendorSucceeded = false;
+    auto result = runSetup(folder.path, vendorSucceeded);
     if (!result.error.empty() && !installed()) return result;
 
     // Driver registration can finish before the MMDevice endpoints appear.
@@ -409,6 +315,7 @@ InstallResult install()
     }
     if (!defaults.restoreAfterCableInstall(active))
         result.error = L"VB-CABLE setup changed audio devices. Check your default playback, recording and communications devices in Windows Sound settings before turning on routing.";
+    if (before == CableStatus::Missing && vendorSucceeded) recordCableInstall();
     return result;
 }
 }

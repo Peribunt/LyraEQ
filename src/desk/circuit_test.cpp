@@ -426,6 +426,43 @@ void checkSurfaces(Circuit& circuit, const fs::path& data, const Endpoint& outpu
     require(diffuser[2]>tile[2]+1e-6 && roof[2]>tile[2]+1e-6,"Missing scattered ceiling returns");
 }
 
+void checkReconnect(const fs::path& dir,const Endpoint& music,const Endpoint& output,
+                    const Equalizer& eq,const SoundRoom& room)
+{
+    const auto config = dir/L"config.txt", backup = dir/L"config.txt.lyra-desk-original";
+    const auto snapshot = dir/L"before-update.txt";
+    for (bool routed : {false,true}) for (bool bypass : {false,true}) for (bool enabled : {false,true}) {
+        const std::vector<std::wstring> ids = routed ? std::vector{music.guid,output.guid} : std::vector{music.guid};
+        auto build = [&] {
+            Circuit circuit;
+            const auto* active = enabled ? &room : nullptr;
+            return routed ? circuit.buildRouted(dir,music,output,eq,bypass,active,false)
+                          : circuit.build(dir,{music},eq,bypass,active);
+        };
+        const auto initial = build();
+        live::Publisher{}.configure(dir,ids,initial,true);
+        // Keep the pre-update file alive so a real atomic replacement can be
+        // distinguished from a skipped write without relying on timestamps.
+        fs::create_hard_link(config,snapshot);
+        live::Publisher resumed;
+        resumed.configure(dir,ids,build(),false);
+        require(!fs::equivalent(config,snapshot),"Restart did not signal the APO to reload the saved circuit");
+        fs::remove(snapshot);
+        std::ifstream in(config,std::ios::binary);
+        const std::string text(std::istreambuf_iterator<char>{in},{});
+        in.close();
+        require((text.find("Fc 1300 Hz")!=std::string::npos)==!bypass &&
+                (text.find("DynamicConvolution:")!=std::string::npos)==(!bypass && enabled),
+                "Reconnect changed the saved Room or EQ switch");
+        fs::create_hard_link(config,snapshot);
+        resumed.configure(dir,ids,initial,false);
+        require(fs::equivalent(config,snapshot),"Unchanged circuit was republished during normal playback");
+        fs::remove(snapshot);
+        live::restore(dir);
+        require(!fs::exists(backup),"Reconnect replaced the original configuration backup");
+    }
+}
+
 void run()
 {
     const Folder folder;
@@ -460,6 +497,7 @@ void run()
         std::ifstream stream(file,std::ios::binary);
         return std::string(std::istreambuf_iterator<char>(stream),{});
     };
+    checkReconnect(dir,a,b,eq,room);
     Circuit circuit;
     const auto text = circuit.build(dir,selected,eq,false,&room);
     require(text.find("Preamp: -6")!=std::string::npos &&
@@ -470,7 +508,8 @@ void run()
             "Expected one unmodified Studio room circuit");
     require(text.find("000000000002}\r\nIf: stage != \"capture\"")<command &&
             text.rfind("Device: all\r\n")>command,"Room device scope lost");
-    live::configure(dir,{a.guid,b.guid,noFront.guid},text,true);
+    live::Publisher publisher;
+    publisher.configure(dir,{a.guid,b.guid,noFront.guid},text,true);
     require(readConfig().find("Include: config.txt.lyra-desk-original")!=std::string::npos,"Other outputs lost legacy EQ");
     const auto params = dir/L"LyraEQ"/L"room-params-v2.bin";
     auto read = [&](int offset,auto& value) {
@@ -556,7 +595,7 @@ void run()
     live::configOverride = dir/L"Alternate EQ.txt";
     live::writeAtomic(live::configOverride,legacy);
     const auto originalConfig = readConfig();
-    live::configure(dir,{a.guid},off,true);
+    publisher.configure(dir,{a.guid},off,true);
     require(readConfig()==originalConfig && fs::exists(dir/L"Alternate EQ.txt.lyra-desk-original"),
             "Target override wrote to the default configuration");
     live::restore(dir);
@@ -570,7 +609,7 @@ void run()
     live::restore(dir);
     require(readConfig()==legacy,"Disconnect did not restore original bytes");
     bool refused = false;
-    try { live::configure(dir,{a.guid},"",false); } catch (const std::runtime_error&) { refused = true; }
+    try { live::Publisher{}.configure(dir,{a.guid},"",false); } catch (const std::runtime_error&) { refused = true; }
     require(refused && readConfig()==legacy,"Overwrote externally changed config without explicit selection");
     require(fs::exists(userFile), "Removed a user response");
     for (const auto& entry : fs::directory_iterator(dir))

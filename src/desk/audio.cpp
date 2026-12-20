@@ -40,6 +40,8 @@ bool sameDevice(const Endpoint& a,const Endpoint& b)
 
 struct Audio::State {
     Circuit circuit;
+    live::Publisher publisher;
+    bool rescanAfterSetup = false;
     std::future<Endpoints> scan;
     std::future<Result> publish;
     std::optional<Update> queued;
@@ -55,6 +57,7 @@ struct Audio::State {
             if (change.targets.empty()) {
                 live::restore(dir);
                 circuit.disconnect();
+                publisher = {};
                 return {false,{}};
             }
             if (dir.empty()) return {false,L"Equalizer APO has no configuration folder. Check the device installation."};
@@ -66,7 +69,7 @@ struct Audio::State {
             const auto body = change.appRouting
                 ? circuit.buildRouted(data,change.targets[0],change.targets[1],change.eq,change.bypass,room,true)
                 : circuit.build(data,change.targets,change.eq,change.bypass,room);
-            live::configure(dir,ids,body,change.claim);
+            publisher.configure(dir,ids,body,change.claim);
             return {true,{}};
         } catch (const std::exception& e) { return {false,std::filesystem::path(e.what()).wstring()}; }
     }
@@ -89,7 +92,7 @@ struct Audio::State {
 
 Audio::Audio() : needsRoomUpdate(live::roomUpdateRequired()), state(std::make_unique<State>()) { scan(); }
 Audio::~Audio() = default;
-bool Audio::installing() const { return state->driver!=nullptr; }
+bool Audio::installing() const { return state->driver || state->rescanAfterSetup; }
 bool Audio::updating() const { return state->publish.valid(); }
 
 bool Audio::chosen(const Endpoint& output) const
@@ -203,7 +206,9 @@ void Audio::reloadCorrection() { state->reload = true; }
 void Audio::apply(const Equalizer& eq,bool bypass,const SoundRoom* room)
 {
     if (bypass) monitorInput.stop();
-    if (noSync) return;
+    // A fresh scan after setup will apply the latest controls to the new
+    // endpoints. Never publish to the old service while it is restarting.
+    if (noSync || installing()) return;
     Update change;
     if (state->appRouting) {
         if (!current()) return;
@@ -233,7 +238,7 @@ void Audio::apply(const Equalizer& eq,bool bypass,const SoundRoom* room)
 
 void Audio::scan()
 {
-    if (state->scan.valid() || installing()) return;
+    if (state->scan.valid() || state->driver) return;
     state->scan = std::async(std::launch::async,scanEndpoints);
     state->nextScan = GetTickCount64()+(state->appRouting ? 1000 : 5000);
 }
@@ -252,7 +257,7 @@ bool Audio::tick(bool trackBeats)
         if (state->queued) state->start();
         else if (!failure.empty()) message = failure;
     }
-    if (installing()) {
+    if (state->driver) {
         if (WaitForSingleObject(state->driver,0)!=WAIT_OBJECT_0) return false;
         DWORD code = 1;
         GetExitCodeProcess(state->driver,&code);
@@ -268,21 +273,26 @@ bool Audio::tick(bool trackBeats)
             else setup::showError(GetActiveWindow(),L"Audio setup stopped unexpectedly.\nLyraLive.exe exit code: "+std::to_wstring(code));
         }
         if (state->scan.valid()) state->scan = {};
-        const bool previous = needsRoomUpdate;
         needsRoomUpdate = live::roomUpdateRequired();
-        scan();
-        if (previous!=needsRoomUpdate) {
-            // A service restart invalidates the old meter even when endpoint
-            // names, GUIDs and formats are identical after the update.
-            watch(monitored);
-            return true;
+        if (!code || code==ERROR_SUCCESS_REBOOT_REQUIRED) {
+            // Setup never starts during publication. Reopen the shared maps
+            // and reload the saved correction on the first post-update write.
+            state->circuit.disconnect();
+            state->publisher = {};
+            connected = false;
         }
+        state->rescanAfterSetup = true;
+        scan();
     }
     if (GetTickCount64()>=state->nextScan) scan();
     if (!ready(state->scan)) return false;
     Endpoints scanResult;
     try { scanResult = state->scan.get(); }
-    catch (const std::exception&) { message = L"Windows audio devices unavailable."; return false; }
+    catch (const std::exception&) {
+        state->rescanAfterSetup = false;
+        message = L"Windows audio devices unavailable.";
+        return false;
+    }
     if (!std::equal(scanResult.inputs.begin(),scanResult.inputs.end(),inputs.begin(),inputs.end(),sameDevice)) {
         inputs = std::move(scanResult.inputs);
         ++inputRevision;
@@ -293,7 +303,10 @@ bool Audio::tick(bool trackBeats)
         }
     }
     auto& next = scanResult.playback;
-    if (state->attaching.empty() && std::equal(next.begin(),next.end(),devices.begin(),devices.end(),sameDevice)) return false;
+    // A service restart can leave every GUID and format unchanged while
+    // invalidating the meter and both filters. Rebind after the new scan.
+    if (!std::exchange(state->rescanAfterSetup,false) && state->attaching.empty() &&
+        std::equal(next.begin(),next.end(),devices.begin(),devices.end(),sameDevice)) return false;
     auto previous = current() ? current()->guid : L"";
     devices = std::move(next);
     if (!state->attaching.empty()) {

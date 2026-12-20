@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "setup.h"
-#include "live_config.h"
+#include "routing_setup.h"
 #include "mixer.h"
 #include <roapi.h>
 #include "style.h"
@@ -14,10 +14,12 @@ namespace {
 using namespace view;
 constexpr int width = 692, height = 432;
 constexpr UINT finished = WM_APP+1;
-enum Action { none, minimize, closeWindow, desktop, details, cancel, primary };
+enum Action { none, minimize, closeWindow, desktop, keepCable, keepApo, details, cancel, primary };
 const Rect reportButton = box(37,251,157,38);
 const Rect button = box(width-196,361,160,44), back = box(width-302,361,94,44);
 const Rect option = box(31,272,247,40);
+const Rect cableOption = box(31,202,354,50), apoOption = box(31,258,354,50);
+using lyra::routing::CableStatus;
 using ui::contains;
 
 struct Wizard {
@@ -30,7 +32,9 @@ struct Wizard {
     std::atomic<unsigned> progress{0};
     std::wstring error;
     bool done = false, keyboard = false;
-    bool routesRestored = true;
+    bool routesRestored = true, restartRequired = false;
+    const CableStatus cable = removing ? lyra::routing::cableStatus() : CableStatus::Missing;
+    live::UninstallOptions removal{cable!=CableStatus::LyraInstalled,false};
     Action hover = none, down = none, focus = primary;
     std::vector<Point> curve;
     const ULONGLONG started = GetTickCount64();
@@ -53,7 +57,11 @@ struct Wizard {
         if (busy()) return none;
         if (contains(button,p)) return primary;
         if (!error.empty() && contains(reportButton,p)) return details;
-        if (!done && !removing && error.empty() && contains(option,p)) return desktop;
+        if (!done && error.empty()) {
+            if (!removing && contains(option,p)) return desktop;
+            if (removing && contains(cableOption,p)) return keepCable;
+            if (removing && contains(apoOption,p)) return keepApo;
+        }
         return (!done || !removing) && contains(back,p) ? cancel : none;
     }
     void activate(Action action)
@@ -61,7 +69,13 @@ struct Wizard {
         if (action==minimize) { ShowWindow(window,SW_MINIMIZE); return; }
         if (busy()) return;
         if (action==cancel || action==closeWindow) { DestroyWindow(window); return; }
-        if (action==desktop) { shortcut = !shortcut; redraw(); return; }
+        if (action==desktop || action==keepCable || action==keepApo) {
+            focus = action;
+            auto& checked = action==desktop ? shortcut : action==keepCable ? removal.keepCable : removal.keepApo;
+            checked = !checked;
+            redraw();
+            return;
+        }
         if (action==details) { showError(window,error); return; }
         if (action!=primary) return;
         if (done) {
@@ -83,7 +97,7 @@ struct Wizard {
             const auto hr = CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
             try {
                 require(hr,L"Initialize the Windows setup worker");
-                package.deploy(removing,shortcut,progress);
+                package.deploy(shortcut,removing?&removal:nullptr,progress,restartRequired);
             } catch (const std::exception& e) {
                 error = describe(removing?L"Uninstall":package.installed?L"Update":L"Install",e);
             }
@@ -133,6 +147,20 @@ struct Wizard {
             canvas.path(curve,white,row==10?1.7f:1, row==10?.98f:.15f+.48f*std::sin(3.14159f*t));
         }
     }
+    void checkbox(Action id, Rect row, bool checked, const wchar_t* label, const wchar_t* note)
+    {
+        const bool hot = hover==id;
+        if (hot) canvas.fill(row,raised,7);
+        const float x = row.left+7, y = row.top+7;
+        const auto square = box(x,y,17,17);
+        if (checked) {
+            canvas.fill(square,white,4);
+            canvas.line({x+3.5f,y+8.5f},{x+7,y+12},background,2);
+            canvas.line({x+7,y+12},{x+14,y+5},background,2);
+        } else canvas.outline(square,hot?white:soft,4,1.4f);
+        canvas.text(label,box(x+29,y-4,315,24),15,white,550);
+        canvas.text(note,box(x+29,y+18,315,20),13,soft);
+    }
     void paint()
     {
         if (!canvas.begin(window,dpi)) throw std::runtime_error("Could not start DirectX rendering.");
@@ -152,7 +180,8 @@ struct Wizard {
             working ? (removing?L"Removing Lyra Desk":L"Installing Lyra Desk") :
             done ? (removing?L"Lyra Desk removed":L"Lyra Desk is ready") :
             removing ? L"Remove Lyra Desk?" : package.installed?L"Update Lyra Desk":L"Install Lyra Desk";
-        canvas.text(heading,box(35,105,365,52),34,white,600);
+        const bool choosing = removing && !working && !failed && !done;
+        canvas.text(heading,box(35,choosing?84:105,365,52),34,white,600);
         const auto line1 = removing ? (done ? L"The app and its shortcuts are gone." : L"Desk will close before the app is removed.") :
             done ? L"Open the app now or from the Start menu." :
             package.installed && !working ? L"Desk will close before the update." :
@@ -165,6 +194,17 @@ struct Wizard {
             canvas.text(L"Open the report for details or to copy it for support.",box(37,192,357,26),14,soft);
             canvas.fill(reportButton,hover==details?raised:panel,7);
             canvas.text(L"View error details",reportButton,14,white,550,1);
+        } else if (choosing) {
+            canvas.text(L"Desk will close. Your presets and audio files stay.",box(37,139,355,26),15,soft,450);
+            canvas.text(L"Lyra’s audio changes will be undone.",box(37,165,355,26),14,soft);
+            checkbox(keepCable,cableOption,removal.keepCable,L"Keep VB-CABLE",
+                     cable==CableStatus::Missing ? L"No standard VB-CABLE driver detected." :
+                     cable==CableStatus::Unknown ? L"Could not verify the driver installation." :
+                     removal.keepCable ? L"Leave the driver available to other apps." :
+                     L"You’ll be asked to confirm removal for all apps.");
+            checkbox(keepApo,apoOption,removal.keepApo,L"Keep Equalizer APO",
+                     removal.keepApo ? L"Leave the engine installed without Lyra’s settings." :
+                     L"Remove only Lyra’s private, unshared engine.");
         } else {
             canvas.text(line1,box(37,166,358,26),15,soft,450);
             canvas.text(removing && done && !routesRestored ? L"Check remaining app outputs in Windows Mixer." :
@@ -177,13 +217,13 @@ struct Wizard {
                 canvas.ring({51,269},13,white,1.4f);
                 canvas.line({45,269},{49,273},white,1.8f);
                 canvas.line({49,273},{57,264},white,1.8f);
-                canvas.text(removing?L"Uninstall complete":L"Installation complete",box(76,249,280,40),15,white,550);
-            } else {
+                canvas.text(restartRequired?L"Restart Windows to finish":removing?L"Uninstall complete":L"Installation complete",
+                            box(76,249,300,40),15,white,550);
+                if (restartRequired) canvas.text(L"Windows won’t restart automatically.",box(76,285,300,24),14,soft);
+            } else if (!removing) {
                 canvas.text(package.directory.native(),box(37,228,350,26),13,muted);
-                if (!removing) {
-                    ui::draw::toggle(canvas,defaults,{37,281},motion.sample(shortcutKnob,shortcut?1.f:0.f),hover==desktop);
-                    canvas.text(L"Create a desktop shortcut",box(89,272,201,40),14,hover==desktop?white:soft,500);
-                }
+                ui::draw::toggle(canvas,defaults,{37,281},motion.sample(shortcutKnob,shortcut?1.f:0.f),hover==desktop);
+                canvas.text(L"Create a desktop shortcut",box(89,272,201,40),14,hover==desktop?white:soft,500);
             }
         } else if (working) {
             const float percent = float(progress.load())/100;
@@ -207,7 +247,8 @@ struct Wizard {
                                removing?L"Uninstall":package.installed?L"Update":L"Install";
             ui::draw::button(canvas,defaults,button,label,{true,false,hover==primary,down==primary},ui::ButtonStyle::Primary);
             if (keyboard) {
-                auto r = focus==details?reportButton:focus==desktop?option:focus==primary?button:back;
+                auto r = focus==details?reportButton:focus==desktop?option:focus==keepCable?cableOption:
+                         focus==keepApo?apoOption:focus==primary?button:back;
                 canvas.outline({r.left-3,r.top-3,r.right+3,r.bottom+3},soft,10);
             }
         }
@@ -277,9 +318,10 @@ struct Wizard {
             if (wp==VK_ESCAPE) activate(cancel);
             else if (wp==VK_RETURN || wp==VK_SPACE) activate(focus);
             else if (wp==VK_TAB) {
-                const int count = done && removing?1:!error.empty()?3:done || removing?2:3;
-                const Action order[] = {primary,cancel,error.empty()?desktop:details};
-                int i = focus==primary?0:focus==cancel?1:2;
+                const int count = !error.empty()?3:done?(removing?1:2):removing?4:3;
+                const Action order[] = {primary,cancel,!error.empty()?details:removing?keepCable:desktop,keepApo};
+                int i = 0;
+                while (i<count && order[i]!=focus) ++i;
                 focus = order[(i+(GetKeyState(VK_SHIFT)<0?count-1:1))%count];
                 keyboard = true; redraw();
             }
@@ -289,7 +331,7 @@ struct Wizard {
             if (!done) showError(window,error);
             return 0;
         case WM_CLOSE: if (!busy()) DestroyWindow(window); return 0;
-        case WM_DESTROY: PostQuitMessage(done?0:1); return 0;
+        case WM_DESTROY: PostQuitMessage(!done?1:restartRequired?ERROR_SUCCESS_REBOOT_REQUIRED:0); return 0;
         }
         return DefWindowProcW(window,msg,wp,lp);
     }

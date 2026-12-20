@@ -179,7 +179,6 @@ impl Engine {
     }
 
     pub(super) fn last_detach(&self, tx: &Transaction, owner: &RegKey) -> Result<Change, String> {
-        if owner.get_dword("CreatedChildKey") == Some(1) { tx.remove_empty(CHILD_APO_KEY)?; }
         // The driver may since have been adopted by a different installation,
         // including a device that is currently disconnected. Leave it intact.
         if owner.get_dword("OwnsEngine") != Some(1) || tx.read(CHILD_APO_KEY)?.is_some()

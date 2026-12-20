@@ -206,7 +206,7 @@ void Desk::loadSession()
                     if (selected >> gain && std::isfinite(gain)) setValue(C::InputGain,gain);
                 } else if (guid=="routingOutput" || guid=="bananaA1") {
                     std::string id;
-                    if ((selected >> id) && !dual) routeOutput = fs::u8path(id).wstring();
+                    if ((selected >> id) && !dual) resumeOutput = fs::u8path(id).wstring();
                 } else if (!guid.empty() && guid.front()=='{') audio.selected.emplace_back(guid.begin(),guid.end());
             }
             if (dual) {
@@ -248,7 +248,10 @@ void Desk::saveSession()
             << std::quoted(fs::path(eq.name).u8string()) << ' ' << std::quoted(fs::path(room.name).u8string());
         for (const auto& guid : temporary ? simpleOutputs : audio.selected) out << ' ' << std::string(guid.begin(),guid.end());
         out << " inputGainDb " << audio.monitorInput.gainDb();
-        if (temporary) out << " routingOutput " << fs::path(routeOutput).u8string();
+        // An update can restart Desk before the cable has reappeared. A
+        // settings save in that window must not forget the selected output.
+        const auto& pinned = temporary ? routeOutput : resumeOutput;
+        if (!pinned.empty()) out << " routingOutput " << fs::path(pinned).u8string();
         out << '\n' << room.presetText() << eq.presetText();
         live::writeAtomic(root/L"desk.state",out.str());
         modified = false;

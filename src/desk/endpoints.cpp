@@ -128,6 +128,7 @@ void describeFormat(Endpoint& endpoint, const WAVEFORMATEX& format)
 bool assigned(const std::wstring& guid, bool& disabled, bool capture);
 bool needsCableRepair(const std::wstring& guid);
 bool ownsMediaLabel(const std::wstring& guid);
+bool hasMusicIcon(const std::wstring& guid);
 
 VbRole adapterRole(IMMDevice* device, bool capture, Name card, Name label, Name friendly)
 {
@@ -217,7 +218,7 @@ void describe(IMMDevice* device, Endpoint& endpoint, bool installed, bool captur
     if (capture) return; // Don't activate the microphone until Listen is selected.
     if (endpoint.attached && endpoint.vb==VbRole::CableInput)
         endpoint.needsCableRepair = needsCableRepair(endpoint.guid);
-    endpoint.needsNameUpdate = (endpoint.vb==VbRole::CableInput && !same(label,L"Lyra Music")) ||
+    endpoint.needsNameUpdate = (endpoint.vb==VbRole::CableInput && (!same(label,L"Lyra Music") || !hasMusicIcon(endpoint.guid))) ||
                                (endpoint.physical() && label==L"Lyra Media" && ownsMediaLabel(endpoint.guid));
 
     ComPtr<IAudioClient> client;
@@ -257,6 +258,14 @@ bool registered()
             !Key(std::wstring(L"SOFTWARE\\Classes\\CLSID\\") + clsid).handle) return false;
     }
     return true;
+}
+
+bool hasMusicIcon(const std::wstring& guid)
+{
+    // Upgrade old cable setups when routing is explicitly enabled. A later
+    // manual icon choice in Windows must not cause repeated setup prompts.
+    Key backup(L"SOFTWARE\\LyraDeskAudio\\"+guid);
+    return backup.handle && RegQueryValueExW(backup.handle,L"After:IconPath",nullptr,nullptr,nullptr,nullptr)==ERROR_SUCCESS;
 }
 
 bool ownsMediaLabel(const std::wstring& guid)

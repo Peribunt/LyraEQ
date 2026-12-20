@@ -222,6 +222,7 @@ void Desk::activate(Hit hit)
     case C::Restore:
         if (routingActive()) stopRouting(false);
         else if (routePhase!=RoutePhase::Off) break;
+        resumeOutput.clear();
         simpleOutputs.clear();
         audio.disconnect();
         modified = true;

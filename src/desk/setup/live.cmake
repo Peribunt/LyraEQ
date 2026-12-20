@@ -15,6 +15,7 @@ target_include_directories(DeskCircuit PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 file(GLOB live_sources CONFIGURE_DEPENDS "${root}/installer/src/live/*.rs")
 list(APPEND live_sources "${root}/installer/src/live.rs" "${root}/installer/src/win.rs"
     "${CMAKE_CURRENT_SOURCE_DIR}/dialog.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/dialog.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/desk.rc" "${root}/assets/lyra-eq.ico"
     "${root}/tools/build_live.cmd" "${apo}/License.txt" ${engine_files})
 add_custom_command(OUTPUT "${dist}/LyraLive.exe"
     COMMAND cmd /d /c call "${root}/tools/build_live.cmd" "${dist}"

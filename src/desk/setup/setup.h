@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <string>
 #include "diagnostics.h"
+#include "live_config.h"
 
 namespace setup {
 namespace fs = std::filesystem;
@@ -25,7 +26,8 @@ struct Package {
     bool installed = false, shortcut = false;
     unsigned bytes = 0;
     explicit Package(bool removing);
-    void deploy(bool removing, bool createDesktop, std::atomic<unsigned>& progress) const;
+    void deploy(bool createDesktop, const live::UninstallOptions* removal,
+                std::atomic<unsigned>& progress, bool& restartRequired) const;
     void launch() const;
 };
 int showWizard(HINSTANCE instance, int show, const Package& package, bool removing);

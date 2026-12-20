@@ -40,23 +40,88 @@ const NAME_ONLY: u32 = 2;
 const ORIGINAL: &str = "Before:ConnectionName";
 const ASSIGNED: &str = "After:ConnectionName";
 
-fn name_cable(props: &RegKey, backup: &RegKey) -> Result<(), String> {
-    const LABEL: &str = "Lyra Music";
-    let current = props.try_raw_value(CONNECTION_NAME)?;
-    let assigned = backup.try_raw_value(ASSIGNED)?;
-    // Preserve the first name across repairs. A later user edit becomes
-    // the new baseline when the user explicitly sets up routing again.
-    if assigned.is_none() || current != assigned {
-        backup.replace(ORIGINAL, &current)?;
+const ICON: &str = "{259abffc-50a7-47ce-af08-68c9a7d73366},12";
+const ORIGINAL_ICON: &str = "Before:IconPath";
+const ASSIGNED_ICON: &str = "After:IconPath";
+const PARENT: &str = "{b3f8fa53-0004-438e-9003-51a46e139bfc},2";
+const HARDWARE: &str = "{a8b865dd-2e3d-4094-ad97-e593a70c75d6},8";
+const FORM_FACTOR: &str = "{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},0";
+const DISABLED_PIN: &str = "DisabledCable16";
+const USER_DISABLED: u32 = 0x1000_0000;
+
+fn style_cable(props: &RegKey, backup: &RegKey, icon: &str) -> Result<(), String> {
+    for (property, before, after, value) in [
+        (CONNECTION_NAME, ORIGINAL, ASSIGNED, "Lyra Music"),
+        (ICON, ORIGINAL_ICON, ASSIGNED_ICON, icon),
+    ] {
+        let current = props.try_raw_value(property)?;
+        let assigned = backup.try_raw_value(after)?;
+        if assigned.is_none() || current != assigned {
+            // Don't reset an icon the user chose after setup.
+            if property == ICON && assigned.is_some() { continue; }
+            backup.replace(before, &current)?;
+        }
+        props.set_string(property, value)?;
+        backup.set_string(after, value)?;
     }
-    props.set_string(CONNECTION_NAME, LABEL)?;
-    backup.set_string(ASSIGNED, LABEL)
+    Ok(())
 }
 
-fn restore_name(props: &RegKey, backup: &RegKey) -> Result<(), String> {
-    let assigned = backup.try_raw_value(ASSIGNED)?;
-    if assigned.is_some() && props.try_raw_value(CONNECTION_NAME)? == assigned {
-        props.replace(CONNECTION_NAME, &backup.try_raw_value(ORIGINAL)?)?;
+fn restore_style(props: &RegKey, backup: &RegKey) -> Result<(), String> {
+    for (property, before, after) in [
+        (CONNECTION_NAME, ORIGINAL, ASSIGNED),
+        (ICON, ORIGINAL_ICON, ASSIGNED_ICON),
+    ] {
+        let assigned = backup.try_raw_value(after)?;
+        if assigned.is_some() && props.try_raw_value(property)? == assigned {
+            props.replace(property, &backup.try_raw_value(before)?)?;
+        }
+    }
+    Ok(())
+}
+
+// Pack 46 exposes two render pins with the same adapter and even the same
+// stereo mix format. Match the 16-channel line pin on this adapter only.
+fn is_cable16(props: &RegKey, parent: &str) -> bool {
+    props.get_dword(FORM_FACTOR) == Some(2) &&
+        props.get_string(PARENT).is_some_and(|p| p.eq_ignore_ascii_case(parent)) &&
+        props.get_string(HARDWARE).is_some_and(|id| id.eq_ignore_ascii_case("VBAudioVACWDM")) &&
+        props.get_string(CONNECTION_NAME).is_some_and(|name|
+            name.eq_ignore_ascii_case("CABLE In 16 Ch") || name.eq_ignore_ascii_case("CABLE In 16ch"))
+}
+
+fn active_state(pin: &RegKey) -> Option<u32> {
+    pin.get_dword("DeviceState").filter(|state| state & (USER_DISABLED | 0xf) == 1)
+}
+
+fn disable_pin(pin: &RegKey, backup: &RegKey, id: &str) -> Result<(), String> {
+    let Some(state) = active_state(pin) else { return Ok(()); };
+    backup.set_string(DISABLED_PIN, id)?;
+    backup.set_dword("Before:Cable16State", state)?;
+    pin.set_dword("DeviceState", state | USER_DISABLED)
+}
+
+fn disable_sibling(tx: &Transaction, music: &AudioDevice, props: &RegKey, backup: &RegKey) -> Result<(), String> {
+    if backup.has_value(DISABLED_PIN) { return Ok(()); }
+    let Some(parent) = props.get_string(PARENT).filter(|s| !s.is_empty()) else { return Ok(()); };
+    let root = format!("{MM_DEVICES_KEY}\\Render");
+    let devices = tx.read(&root)?.ok_or("Playback devices are unavailable.")?;
+    for id in devices.children()? {
+        if !guid(&id) || id.eq_ignore_ascii_case(&music.id) { continue; }
+        let path = format!("{root}\\{id}");
+        if tx.read(&path)?.as_ref().and_then(active_state).is_none() { continue; }
+        if tx.read(&format!("{path}\\Properties"))?.is_some_and(|p| is_cable16(&p, &parent)) {
+            return disable_pin(&tx.create(&path)?.0, backup, &id);
+        }
+    }
+    Ok(())
+}
+
+fn restore_pin(pin: &RegKey, backup: &RegKey) -> Result<(), String> {
+    if let Some(state) = backup.get_dword("Before:Cable16State") {
+        if pin.get_dword("DeviceState") == Some(state | USER_DISABLED) {
+            pin.set_dword("DeviceState", state)?;
+        }
     }
     Ok(())
 }
@@ -71,31 +136,104 @@ fn route_names_restore_original_but_not_over_user_edits() {
     backup.set_string(ORIGINAL, "Speakers").unwrap();
     backup.set_string(ASSIGNED, "Lyra Media").unwrap();
     props.set_string(CONNECTION_NAME, "Lyra Media").unwrap();
-    restore_name(&props, &backup).unwrap();
+    restore_style(&props, &backup).unwrap();
     assert_eq!(props.get_string(CONNECTION_NAME).as_deref(), Some("Speakers"));
 
     props.set_string(CONNECTION_NAME, "My headphones").unwrap();
-    restore_name(&props, &backup).unwrap();
+    restore_style(&props, &backup).unwrap();
     assert_eq!(props.get_string(CONNECTION_NAME).as_deref(), Some("My headphones"));
 
     props.set_string(CONNECTION_NAME, "CABLE Input").unwrap();
-    name_cable(&props, &backup).unwrap();
-    name_cable(&props, &backup).unwrap();
+    style_cable(&props, &backup, "LyraLive.exe,0").unwrap();
+    style_cable(&props, &backup, "LyraLive.exe,0").unwrap();
     assert_eq!(props.get_string(CONNECTION_NAME).as_deref(), Some("Lyra Music"));
-    restore_name(&props, &backup).unwrap();
+    restore_style(&props, &backup).unwrap();
     assert_eq!(props.get_string(CONNECTION_NAME).as_deref(), Some("CABLE Input"));
 
     props.replace(CONNECTION_NAME, &None).unwrap();
-    name_cable(&props, &backup).unwrap();
-    restore_name(&props, &backup).unwrap();
+    style_cable(&props, &backup, "LyraLive.exe,0").unwrap();
+    restore_style(&props, &backup).unwrap();
     assert!(props.try_raw_value(CONNECTION_NAME).unwrap().is_none());
 }
 
-fn release_name(tx: &Transaction, id: &str, backup: &RegKey) -> Result<(), String> {
+#[test]
+fn music_icon_restores_driver_resource_and_respects_subsequent_custom_icons() {
+    let tx = Transaction::begin().unwrap();
+    let props = tx.scratch_key("MusicIcon");
+    let backup = tx.scratch_key("MusicAppearance");
+    let original = r"%windir%\System32\drivers\cable.sys,-100";
+    props.set_string(ICON, original).unwrap();
+    style_cable(&props, &backup, "LyraLive.exe,0").unwrap();
+    assert_eq!(props.get_string(ICON).as_deref(), Some("LyraLive.exe,0"));
+    style_cable(&props, &backup, r"D:\Desk\LyraLive.exe,0").unwrap();
+    restore_style(&props, &backup).unwrap();
+    assert_eq!(props.get_string(ICON).as_deref(), Some(original));
+
+    let backup = tx.scratch_key("OtherMusicAppearance");
+    style_cable(&props, &backup, "LyraLive.exe,0").unwrap();
+    props.set_string(ICON, "chosen.ico").unwrap();
+    style_cable(&props, &backup, "LyraLive.exe,0").unwrap();
+    restore_style(&props, &backup).unwrap();
+    assert_eq!(props.get_string(ICON).as_deref(), Some("chosen.ico"));
+}
+
+#[test]
+fn cable16_matches_only_the_correct_line_pin_on_the_music_adapter() {
+    let tx = Transaction::begin().unwrap();
+    let props = tx.scratch_key("LinePin");
+    let parent = r"{1}.ROOT\MEDIA\0000";
+    props.set_string(PARENT, parent).unwrap();
+    props.set_string(HARDWARE, "VBAudioVACWDM").unwrap();
+    props.set_dword(FORM_FACTOR, 2).unwrap();
+    for name in ["CABLE In 16 Ch", "CABLE In 16ch"] {
+        props.set_string(CONNECTION_NAME, name).unwrap();
+        assert!(is_cable16(&props, parent));
+        assert!(!is_cable16(&props, r"{1}.ROOT\MEDIA\0001"));
+    }
+    props.set_dword(FORM_FACTOR, 1).unwrap();
+    assert!(!is_cable16(&props, parent));
+    props.set_dword(FORM_FACTOR, 2).unwrap();
+    props.set_string(HARDWARE, "VBAudioVACWDM_A").unwrap();
+    assert!(!is_cable16(&props, parent));
+    props.set_string(HARDWARE, "VBAudioVACWDM").unwrap();
+    props.set_string(CONNECTION_NAME, "Lyra Music").unwrap();
+    assert!(!is_cable16(&props, parent));
+}
+
+#[test]
+fn cable16_disable_is_reversible_without_overriding_user_or_driver_changes() {
+    let tx = Transaction::begin().unwrap();
+    let pin = tx.scratch_key("PinState");
+    let backup = tx.scratch_key("PinBackup");
+    for state in [USER_DISABLED | 1, 2, 4, 8] {
+        pin.set_dword("DeviceState", state).unwrap();
+        disable_pin(&pin, &backup, "pin").unwrap();
+        assert!(!backup.has_value(DISABLED_PIN));
+        restore_pin(&pin, &backup).unwrap();
+        assert_eq!(pin.get_dword("DeviceState"), Some(state));
+    }
+    pin.set_dword("DeviceState", 1).unwrap();
+    disable_pin(&pin, &backup, "pin").unwrap();
+    assert_eq!(pin.get_dword("DeviceState"), Some(0x1000_0001));
+    restore_pin(&pin, &backup).unwrap();
+    assert_eq!(pin.get_dword("DeviceState"), Some(1));
+
+    disable_pin(&pin, &backup, "pin").unwrap();
+    pin.set_dword("DeviceState", 2).unwrap();
+    restore_pin(&pin, &backup).unwrap();
+    assert_eq!(pin.get_dword("DeviceState"), Some(2));
+}
+
+fn release_presentation(tx: &Transaction, id: &str, backup: &RegKey) -> Result<(), String> {
+    if let Some(pin) = backup.get_string(DISABLED_PIN) {
+        if !guid(&pin) { return Err("Invalid 16-channel cable backup.".into()); }
+        let path = format!("{MM_DEVICES_KEY}\\Render\\{pin}");
+        if tx.read(&path)?.is_some() { restore_pin(&tx.create(&path)?.0, backup)?; }
+    }
     if backup.try_raw_value(ASSIGNED)?.is_none() { return Ok(()); }
     let path = format!("{MM_DEVICES_KEY}\\Render\\{id}\\Properties");
     if tx.read(&path)?.is_some() {
-        restore_name(&tx.create(&path)?.0, backup)?;
+        restore_style(&tx.create(&path)?.0, backup)?;
     }
     Ok(())
 }
@@ -116,14 +254,15 @@ pub(super) fn route(tx: &Transaction, music: &AudioDevice, media: &AudioDevice) 
         let backup = tx.read(&record)?.ok_or("Missing Desk backup.")?;
         if backup.try_raw_value(ASSIGNED)?.is_none() { continue; }
         let name_only = version(&backup, &id)? == NAME_ONLY;
-        release_name(tx, &id, &backup)?;
+        release_presentation(tx, &id, &backup)?;
         drop(backup);
         if name_only {
             tx.delete(&record)?;
         } else {
             let (backup, _) = tx.create(&record)?;
-            backup.replace(ORIGINAL, &None)?;
-            backup.replace(ASSIGNED, &None)?;
+            for key in [ORIGINAL, ASSIGNED, ORIGINAL_ICON, ASSIGNED_ICON, DISABLED_PIN, "Before:Cable16State"] {
+                backup.replace(key, &None)?;
+            }
         }
     }
     for device in [music, media] {
@@ -221,15 +360,20 @@ fn route_device(tx: &Transaction, device: &AudioDevice) -> Result<(), String> {
     }
     if device.cable_render {
         let path = format!("{}\\Properties", device.registry_path());
-        name_cable(&tx.create(&path)?.0, &backup)?;
+        let props = tx.create(&path)?.0;
+        if props.get_string(PARENT).is_some_and(|parent| is_cable16(&props, &parent)) {
+            return Err("Select CABLE Input, not the 16-channel endpoint, for Music.".into());
+        }
+        let exe = std::env::current_exe().map_err(|e| format!("Locate the Lyra icon: {e}"))?;
+        style_cable(&props, &backup, &format!("{},0", exe.display()))?;
+        disable_sibling(tx, device, &props, &backup)?;
     }
     Ok(())
 }
 
 fn require_active(tx: &Transaction, device: &AudioDevice) -> Result<(), String> {
     // Availability may change while the consent prompt is open.
-    let state = tx.read(&device.registry_path())?.and_then(|key| key.get_dword("DeviceState"));
-    if !matches!(state, Some(flags) if flags & 0x1000_000f == 1) {
+    if tx.read(&device.registry_path())?.as_ref().and_then(active_state).is_none() {
         return Err("The selected audio device is no longer active.".into());
     }
     Ok(())
@@ -279,7 +423,7 @@ pub(super) fn detach(tx: &Transaction, id: &str) -> Result<(), String> {
     let record = format!("{OWNER}\\{id}");
     let backup = tx.read(&record)?.ok_or("Desk does not own this output.")?;
     let name_only = version(&backup, id)? == NAME_ONLY;
-    release_name(tx, id, &backup)?;
+    release_presentation(tx, id, &backup)?;
     if !name_only { restore_effects(tx, id, &backup)?; }
     drop(backup);
     tx.delete(&record)
