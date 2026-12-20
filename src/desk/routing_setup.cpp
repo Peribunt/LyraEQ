@@ -8,11 +8,50 @@
 #include <shlobj.h>
 #include <shellapi.h>
 #include <algorithm>
+#include <cwchar>
 #include <filesystem>
 #include <fstream>
 #include <string>
 #include <string_view>
 #include <vector>
+
+namespace lyra::detail {
+namespace {
+bool containsIgnoreCase(std::wstring_view text, std::wstring_view needle)
+{
+    if (needle.empty() || text.size() < needle.size()) return false;
+    for (size_t index = 0; index + needle.size() <= text.size(); ++index) {
+        if (_wcsnicmp(text.data() + index, needle.data(), needle.size()) == 0) return true;
+    }
+    return false;
+}
+
+bool equalsIgnoreCase(std::wstring_view text, std::wstring_view value)
+{
+    return text.size() == value.size() && _wcsnicmp(text.data(), value.data(), value.size()) == 0;
+}
+
+bool tokenIgnoreCase(std::wstring_view text, std::wstring_view token)
+{
+    for (size_t start = 0; start <= text.size();) {
+        const size_t end = text.find(L'\0', start);
+        const size_t length = (end == std::wstring_view::npos ? text.size() : end) - start;
+        if (equalsIgnoreCase(text.substr(start, length), token)) return true;
+        if (end == std::wstring_view::npos) break;
+        start = end + 1;
+    }
+    return false;
+}
+}
+
+bool standardCableIdentity(std::wstring_view service, std::wstring_view description,
+                           std::wstring_view hardwareIds)
+{
+    return containsIgnoreCase(description, L"VB-Audio Virtual Cable") ||
+           tokenIgnoreCase(hardwareIds, L"VBAudioVACWDM") ||
+           equalsIgnoreCase(service, L"VBAudioVACMME");
+}
+}
 
 namespace lyra::routing {
 namespace {
@@ -24,6 +63,7 @@ constexpr wchar_t packageName[] = L"VBCABLE_Driver_Pack46.zip";
 constexpr char packageHash[] = "bc44e8974191a5a2427d6c979e2dab08dbb09925f3f435dfa2f0ba3e45b6eb90";
 constexpr wchar_t uninstallKey[] =
     L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\VB:VBCABLE {87459874-1236-4469}";
+constexpr wchar_t cableEnumKey[] = L"SYSTEM\\CurrentControlSet\\Enum\\ROOT\\MEDIA";
 constexpr ULONGLONG setupTimeout = 10 * 60 * 1000;
 
 struct Internet {
@@ -60,6 +100,47 @@ struct PartialFile {
 std::wstring systemError(const wchar_t* action, DWORD code)
 {
     return setup::windowsError(action, code);
+}
+
+std::wstring registryString(HKEY key, const wchar_t* name)
+{
+    DWORD type = 0, size = 0;
+    if (RegQueryValueExW(key, name, nullptr, &type, nullptr, &size) != ERROR_SUCCESS ||
+        (type != REG_SZ && type != REG_EXPAND_SZ && type != REG_MULTI_SZ) ||
+        size < sizeof(wchar_t) || size > 64 * 1024) return {};
+    std::wstring value(size / sizeof(wchar_t), L'\0');
+    DWORD actual = size;
+    if (RegQueryValueExW(key, name, nullptr, &type, reinterpret_cast<BYTE*>(value.data()), &actual) != ERROR_SUCCESS)
+        return {};
+    value.resize(actual / sizeof(wchar_t));
+    while (!value.empty() && value.back() == L'\0') value.pop_back();
+    return value;
+}
+
+bool standardCableDevicePresent()
+{
+    HKEY root = nullptr;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, cableEnumKey, 0, KEY_READ | KEY_WOW64_64KEY, &root) != ERROR_SUCCESS)
+        return false;
+    bool found = false;
+    for (DWORD index = 0; !found; ++index) {
+        wchar_t name[256]{};
+        DWORD length = static_cast<DWORD>(std::size(name));
+        const auto status = RegEnumKeyExW(root, index, name, &length, nullptr, nullptr, nullptr, nullptr);
+        if (status == ERROR_NO_MORE_ITEMS) break;
+        if (status != ERROR_SUCCESS) break;
+        const std::wstring path = std::wstring(cableEnumKey) + L"\\" + name;
+        HKEY device = nullptr;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, path.c_str(), 0, KEY_READ | KEY_WOW64_64KEY, &device) != ERROR_SUCCESS)
+            continue;
+        const auto service = registryString(device, L"Service");
+        const auto description = registryString(device, L"DeviceDesc");
+        const auto hardware = registryString(device, L"HardwareID");
+        RegCloseKey(device);
+        if (lyra::detail::standardCableIdentity(service, description, hardware)) found = true;
+    }
+    RegCloseKey(root);
+    return found;
 }
 
 fs::path cacheFolder()
@@ -266,7 +347,7 @@ bool installed()
             }
         }
     }
-    return false;
+    return standardCableDevicePresent();
 }
 
 InstallResult install()

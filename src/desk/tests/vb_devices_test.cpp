@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "../endpoints.h"
+#include "../routing_setup.h"
 #include <cassert>
+#include <string>
 
 int main()
 {
     using lyra::detail::legacyLyra;
+    using lyra::detail::standardCableIdentity;
     using lyra::detail::vbRole;
     constexpr auto cable = L"VB-Audio Virtual Cable";
     constexpr auto vaio = L"VB-Audio Voicemeeter VAIO";
@@ -51,4 +54,15 @@ int main()
     assert(legacyLyra(L"USB\\VID_1209&PID_1E72\\6&1234&0&1", L"Lyra Media"));
     assert(!legacyLyra(L"USB\\VID_1209&PID_1E72\\Other", L"Lyra Music"));
     assert(!legacyLyra(L"USB\\VID_1209&PID_1E71&MI_00\\LyraMusic01", L"Lyra Music"));
+
+    assert(standardCableIdentity(L"VBAudioVACMME", {}, {}));
+    assert(standardCableIdentity({}, L"@oem10.inf,%DeviceName%;VB-Audio Virtual Cable", {}));
+    assert(standardCableIdentity({}, {}, L"VBAudioVACWDM"));
+    const std::wstring multi = std::wstring(L"Other") + L'\0' + L"VBAudioVACWDM";
+    assert(standardCableIdentity({}, {}, multi));
+    assert(!standardCableIdentity(L"VBAudioVACAWDM", L"VB-Audio Cable A", L"VBAudioVACAWDM"));
+    assert(!standardCableIdentity(L"VBAudioVACMMEA", L"VB-Audio Cable B", L"VBAudioVACWDMA"));
+    assert(!standardCableIdentity({}, L"VB-Audio Hi-Fi Cable", L"VBAudioHiFiCable"));
+    assert(!standardCableIdentity({}, L"VB-Audio Voicemeeter VAIO", {}));
+    assert(!standardCableIdentity({}, L"Speakers (Realtek(R) Audio)", {}));
 }

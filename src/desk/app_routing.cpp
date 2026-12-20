@@ -14,8 +14,8 @@ namespace {
 bool installPrompt(HWND window)
 {
     const auto text =
-        L"App routing needs VB-Audio’s virtual cable driver. Setup requires administrator approval and may need a restart.\n\n"
-        L"Lyra restores your default devices. Uninstall VB-CABLE separately in Windows. Donationware: www.vb-cable.com.";
+        L"App routing needs VB-Audio’s virtual cable driver. If VB-CABLE is already installed, Lyra uses it. Otherwise setup requires administrator approval and may need a restart.\n\n"
+        L"Lyra restores your default devices. Donationware: www.vb-cable.com.";
     return lyraDialog(window,L"Install VB-CABLE?",text,L"Install VB-CABLE");
 }
 }

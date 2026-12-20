@@ -19,7 +19,9 @@ see [Desk controls](../README.md#lyra-desk-controls) and the
   tray icon or reopen Desk to show the window. Right-click the icon and
   choose **Quit Lyra EQ** to exit and release app routes.
 - App routing names the virtual cable **Lyra Music**. **Lyra Media** is a
-  mixer label; the physical playback device keeps its Windows name.
+  mixer label; the physical playback device keeps its Windows name. If a
+  standard VB-CABLE driver is already installed, Desk uses that installation
+  and its existing endpoints instead of installing the bundled package.
 - Device setup is separate. Select the output in Desk and choose **Set up…**
   to attach Equalizer APO. Device changes and driver removal require elevation
   and restart Windows Audio and its running dependent services. Finish calls
