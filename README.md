@@ -10,7 +10,7 @@ This branch runs **Desk** instead of the Rust Studio interface on [main](https:/
 
 Try **Room → preset menu → Glass room**: four glass walls reflect the speakers, while foam on the ceiling and floor absorbs sound. Select **Listener** to try headphones on Michelangelo’s *David*.
 
-![Glass room with the 3D cutaway, foam floor, mirrored glass walls and listener controls](assets/features/desk-glass.png)
+![Glass room with reflective walls, a foam floor and David wearing over-ear headphones in the Listener panel](assets/features/desk-glass.png)
 
 ## Quick start
 
@@ -117,7 +117,7 @@ Desk follows the Windows **Accessibility → Visual effects → Animation effect
 - Select **Room** and turn on **Room simulation**. Drag the 3D cutaway to orbit, scroll to zoom, or drag the speakers and listener to reposition them. **Shift + drag** a speaker vertically in 3D to adjust its height. Drag the chevron to rotate a main speaker or the listener. **Plan** switches to an overhead view; **3D** resets the camera.
 - **Listener → Headphones** defaults to **Automatic**. Desk looks for the form factor in the applied headphone profile, or the monitored device name if no profile is active. Unknown models use over-ear. Override it with over-ear, open-back, on-ear, in-ear, earbuds or no headphones. This changes the anti-aliased marble head, not the acoustic model or EQ.
 
-![Listener options: over-ear, open-back, on-ear, in-ear, earbuds and no headphones](assets/features/desk-listeners.png)
+![David with over-ear, open-back, on-ear and in-ear headphones, earbuds, and no headphones](assets/features/desk-listeners.png)
 
 The listener uses a cropped, simplified version of [SMK’s public-domain 3D scan of the head of *David*](https://commons.wikimedia.org/wiki/File:Michelangelo_Buonarroti,_Hoved_fra_statuen_af_David,_,_KAS2232,_Statens_Museum_for_Kunst,_3D_model.stl) (Statens Museum for Kunst, KAS2232).
 
