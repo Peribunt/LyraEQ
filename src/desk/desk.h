@@ -47,6 +47,7 @@ inline constexpr const char* channelNames[] = {"","L","R","C","SUB","RL","RR","S
 struct Room : SoundRoom {
     bool enabled = false, edited = false, autoFace = false;
     static constexpr int soundTab = LYRA_MAX_SPEAKERS+2;
+    static constexpr int allTab = LYRA_MAX_SPEAKERS+3;
     float lastWidth[LYRA_MAX_SPEAKERS]{80,80,80,80,80,80};
     const wchar_t* label(int i) const {
         constexpr const wchar_t* names[] = {L"L",L"R",L"L2",L"R2",L"L3",L"R3"};

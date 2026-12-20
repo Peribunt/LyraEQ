@@ -332,18 +332,41 @@ void Desk::activate(Hit hit)
         if (hit.index) { camera.yaw = 0; camera.tilt = RoomCamera::overhead; }
         break;
     case C::Radiation: {
+        const bool wantDirectional = hit.index != 0;
+        if (inspector == Room::allTab) {
+            bool same = true;
+            for (int i=0;i<room.speakerCount;++i)
+                if ((room.aim.width_deg[i] > 0) != wantDirectional) { same = false; break; }
+            if (same) break;
+            remember();
+            for (int i=0;i<room.speakerCount;++i) {
+                auto& width = room.aim.width_deg[i];
+                if (!wantDirectional) {
+                    if (width) room.lastWidth[i] = width;
+                    width = 0;
+                } else if (!width) width = room.lastWidth[i];
+            }
+            commit(true);
+            break;
+        }
         const int i = inspector-2;
         auto& width = room.aim.width_deg[i];
-        if ((width>0)==(hit.index!=0)) break;
+        if ((width>0)==wantDirectional) break;
         remember();
         if (width) room.lastWidth[i] = width;
-        width = hit.index ? room.lastWidth[i] : 0;
+        width = wantDirectional ? room.lastWidth[i] : 0;
         commit(true);
         break;
     }
     case C::Polarity:
         remember();
-        room.speakers[inspector-2].polarity *= -1;
+        if (inspector == Room::allTab) {
+            bool allPositive = true;
+            for (int i=0;i<room.speakerCount;++i)
+                if (room.speakers[i].polarity < 0) { allPositive = false; break; }
+            const int target = allPositive ? -1 : 1;
+            for (int i=0;i<room.speakerCount;++i) room.speakers[i].polarity = target;
+        } else room.speakers[inspector-2].polarity *= -1;
         commit(true);
         break;
     case C::Preset: case C::Reset:
@@ -393,7 +416,7 @@ void Desk::activate(Hit hit)
         bypass = next.bypass;
         eq = std::move(next.eq);
         room = std::move(next.room);
-        if (inspector!=Room::soundTab) inspector = std::min(inspector,room.speakerCount+1);
+        if (inspector!=Room::soundTab && inspector!=Room::allTab) inspector = std::min(inspector,room.speakerCount+1);
         from.pop_back();
         lastWheel = {};
         modified = true;

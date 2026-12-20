@@ -241,6 +241,7 @@ Range Desk::range(C id) const
     case C::Temperature: return {0,40,1,L"%.0f °C"};
     case C::Facing: return {-180,180,1,L"%.0f°"};
     case C::Pitch: {
+        if (inspector == Room::allTab) return {-90,90,1,L"%+.0f°"};
         const float center = room.listenerPitch(inspector-2);
         return {-90-center,90-center,1,L"%+.0f°"};
     }
@@ -270,12 +271,41 @@ float Desk::value(C id) const
     case C::Order: return static_cast<float>(room.order);
     case C::Time: return room.max_time_ms;
     case C::Temperature: return room.temperature_c;
-    case C::Facing: return inspector==1 ? room.facing_deg : room.aimOffset(inspector-2);
-    case C::Pitch: return room.pitchOffset(inspector-2);
-    case C::BeamWidth: return room.aim.width_deg[inspector-2];
+    case C::Facing:
+        if (inspector==1) return room.facing_deg;
+        if (inspector==Room::allTab) return room.aimOffset(0);
+        return room.aimOffset(inspector-2);
+    case C::Pitch:
+        if (inspector==Room::allTab) return room.pitchOffset(0);
+        return room.pitchOffset(inspector-2);
+    case C::BeamWidth: {
+        if (inspector==Room::allTab) {
+            float sum = 0;
+            int count = 0;
+            for (int i=0;i<room.speakerCount;++i)
+                if (room.aim.width_deg[i] > 0) { sum += room.aim.width_deg[i]; ++count; }
+            return count ? sum/count : room.lastWidth[0];
+        }
+        return room.aim.width_deg[inspector-2];
+    }
     case C::PosX: return location(inspector).x;
     case C::PosY: return location(inspector).y;
-    case C::Elevation: return room.speakers[inspector-2].z;
+    case C::Elevation: {
+        if (inspector==Room::allTab) {
+            float sum = 0;
+            for (int i=0;i<room.speakerCount;++i) sum += room.speakers[i].z;
+            return sum/room.speakerCount;
+        }
+        return room.speakers[inspector-2].z;
+    }
+    case C::SpeakerGain: {
+        if (inspector==Room::allTab) {
+            float sum = 0;
+            for (int i=0;i<room.speakerCount;++i) sum += room.speakers[i].gain_db;
+            return sum/room.speakerCount;
+        }
+        return room.speakers[inspector-2].gain_db;
+    }
     default: return room.speakers[inspector-2].gain_db;
     }
 }
@@ -320,13 +350,38 @@ void Desk::setValue(C id, float v)
     case C::Temperature: room.temperature_c = v; break;
     case C::Facing:
         if (inspector==1) room.facing_deg = v;
-        else if (!room.autoFace) room.aim.degrees[inspector-2] = std::remainder(room.listenerBearing(inspector-2)+v,360.f);
+        else if (!room.autoFace) {
+            if (inspector==Room::allTab) {
+                for (int i=0;i<room.speakerCount;++i)
+                    room.aim.degrees[i] = std::remainder(room.listenerBearing(i)+v,360.f);
+            } else room.aim.degrees[inspector-2] = std::remainder(room.listenerBearing(inspector-2)+v,360.f);
+        }
         break;
-    case C::Pitch: if (!room.autoFace) room.setPitchOffset(inspector-2,v); break;
-    case C::BeamWidth: room.aim.width_deg[inspector-2] = v; break;
+    case C::Pitch:
+        if (!room.autoFace) {
+            if (inspector==Room::allTab) {
+                for (int i=0;i<room.speakerCount;++i) room.setPitchOffset(i,v);
+            } else room.setPitchOffset(inspector-2,v);
+        }
+        break;
+    case C::BeamWidth:
+        if (inspector==Room::allTab) {
+            for (int i=0;i<room.speakerCount;++i) room.aim.width_deg[i] = v;
+        } else room.aim.width_deg[inspector-2] = v;
+        break;
     case C::PosX: place(inspector,{v,location(inspector).y}); break;
     case C::PosY: place(inspector,{location(inspector).x,v}); break;
     case C::Elevation: {
+        if (inspector==Room::allTab) {
+            float offset[LYRA_MAX_SPEAKERS];
+            for (int i=0;i<room.speakerCount;++i) offset[i] = room.pitchOffset(i);
+            for (int i=0;i<room.speakerCount;++i) {
+                room.speakers[i].z = v;
+                if (room.aim.width_deg[i]) room.setPitchOffset(i,offset[i]);
+            }
+            if (room.autoFace) room.faceAllSpeakers();
+            break;
+        }
         const int i = inspector-2;
         const float offset = room.pitchOffset(i);
         room.speakers[i].z = v;
@@ -334,7 +389,11 @@ void Desk::setValue(C id, float v)
         if (room.autoFace) room.faceAllSpeakers();
         break;
     }
-    case C::SpeakerGain: room.speakers[inspector-2].gain_db = v; break;
+    case C::SpeakerGain:
+        if (inspector==Room::allTab) {
+            for (int i=0;i<room.speakerCount;++i) room.speakers[i].gain_db = v;
+        } else room.speakers[inspector-2].gain_db = v;
+        break;
     default: break;
     }
 }

@@ -122,6 +122,7 @@ void Desk::roomPanel()
     roomScene(cut);
     canvas.line({cut,83},{cut,height-218},border);
     const float x = cut+25, end = width-28, w = end-x;
+    const bool all = inspector == Room::allTab;
     const bool speaker = inspector>=2 && inspector<=room.speakerCount+1;
     float left = x;
     auto tab = [&](int i,const wchar_t* label,float fraction) {
@@ -132,25 +133,33 @@ void Desk::roomPanel()
     tab(0,L"Materials",.27f);
     tab(Room::soundTab,L"Sound",.21f);
     tab(1,L"Listener",.24f);
-    tab(speaker ? inspector : 2,L"Speakers",.28f);
+    tab(speaker || all ? inspector : 2,L"Speakers",.28f);
     canvas.line({x,115},{end,115},border);
-    if (speaker) {
-        const float slot = std::min(40.f,(w-108)/room.speakerCount);
-        for (int i=0;i<room.speakerCount;++i) {
+    if (speaker || all) {
+        const float slot = std::min(40.f,(w-108)/(room.speakerCount+1));
+        for (int i=0;i<=room.speakerCount;++i) {
+            const int target = i==0 ? Room::allTab : i+1;
             const auto r = box(x+i*slot,121,slot-2,28);
-            const bool hot = zone(r,C::Inspector,i+2);
-            const bool current = inspector==i+2;
+            const bool hot = zone(r,C::Inspector,target);
+            const bool current = inspector==target;
             if (current || hot) canvas.fill(r,raised,5);
-            canvas.text(room.label(i),r,slot<32?11.f:13.f,current ? accent : hot ? white : muted,600,1);
+            canvas.text(i==0 ? L"All" : room.label(i-1),r,slot<32?11.f:13.f,current ? accent : hot ? white : muted,600,1);
         }
-        button(box(end-106,121,28,28),C::RemoveSpeaker,L"−",room.mains()>1 || inspector!=2);
+        button(box(end-106,121,28,28),C::RemoveSpeaker,L"−",speaker && (room.mains()>1 || inspector!=2));
         button(box(end-78,121,28,28),C::AddSpeaker,L"+",room.speakerCount<LYRA_MAX_SPEAKERS);
         button(box(end-50,121,50,28),C::AddWoofer,L"+ WF",room.speakerCount<LYRA_MAX_SPEAKERS && room.wooferCount<4);
     }
-    const bool directional = speaker && room.aim.width_deg[inspector-2]>0;
+    bool allDirectional = all, allOpen = all, allPositive = all, allNegative = all;
+    if (all) for (int i=0;i<room.speakerCount;++i) {
+        if (!(room.aim.width_deg[i] > 0)) allDirectional = false;
+        if (room.aim.width_deg[i] != 0) allOpen = false;
+        if (room.speakers[i].polarity < 0) allPositive = false;
+        if (room.speakers[i].polarity > 0) allNegative = false;
+    }
+    const bool directional = all ? allDirectional : speaker && room.aim.width_deg[inspector-2]>0;
     const bool woofer = speaker && room.woofer(inspector-2);
-    const int rows = speaker ? (woofer?7:9) : inspector==Room::soundTab ? 7+room.speakerCount : 6+room.speakerCount;
-    const float start = speaker ? 152.f : 122.f;
+    const int rows = all ? 8 : speaker ? (woofer?7:9) : inspector==Room::soundTab ? 7+room.speakerCount : 5+room.speakerCount;
+    const float start = speaker || all ? 152.f : 122.f;
     const float row = std::min(77.f,(height-209-start)/rows);
     const auto middle = [&](int i){ return start+(i+.5f)*row; };
     auto field = [&](int i, C id, const wchar_t* label) {
@@ -159,7 +168,7 @@ void Desk::roomPanel()
         canvas.text(label,box(x,y-17,labelWidth,34),13,soft);
         const auto r = range(id);
         const bool enabled = !(id==C::Facing && inspector==1 && tracking.active()) &&
-                             !(room.autoFace && inspector>=2 && (id==C::Facing || id==C::Pitch));
+                             !(room.autoFace && (inspector>=2 || inspector==Room::allTab) && (id==C::Facing || id==C::Pitch));
         track(x+labelWidth,y,w-labelWidth-73,id,enabled,r.low<0?r.fraction(0):0);
         const auto readout = box(end-72,y-14,72,28);
         if (enabled && zone(readout,C::Readout,int(id))) canvas.fill(readout,raised,5);
@@ -191,6 +200,31 @@ void Desk::roomPanel()
                                               : L"No reflected path";
             canvas.text(text,box(x+80,y-15,w-80,30),14,soft,550,2);
         }
+    } else if (all) {
+        switchRow(box(x,middle(0)-row/2,w,row),{C::AutoFace},L"Auto-face all speakers",room.autoFace,accent);
+        field(1,C::Elevation,L"Height");
+        field(2,C::Facing,L"Aim L / R");
+        field(3,C::Pitch,L"Aim ↓ / ↑");
+        field(4,C::SpeakerGain,L"Gain");
+        const float cy = middle(5);
+        canvas.text(L"Pattern",box(x,cy-15,74,30),14,soft);
+        for (int i=0;i<2;++i) {
+            const Rect r = box(end-(i?109.f:177.f),cy-15,i?109.f:66.f,30);
+            const bool hot = zone(r,C::Radiation,i);
+            const bool active = i ? allDirectional : allOpen;
+            if (hot || active) canvas.fill(r,raised,5);
+            canvas.text(i?L"Directional":L"Open",r,14,active||hot?white:muted,active?600:450,1);
+        }
+        if (allDirectional) field(6,C::BeamWidth,L"Beam width");
+        else {
+            canvas.text(L"Coverage",box(x,middle(6)-15,94,30),14,soft);
+            canvas.text(allOpen?L"360°":L"Mixed",box(end-76,middle(6)-15,76,30),14,white,550,2);
+        }
+        const float y = middle(7);
+        const bool hot = zone(box(x,y-16,102,32),C::Polarity);
+        canvas.text(allPositive ? L"Polarity   +" : allNegative ? L"Polarity   −" : L"Polarity   mixed",
+                    box(x,y-17,150,34),14,hot?white:soft,600);
+        canvas.text(L"Applies to all",box(x+150,y-15,w-150,30),12,muted,450,2);
     } else {
         field(0,C::PosX,L"From left");
         field(1,C::PosY,L"From front");
@@ -242,10 +276,6 @@ void Desk::roomPanel()
             const float ms = distance/(.3313f*std::sqrt(1+room.temperature_c/273.15f));
             if (inspector==1) canvas.text(std::wstring(room.label(i))+L" path",box(x,y-15,94,30),13,muted);
             canvas.text(number(imperial?L"%.2f ft   ·   ":L"%.2f m   ·   ",display(C::Width,distance))+number(L"%.2f ms",ms),box(x+90,y-15,w-90,30),14,soft,450,2);
-        }
-        if (inspector == 1) {
-            const float y = middle(rows-1);
-            switchRow(box(x,y-row/2,w,row),{C::AutoFace},L"Auto-face all speakers",room.autoFace,accent);
         }
     }
 }
