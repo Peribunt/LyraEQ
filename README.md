@@ -37,11 +37,54 @@ tools\build_installer.cmd
 
 The first command builds and tests Desk. The second also packages the installer. Both use the root `LyraEQBackend.dll` and the driver in `build\optimized`. For DSP changes, rebuild the [standalone APO](#standalone-equalizer-apo-build) first. For Rust changes, follow the [backend build instructions](backend/README.md) and replace the root DLL before packaging.
 
+### Build a UI without Desk
+
+[Lyra UI](src/ui/) is a standalone C++17 Win32 library. It needs the Windows SDK (including `fxc`) and Visual Studio C++ tools, not the audio engine, Rust, or an installed driver. From an x64 Developer Command Prompt:
+
+```bat
+cmake -S src/ui -B build/ui -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build/ui
+ctest --test-dir build/ui --output-on-failure
+build\ui\LyraUIGallery.exe
+```
+
+The [interactive gallery](src/ui/examples/gallery.cpp) shows how to build a window, filter commands, resize a docked panel and draw a custom plot. To embed it in another CMake project, use `add_subdirectory(path/to/src/ui lyra-ui)` and `target_link_libraries(MyApp PRIVATE Lyra::UI)`. Include `<ui/ui.h>`.
+
+```cpp
+#include <ui/ui.h>
+
+enum class Key { None, Count };
+struct Counter : ui::Window<Key> {
+    int clicks = 0;
+
+    void compose() override {
+        ui::Layout page(ui::inset(bounds(), 24));
+        action(page.top(40), Key::Count, 0, L"Clicks: " + std::to_wstring(clicks));
+    }
+    void activate(Target hit) override {
+        if (hit.id == Key::Count) ++clicks;
+    }
+};
+
+int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    Counter app;
+    if (!app.create(instance, {L"CounterWindow", L"Counter", 420, 260})) return 1;
+    return app.run(show);
+}
+```
+
+- **State:** keep values in the window, not in the drawing code. Give each control a stable nonzero ID and repeated items a stable index. `compose()` paints in order; the last region wins. `activate()` receives a click or keyboard activation. Call `refresh()` after external changes.
+- **Layout:** coordinates are device-independent pixels. Use `Layout` for strips, `cell` for grids, `stack` for fixed and weighted tracks, `list` for virtual scrolling and `Workspace` for tabbed split panes. `clipped` limits both painting and pointer hits. Draw popups last, after `beginOverlay()`.
+- **Custom controls:** combine `zone()` with `canvas` drawing, or reuse `ui::draw` painters. `editorFor()` connects a field to a `TextEditor`. Override `move()` for dragging and delegate to the base first. Change colors per window with `setTheme()`; use `canvas.setFontFamily()` and `canvas.setBackground()` for typography and surface.
+- **Desk extensions:** start at [Desk::compose](src/desk/view.cpp), add a `Control` in [desk.h](src/desk/desk.h) and handle it in [Desk::activate](src/desk/interaction.cpp). Keep audio and room code outside `src/ui`.
+
 ## Repository layout
 
 | Path | Purpose |
 | --- | --- |
 | `src/desk/` | Native interface, live routing and setup wizard |
+| `src/ui/` | Independent Lyra UI library, gallery and framework tests |
 | `src/engine/` | Desk build and room visualization geometry |
 | `src/EqualizerAPO/` | Shared filters and Windows audio processing object (APO) |
 | `installer/src/live/` | Elevated device setup helper |

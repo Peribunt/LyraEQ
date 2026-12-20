@@ -13,10 +13,10 @@ std::wstring format(const Endpoint& d)
 }
 }
 
-void Desk::outputBar()
+void Desk::outputBar(Rect bounds)
 {
-    const float y = height-38;
-    canvas.line({0,y-39},{width,y-39},border);
+    const float y = bounds.top+39;
+    canvas.line({0,bounds.top},{width,bounds.top},border);
     const auto* d = audio.current();
     const float divider = width*.31f, x = divider+std::clamp(width*.20f,200.f,290.f);
     const bool devicesOpen=menu==C::Outputs || menu==C::Inputs;
@@ -86,7 +86,6 @@ void Desk::outputBar()
 
 void Desk::outputMenu()
 {
-    popupStart = zones.size();
     const bool recording = menu==C::Inputs;
     const int total = int(recording ? audio.inputs.size() : audio.devices.size());
     const bool listening = !audio.monitorInput.source().empty();
@@ -95,8 +94,7 @@ void Desk::outputMenu()
     const int shown = std::min(std::max(1,total),std::max(1,int((height-265-gainRow)/61)));
     scroll = std::min(scroll,std::max(0,total-shown));
     const float w = std::min(730.f,width-52), x = (width-w)/2, h = shown*61+162+gainRow, y = height-79-h, end=x+w;
-    canvas.fill(box(x,y,w,h),panel,12);
-    canvas.outline(box(x,y,w,h),border,12);
+    card(box(x,y,w,h),12);
     tab(box(x+12,y+4,100,37),{C::Outputs},L"Playback",!recording,y+40,deviceTabs);
     tab(box(x+112,y+4,92,37),{C::Inputs},L"Inputs",recording,y+40,deviceTabs);
     if (listening) canvas.circle({x+196,y+23},3,accent);
@@ -129,8 +127,7 @@ void Desk::outputMenu()
         const float cy = y+104+(i-scroll)*61;
         canvas.line({x+23,cy-30.5f},{end-23,cy-30.5f},border);
         const auto monitor = box(x+15,cy-26,w-264,52);
-        const bool watch = zone(monitor,C::Monitor,i);
-        if (watch) canvas.fill(monitor,raised,7);
+        row(monitor,{C::Monitor,i},false,7);
         canvas.ring({x+35,cy},7,i==audio.monitored?white:muted,1.3f);
         if (i==audio.monitored) canvas.circle({x+35,cy},3.6f,white);
         canvas.text(d.name,box(x+54,cy-23,w-310,24),15,white,550);

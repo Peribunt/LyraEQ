@@ -19,19 +19,6 @@ constexpr Theme themes[] = {
 };
 }
 
-bool Desk::action(Rect r,C id,int index,std::wstring_view label,bool enabled,bool selected)
-{
-    const bool hot = enabled && zone(r,id,index);
-    canvas.fill(r,selected ? accent : panel,6);
-    if (!selected) {
-        const float amount = enabled ? highlight({id,index}) : 0.f;
-        if (amount) canvas.fill(r,raised,6,amount);
-        canvas.outline(r,hot ? faint : border,6);
-    }
-    canvas.text(label,r,13,!enabled ? faint : selected ? background : hot ? white : soft,550,1);
-    return hot;
-}
-
 void Desk::updateHeadset()
 {
     headset = headsetChoice;
@@ -108,8 +95,9 @@ void Desk::advancedPanel()
 {
     constexpr const wchar_t* pages[] = {L"Correction",L"Tracking",L"Analysis",L"Preferences"};
     canvas.line({28,111},{width-28,111},border);
+    const auto bar=box(width/2-224,65,448,44);
     for (int i=0;i<int(std::size(pages));++i) {
-        const auto r = box(width/2-224+i*112,65,112,44);
+        const auto r = ui::cell(bar,i,int(std::size(pages)));
         tab(r,{C::Page,i},pages[i],page==i,109,settingsTabs);
         if (i==1 && tracking.active()) canvas.circle({r.right-15,87},3,accent);
     }

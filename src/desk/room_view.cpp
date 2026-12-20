@@ -66,16 +66,14 @@ void Desk::swatches(float x, float w)
 
 void Desk::wallMenu()
 {
-    popupStart = zones.size();
     const float x = std::clamp(wallOrigin.x,12.f,width-428);
     const float y = std::clamp(wallOrigin.y,12.f,height-332);
-    canvas.fill(box(x,y,414,320),panel,9);
-    canvas.outline(box(x,y,414,320),border,9);
+    card(box(x,y,414,320));
     canvas.text(surfaces[surface],box(x+15,y+7,145,35),15,white,600);
     if (surface<4) button(box(x+191,y+7,211,35),C::AllWalls,L"Apply current finish to all walls");
     for (int i=0;i<LYRA_MATERIAL_COUNT;++i) {
-        const auto r = box(x+9+(i%3)*132.f,y+45+i/3*33.f,132,33);
-        if (zone(r,C::Material,i)) canvas.fill(r,raised,4);
+        const auto r = ui::cell(box(x+9,y+45,396,264),i,3,8);
+        row(r,{C::Material,i},false,4);
         canvas.material(i,{r.left+5,r.top+6},{r.left+28,r.top+6},{r.left+5,r.top+27},1,1,1);
         canvas.text(materials[i],box(r.left+34,r.top,97,33),13,room.material[surface]==i?accent:soft,500);
     }
@@ -83,15 +81,12 @@ void Desk::wallMenu()
 
 void Desk::headphoneMenu()
 {
-    popupStart = zones.size();
     const float x=headsetBox.left, w=headsetBox.right-x;
     const float h=std::size(headphoneNames)*34.f+12, y=std::min(headsetBox.bottom,height-85-h);
-    canvas.fill(box(x,y,w,h),panel,8);
-    canvas.outline(box(x,y,w,h),border,8);
+    card(box(x,y,w,h),8);
     for (int i=0;i<int(std::size(headphoneNames));++i) {
         const auto r=box(x+5,y+6+i*34.f,w-10,34);
-        if (zone(r,C::SetHeadset,i)) canvas.fill(r,raised,5);
-        canvas.text(headphoneNames[i],r,14,i==int(headsetChoice)?accent:soft,500,1);
+        menuItem(r,{C::SetHeadset,i},headphoneNames[i],i==int(headsetChoice),1);
     }
 }
 
@@ -99,8 +94,7 @@ void Desk::roomPanel()
 {
     const float cut = width-std::clamp(width*.34f,326.f,480.f);
     canvas.text(L"Room simulation",box(28,74,164,34),19,white,550);
-    const bool over = zone(box(194,73,112,38),C::RoomPower);
-    motion.toggle(canvas,roomKnob,{202,81},room.enabled,over);
+    const bool over = toggle(box(194,73,112,38),{C::RoomPower},{202,81},roomKnob,room.enabled);
     canvas.text(room.enabled ? L"On" : L"Off",box(252,75,50,34),14,over ? white : soft,500);
     if (cut>715) {
         const int face = hover.id==C::Face ? hover.index : -1;
@@ -131,9 +125,7 @@ void Desk::roomPanel()
     float left = x;
     auto tab = [&](int i,const wchar_t* label,float fraction) {
         const Rect r = box(left,73,w*fraction,39);
-        const bool hot = zone(r,C::Inspector,i);
-        canvas.text(label,r,w<310?13.f:14.f,i==inspector || hot ? white : muted,i==inspector?600:450,1);
-        if (i==inspector) motion.underline(canvas,inspectorTabs,r.left+6,r.right-6,112);
+        this->tab(r,{C::Inspector,i},label,i==inspector,112,inspectorTabs,6,w<310?13.f:14.f,false);
         left = r.right;
     };
     tab(0,L"Materials",.27f);
@@ -178,15 +170,8 @@ void Desk::roomPanel()
         field(1,C::Time,L"Early limit");
         field(2,C::Temperature,w<300?L"Temp.":L"Temperature");
         const float originalY = middle(3);
-        const bool hot = zone(box(x,originalY-15,w,30),C::Original);
-        canvas.text(L"Mix original channels",box(x,originalY-15,w-52,30),14,hot?white:soft,500);
-        canvas.fill(box(end-39,originalY-10,39,20),room.original?white:faint,10);
-        canvas.circle({end-(room.original?10.f:29.f),originalY},7,room.original?background:white);
-        const float bypassY = middle(4);
-        const bool over = zone(box(x,bypassY-row/2,w,row),C::BypassEq);
-        canvas.text(L"Bypass EQ for room only",box(x,bypassY-15,w-52,30),14,over?white:soft,500);
-        canvas.fill(box(end-39,bypassY-10,39,20),room.bypassEq?accent:faint,10);
-        canvas.circle({end-(room.bypassEq?10.f:29.f),bypassY},7,room.bypassEq?background:white);
+        switchRow(box(x,originalY-15,w,30),{C::Original},L"Mix original channels",room.original,white);
+        switchRow(box(x,middle(4)-row/2,w,row),{C::BypassEq},L"Bypass EQ for room only",room.bypassEq,accent);
         field(5,C::RoomPreamp,L"Room trim");
         canvas.line({x,middle(5)+row/2},{end,middle(5)+row/2},border);
         canvas.text(L"First reflections",box(x,middle(6)-15,145,30),14,white,550);
@@ -214,11 +199,8 @@ void Desk::roomPanel()
             const float left=x+size+12;
             canvas.text(L"Headphones",box(left,y-28,end-left,23),13,muted);
             headsetBox=box(left,y-3,end-left,31);
-            const bool over=zone(headsetBox,C::HeadsetMenu);
-            canvas.fill(headsetBox,over?raised:panel,5);
             const auto label=std::wstring(headsetChoice==Headphones::Auto?L"Auto · ":L"")+headphoneNames[int(headset)];
-            canvas.text(label,box(left+9,y-3,end-left-33,31),13,white,550);
-            icon(C::ShapeMenu,{end-14,y+13},soft);
+            combo(headsetBox,{C::HeadsetMenu},label);
         } else if (woofer) {
             field(2,C::Elevation,L"Height");
             field(3,C::SpeakerGain,L"Gain");
@@ -264,15 +246,12 @@ void Desk::roomPanel()
 
 void Desk::surfaceMenu()
 {
-    popupStart = zones.size();
     const float h = 14+34*std::size(surfaces), x = std::min(surfaceBox.left,width-225);
     const float y = std::min(surfaceBox.bottom,height-h-16);
-    canvas.fill(box(x,y,205,h),panel,9);
-    canvas.outline(box(x,y,205,h),border,9);
+    card(box(x,y,205,h));
     for (int i=0; i<LYRA_SURFACES; ++i) {
         const auto r = box(x+6,y+7+i*34,193,34);
-        const bool hot = zone(r,C::SelectSurface,i);
-        if (hot) canvas.fill(r,raised,5);
+        const bool hot = row(r,{C::SelectSurface,i});
         canvas.text(surfaces[i],box(x+17,r.top,85,34),14,hot || surface==i ? white : soft,500);
         canvas.text(materials[room.material[i]],box(x+103,r.top,87,34),12,muted,450,2);
     }

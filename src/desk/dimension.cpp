@@ -40,9 +40,22 @@ void Desk::editSize(Hit hit)
 {
     editing = hit;
     const C id = editedParameter(hit);
-    digits = number(id==C::Gain || id==C::Output ? L"%.3f" : L"%.2f",display(id,value(id)));
-    caret = digits.size();
-    selectAll = true;
+    const bool precise = id==C::Gain || id==C::Output;
+    numeric.setText(number(precise ? L"%.3f" : L"%.2f",display(id,value(id))),true);
+    numeric.setFilter([negative=range(id).low<0,precise](std::wstring_view before, std::wstring_view input, std::wstring_view after) {
+        if (before.size()+input.size()+after.size()>8) return false;
+        int length = 0, dot = -1;
+        for (auto part : {before,input,after}) {
+            for (wchar_t ch : part) {
+                if (ch==L'.' && dot<0) dot = length;
+                else if (ch==L'-') {
+                    if (length || !negative) return false;
+                } else if (ch<L'0' || ch>L'9') return false;
+                ++length;
+            }
+        }
+        return dot<0 || length-dot-1<=(precise ? 3 : 2);
+    });
     SetFocus(window);
     refresh();
 }
@@ -53,6 +66,7 @@ void Desk::finishSize(bool accept, bool keepInvalid)
     const C id = editedParameter(editing);
     if (accept) {
         const auto bounds = range(id);
+        const auto& digits = numeric.text();
         wchar_t* end;
         const float entered = physical(id,std::wcstof(digits.c_str(),&end));
         const float tolerance = imperial && lengthField(id) ? .00153f : 0;
@@ -64,7 +78,7 @@ void Desk::finishSize(bool accept, bool keepInvalid)
                 apply();
             }
         } else if (keepInvalid) {
-            selectAll = true;
+            numeric.selectAll();
             notify(number(L"Enter a value from %.2f",display(id,bounds.low))+number(L" to %.2f",display(id,bounds.high)));
             return;
         }
@@ -75,39 +89,19 @@ void Desk::finishSize(bool accept, bool keepInvalid)
 
 void Desk::sizeKey(WPARAM key)
 {
-    switch (key) {
-    case VK_RETURN: finishSize(true,true); return;
-    case VK_ESCAPE: toast.clear(); finishSize(false); return;
-    case VK_HOME: caret = 0; break;
-    case VK_END: caret = digits.size(); break;
-    case VK_LEFT: caret = selectAll || !caret ? 0 : caret-1; break;
-    case VK_RIGHT: caret = selectAll ? digits.size() : std::min(caret+1,digits.size()); break;
-    case VK_DELETE: case VK_BACK:
-        if (selectAll) { digits.clear(); caret = 0; }
-        else if (key==VK_BACK && caret) digits.erase(--caret,1);
-        else if (key==VK_DELETE) digits.erase(caret,1);
-        break;
-    case 'A':
-        if (GetKeyState(VK_CONTROL)<0) { selectAll = true; refresh(); }
-        return;
-    default: return;
-    }
-    selectAll = false;
+    if (key==VK_RETURN) { finishSize(true,true); return; }
+    if (key==VK_ESCAPE) { toast.clear(); finishSize(false); return; }
+    const auto result = numeric.key(window,key);
+    if (result==ui::EditResult::Ignored) return;
+    if (result==ui::EditResult::Changed && key=='V') toast.clear();
+    if (result==ui::EditResult::ClipboardUnavailable) notify(L"Clipboard unavailable.");
+    if (result==ui::EditResult::CopyFailed) notify(L"Could not copy to the clipboard.");
     refresh();
 }
 
 void Desk::sizeChar(wchar_t ch)
 {
-    if (ch==L',') ch=L'.';
-    if (ch!=L'.' && ch!=L'-' && (ch<L'0' || ch>L'9')) return;
-    if (ch==L'-' && (range(editedParameter(editing)).low>=0 || (!selectAll && (caret || digits.find(L'-')!=std::wstring::npos)))) return;
-    if (selectAll) { digits.clear(); caret=0; selectAll=false; }
-    const auto dot = digits.find(L'.');
-    const auto id = editedParameter(editing);
-    const size_t decimals = id==C::Gain || id==C::Output ? 3 : 2;
-    if (ch==L'.' && (dot!=std::wstring::npos || digits.size()-caret>decimals)) return;
-    if (digits.size()>=8 || (dot!=std::wstring::npos && caret>dot && digits.size()-dot>decimals)) return;
-    digits.insert(caret++,1,ch);
+    if (!numeric.character(ch==L',' ? L'.' : ch)) return;
     toast.clear();
     refresh();
 }
@@ -118,10 +112,12 @@ void Desk::drawSize(Rect r)
     canvas.outline(r,soft,5);
     const auto id = editedParameter(editing);
     const bool metres = lengthField(id);
+    const auto& digits = numeric.text();
+    const size_t first = numeric.selectionStart(), end = numeric.selectionEnd();
     const float mid = (r.top+r.bottom)*.5f, x = (r.left+r.right-8*digits.size()-(metres?14:0))*.5f;
-    if (selectAll) canvas.fill(box(x-2,mid-10,8*digits.size()+4,20),soft,3);
+    if (numeric.hasSelection()) canvas.fill(box(x+8*first-2,mid-10,8*(end-first)+4,20),soft,3);
     for (size_t i=0; i<digits.size(); ++i)
-        canvas.text(std::wstring_view(&digits[i],1),box(x+8*i-2,mid-12,12,24),14,selectAll?background:white,550,1);
-    if (!selectAll) canvas.fill(box(x+8*caret-1,mid-9,1,18),white);
+        canvas.text(std::wstring_view(&digits[i],1),box(x+8*i-2,mid-12,12,24),14,i>=first && i<end ? background : white,550,1);
+    if (!numeric.hasSelection()) canvas.fill(box(x+8*numeric.caret()-1,mid-9,1,18),white);
     if (metres) canvas.text(imperial?L"ft":L"m",box(x+8*digits.size()+4,mid-12,14,24),13,soft);
 }

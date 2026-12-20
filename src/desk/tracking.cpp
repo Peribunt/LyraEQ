@@ -388,16 +388,14 @@ void Desk::trackingAction(int index)
 
 void Desk::cameraMenu()
 {
-    popupStart = zones.size();
     const int total = int(tracking.devices.size());
     const float left = cameraBox.left, top = cameraBox.bottom+4, w = cameraBox.right-left;
     const int rows = std::min(total,std::max(1,int((height-top-96)/35)));
-    scroll = std::clamp(scroll,0,total-rows);
-    const float h=rows*35+12;
-    canvas.fill(box(left,top,w,h),panel,7);
-    canvas.outline(box(left,top,w,h),border,7);
-    for (int i=scroll;i<scroll+rows;++i) {
-        const auto r=box(left+5,top+6+(i-scroll)*35,w-10,35);
+    const auto list=ui::visibleRows(box(left+5,top+6,w-10,rows*35),total,35,scroll*35.f);
+    scroll=list.first;
+    card(box(left,top,w,rows*35+12),7);
+    for (int i=list.first;i<list.last;++i) {
+        const auto r=list.row(i);
         const bool hot=i<=15 && zone(r,C::SetCamera,CameraFirst+i);
         if (hot || i==tracking.camera) canvas.fill(r,raised,5);
         const auto label=std::to_wstring(i+1)+L"   "+tracking.devices[i].name;
@@ -423,7 +421,7 @@ void Desk::trackingPanel()
                         bool enabled = true, bool selected = false) {
         action(box(left,top,span,32),C::TrackingAction,id,text,enabled,selected);
     };
-    canvas.fill(box(28,128,settingsWidth,h),panel,12);
+    card(box(28,128,settingsWidth,h),12,false);
     canvas.text(L"Argus  /  Webcam",box(48,146,settingsWidth-194,34),19,white,600);
     buttonAt(settingsWidth-126,147,134,Toggle,t.closing.valid() ? L"Stopping…" : t.active() ? L"Stop camera" : L"Start camera",
              !t.closing.valid() && (t.active() || t.available()),t.active());
@@ -461,7 +459,7 @@ void Desk::trackingPanel()
                 L"Cameras detected: "+std::to_wstring(t.devices.size()),box(48,233+4*row,settingsWidth-40,24),13,soft);
     canvas.text(L"The first good pose sets center after each start.",box(48,257+4*row,settingsWidth-40,24),13,muted);
 
-    canvas.fill(box(x,128,w,h),panel,12);
+    card(box(x,128,w,h),12,false);
     const wchar_t* status = L"Camera off";
     switch (t.status) {
     case Status::Starting: status = L"Starting camera and loading Argus…"; break;

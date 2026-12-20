@@ -450,13 +450,6 @@ void bars(Canvas& canvas,Rect r,const wchar_t* title,int count,Value value,Label
     }
 }
 
-void tableRow(Canvas& canvas,Rect r,int row,int columns,const std::wstring* labels)
-{
-    const float w = (r.right-r.left)/columns;
-    if (row%2) canvas.fill(r,raised,4,.5f);
-    for (int i=0;i<columns;++i) canvas.text(labels[i],box(r.left+i*w,r.top,w,r.bottom-r.top),
-        row?13.f:12.f,row?(i?soft:white):muted,i?450:550,1);
-}
 }
 
 struct RoomAnalysis::State {
@@ -628,13 +621,13 @@ void Desk::analysisPanel()
         canvas.fill({28,top,end,bottom},panel,9);
         const float row = (bottom-top-14)/(m.bands.size()+1);
         const std::wstring headers[] = {L"Band (Hz)",L"Absorption",L"Reflection",L"Sabine (s)",L"Eyring (s)",L"Decay (dB/s)",L"Bounces to −60 dB"};
-        tableRow(canvas,box(34,top+7,w-12,row),0,7,headers);
+        tableRow(box(34,top+7,w-12,row),0,headers);
         int i = 0;
         for (const auto& b : m.bands) {
             const std::wstring cells[] = {number(L"%.0f",b.hz),number(L"%.3f",b.absorption),number(L"%.3f",b.reflection),
                 number(L"%.2f",b.sabine),number(L"%.2f",b.eyring),number(L"%.1f",b.decay),number(L"%.0f",b.bounces)};
             ++i;
-            tableRow(canvas,box(34,top+7+row*i,w-12,row),i,7,cells);
+            tableRow(box(34,top+7+row*i,w-12,row),i,cells);
         }
     } else {
         const float cut = 28+w*.6f;
@@ -643,13 +636,13 @@ void Desk::analysisPanel()
             number(L"   ·   %.0f / s",m.rate),box(43,top+4,cut-62,28),14,white,550);
         const float row = std::min(44.f,(bottom-top-74)/(m.sources.size()+1));
         const std::wstring headers[] = {L"Source",imperial?L"Direct (ft)":L"Direct (m)",L"Delay (ms)",L"First refl. (ms)",L"Paths",L"Reflections"};
-        tableRow(canvas,box(34,top+34,cut-45,row),0,6,headers);
+        tableRow(box(34,top+34,cut-45,row),0,headers);
         int i = 0;
         for (const auto& s : m.sources) {
             const std::wstring cells[] = {room.label(i),number(L"%.2f",s.distance*unit),number(L"%.1f",s.delay),
                 s.nearest<0?L"None":number(L"%.1f",s.nearest),std::to_wstring(s.paths),std::to_wstring(s.reflections)};
             ++i;
-            tableRow(canvas,box(34,top+34+i*row,cut-45,row),i,6,cells);
+            tableRow(box(34,top+34+i*row,cut-45,row),i,cells);
         }
         canvas.text(number(L"Left ear   %.0f paths",m.left)+number(L" / %.0f reflections",m.leftReflections)+
             number(L"       Right ear   %.0f paths",m.right)+number(L" / %.0f reflections",m.rightReflections),

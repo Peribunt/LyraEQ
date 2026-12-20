@@ -5,89 +5,30 @@
 using C = Control;
 using namespace view;
 
-bool Desk::zone(Rect r, Control id, int index)
+ui::Icon Desk::symbol(Control id) const
 {
-    zones.push_back({{id, index}, r});
-    return hover == Hit{id, index};
-}
-
-void Desk::icon(Control id, Point p, Color color)
-{
-    auto seg = [&](float x, float y, float u, float v, float weight=1.55f) {
-        canvas.line({p.x+x,p.y+y}, {p.x+u,p.y+v}, color, weight);
-    };
+    using I=ui::Icon;
     switch (id) {
-    case C::Add: seg(-6,0,6,0); seg(0,-6,0,6); break;
-    case C::Close: case C::Dismiss: seg(-5,-5,5,5,1.2f); seg(-5,5,5,-5,1.2f); break;
-    case C::Maximize:
-        if (IsZoomed(window)) { seg(-3,-3,-3,-6,1); seg(-3,-6,6,-6,1); seg(6,-6,6,3,1); seg(6,3,4,3,1); }
-        canvas.outline(around(p, 4.8f), color); break;
-    case C::Minimize: seg(-5,0,5,0,1); break;
-    case C::PresetMenu: case C::ShapeMenu: seg(-4,-2,0,2); seg(0,2,4,-2); break;
-    case C::Previous: case C::Next: {
-        const float s = id == C::Next ? 1.f : -1.f;
-        seg(-2*s,-4,2*s,0); seg(2*s,0,-2*s,4); break;
+    case C::Add: return I::Add;
+    case C::Close: case C::Dismiss: return I::Close;
+    case C::Maximize: return IsZoomed(window) ? I::Restore : I::Maximize;
+    case C::Minimize: return I::Minus;
+    case C::PresetMenu: case C::ShapeMenu: return I::ChevronDown;
+    case C::Previous: return I::Back;
+    case C::Next: return I::Forward;
+    case C::Reset: return I::Reset;
+    case C::Redo: return I::Redo;
+    case C::Undo: return I::Undo;
+    case C::Remove: return I::Trash;
+    case C::Enable: return I::Power;
+    default: return I::None;
     }
-    case C::Reset: {
-        arc.clear();
-        for (int i=0; i<=30; ++i) {
-            const float a = -2.4f+i*.17f;
-            arc.push_back({p.x+6.6f*cosf(a),p.y+6.6f*sinf(a)});
-        }
-        canvas.path(arc,color,1.55f);
-        seg(-5,-5,-5,-9); seg(-5,-5,-1,-5);
-        break;
-    }
-    case C::Redo: case C::Undo: {
-        const float s = id == C::Redo ? -1.f : 1.f;
-        seg(-7*s,-2,-2*s,-7); seg(-7*s,-2,-2*s,3); seg(-7*s,-2,1*s,-2);
-        seg(s,-2,4*s,-1.5f); seg(4*s,-1.5f,6*s,.5f); seg(6*s,.5f,7*s,3); seg(7*s,3,7*s,6);
-        break;
-    }
-    case C::Remove:
-        seg(-7,-4,7,-4); seg(-3,-6.5f,3,-6.5f); seg(-5,-2,-4,7); seg(-4,7,4,7); seg(4,7,5,-2);
-        seg(-1.5f,-1,-1.5f,4,1); seg(1.5f,-1,1.5f,4,1); break;
-    case C::Enable:
-        for (int i = 0; i < 24; ++i) {
-            const float a = -.92f + i * .2076f;
-            seg(6.4f*cosf(a),6.4f*sinf(a),6.4f*cosf(a+.21f),6.4f*sinf(a+.21f),1.8f);
-        }
-        seg(0,-8,0,0,1.9f); break;
-    default: break;
-    }
-}
-
-float Desk::highlight(Hit hit) const
-{
-    if (hit==currentHover) return hoverProgress;
-    return hit==previousHover ? previousAmount*(1-hoverProgress) : 0.f;
-}
-
-void Desk::chevron(Point p, Tween& turn, bool open)
-{
-    const float offset=motion.sample(turn,open ? -2.f : 2.f);
-    canvas.line({p.x-4,p.y-offset},{p.x,p.y+offset},soft,1.55f);
-    canvas.line({p.x,p.y+offset},{p.x+4,p.y-offset},soft,1.55f);
 }
 
 void Desk::button(Rect r, Control id, std::wstring_view label, bool enabled)
 {
-    const bool hot = enabled && zone(r, id);
-    if (enabled) {
-        if (const float amount=highlight({id})) canvas.fill(r,raised,6,amount);
-    }
-    const Color color = !enabled ? faint : hot ? white : soft;
-    const float y = (r.top + r.bottom) / 2;
-    const bool symbol = label.empty() || id==C::Add || id==C::Reset;
-    if (symbol) icon(id, {label.empty() ? (r.left+r.right)/2 : r.left+16,y}, color);
-    if (!label.empty()) canvas.text(label, {r.left+(symbol?30:0),r.top,r.right,r.bottom}, 13, color, 550,symbol?0:1);
-}
-
-void Desk::tab(Rect r, Hit hit, std::wstring_view label, bool selected, float lineY, Indicator& line)
-{
-    const bool hot = zone(r,hit.id,hit.index);
-    canvas.text(label,r,14,selected ? accent : hot ? white : muted,selected ? 600 : 450,1);
-    if (selected) motion.underline(canvas,line,r.left+14,r.right-14,lineY);
+    const auto glyph=label.empty() || id==C::Add || id==C::Reset ? symbol(id) : ui::Icon::None;
+    Host::button(r,{id},label,ui::ButtonStyle::Quiet,enabled,false,glyph);
 }
 
 void Desk::header()
@@ -104,14 +45,13 @@ void Desk::header()
     constexpr C pages[] = {C::EqView,C::RoomView,C::Advanced};
     constexpr const wchar_t* titles[] = {L"Equalizer",L"Room",L"Advanced"};
     for (int i=0; i<3; ++i) {
-        const auto r = box(center-129+i*86,9,86,44);
+        const auto r = ui::cell(box(center-129,9,258,44),i,3);
         tab(r,{pages[i]},titles[i],(advanced ? 2 : int(roomView))==i,59,navigation);
         if ((i==1 && room.enabled) || (i==2 && tracking.active())) canvas.circle({r.right-8,30},3,bypass && i==1 ? faint : accent);
     }
     const float x = width - 298;
-    const bool hot = zone(box(x-5,11,148,40), C::Power);
+    const bool hot = toggle(box(x-5,11,148,40),{C::Power},{x+95,20},powerKnob,!bypass);
     canvas.text(bypass ? L"Bypassed" : audio.connected ? L"Processing" : L"EQ on", box(x,11,82,40), 14, hot ? white : soft, 500, 2);
-    motion.toggle(canvas,powerKnob,{x+95,20},!bypass,hot);
     canvas.line({width-144,20},{width-144,42},border);
     button(box(width-137,12,40,38), C::Minimize);
     button(box(width-94,12,40,38), C::Maximize);
@@ -158,7 +98,7 @@ void Desk::calculateTraces()
     dirty = false;
 }
 
-void Desk::graph()
+void Desk::graph(Rect bounds)
 {
     canvas.text(L"Frequency response", box(28,74,204,34), 19, white, 550);
     button(box(217,75,79,32),C::BandList,std::to_wstring(eq.bands.size())+(eq.bands.size()==1?L" band":L" bands"),!eq.bands.empty());
@@ -171,8 +111,8 @@ void Desk::graph()
     button(box(width-318,75,82,32), C::Flatten,L"Flatten");
     button(box(width-224,75,102,32), C::Add,L"Add band");
     button(box(width-109,75,82,32), C::Reset,L"Reset");
-    plot = {66,135,width-44,height-247};
-    zone({plot.left-8,plot.top-8,plot.right+8,plot.bottom+8}, C::Plot);
+    plot = {66,bounds.top+73,width-44,bounds.bottom-54};
+    zone({plot.left-8,plot.top-8,plot.right+8,plot.bottom+8}, C::Plot,0,false);
     const float zero = yAt(0);
     for (int db = -eq.range; db <= eq.range; db += eq.range/4) {
         const float y = yAt(static_cast<float>(db));
@@ -252,8 +192,7 @@ void Desk::graph()
         const float x = std::clamp(xAt(hz)-90,plot.left,plot.right-180);
         const float y = std::clamp(yAt(db),plot.top,plot.bottom) + (yAt(db) < plot.top+50 ? 24 : -56);
         const Rect tip = box(x,y,180,31);
-        canvas.fill(tip,raised,6);
-        canvas.text(number(L"%.0f Hz   /   ",hz)+number(L"%+.3f dB",db),tip,13,white,550,1);
+        tooltip(tip,number(L"%.0f Hz   /   ",hz)+number(L"%+.3f dB",db));
     }
 }
 
@@ -273,35 +212,13 @@ void Desk::slider(float x, float y, float w, Control id, std::wstring_view label
 void Desk::track(float x, float cy, float w, C id, bool enabled, float neutral)
 {
     const float t = enabled ? range(id).fraction(value(id)) : 0;
-    const float left = x+29, right = x+w-29;
-    if (enabled) zone({left,cy-19,right,cy+19},id);
-    const float thumb = left+(right-left)*t, zero = left+(right-left)*neutral;
-    canvas.fill(box(left,cy-1.5f,right-left,3),enabled ? faint : border,1.5f);
-    if (!enabled) return;
-    if (neutral) canvas.line({zero,cy-6},{zero,cy+6},muted,1);
-    if (id == C::Output) {
-        for (int i=0; i<=12; ++i) {
-            const float tick = left+(right-left)*i/12;
-            canvas.line({tick,cy+12},{tick,cy+(i%2 ? 15 : 18)},i==6?soft:faint,1);
-        }
-    }
-    canvas.line({zero,cy},{thumb,cy},accent,3);
-    const float focus = pressed.id==id ? 1.f : highlight({id});
-    canvas.circle({thumb,cy},6.5f+1.5f*focus,white);
-    for (int side : {-1,1}) {
-        const float cx = side<0 ? x+10 : x+w-10;
-        const bool over = zone(box(cx-15,cy-18,30,36),id,side);
-        if (over) canvas.circle({cx,cy},13,raised);
-        const Color ink = over ? white : soft;
-        canvas.line({cx-5,cy},{cx+5,cy},ink,1.5f);
-        if (side>0) canvas.line({cx,cy-5},{cx,cy+5},ink,1.5f);
-    }
+    sliderTrack(x,cy,w,id,t,enabled,neutral,id==C::Output?12:0);
 }
 
-void Desk::controls()
+void Desk::controls(Rect bounds)
 {
-    const float top = height-193, y = top+58;
-    canvas.fill(box(0,top,width,116),panel,0,.28f);
+    const float top = bounds.top, y = top+58;
+    canvas.fill(bounds,panel,0,.28f);
     canvas.line({0,top},{width,top},border);
     const Band* b = eq.current();
     const Color color = !b || !b->on || bypass ? muted : white;
@@ -378,15 +295,14 @@ void Desk::popup()
     if (menu == C::WallMenu) { wallMenu(); return; }
     if (menu == C::HeadsetMenu) { headphoneMenu(); return; }
     if (menu == C::BandList) {
-        popupStart = zones.size();
         const int rows = std::min(int(eq.bands.size()),int((height-165)/34));
-        scroll = std::min(scroll,int(eq.bands.size())-rows);
-        canvas.fill(box(211,107,396,rows*34+16),panel,9);
-        canvas.outline(box(211,107,396,rows*34+16),border,9);
-        for (int i=scroll;i<scroll+rows;++i) {
+        const auto list=ui::visibleRows(box(218,115,382,rows*34),int(eq.bands.size()),34,scroll*34.f);
+        scroll=list.first;
+        card(box(211,107,396,rows*34+16));
+        for (int i=list.first;i<list.last;++i) {
             const auto& b = eq.bands[i];
-            const auto r = box(218,115+(i-scroll)*34.f,382,34);
-            if (zone(r,C::SelectBand,i) || i==eq.selected) canvas.fill(r,raised,5);
+            const auto r = list.row(i);
+            row(r,{C::SelectBand,i},i==eq.selected);
             const auto color = !b.on ? muted : i==eq.selected ? accent : soft;
             canvas.text(std::to_wstring(i+1),box(228,r.top,33,34),13,color);
             canvas.text(!b.on?L"Off":eq.clamped?L"Graphic":shapes[b.shape].label,box(263,r.top,94,34),13,color);
@@ -401,12 +317,10 @@ void Desk::popup()
     if (menu == C::SavedPhones) { savedPhonesMenu(); return; }
     if (menu == C::Library) { library(); return; }
     if (menu == C::Channel) {
-        popupStart = zones.size();
-        canvas.fill(box(506,109,144,285),panel,9);
-        canvas.outline(box(506,109,144,285),border,9);
+        card(box(506,109,144,285));
         for (int i=0;i<int(std::size(channelNames));++i) {
             auto r = box(512,116+i*30.f,132,30);
-            if (zone(r,C::SetChannel,i)) canvas.fill(r,raised,5);
+            row(r,{C::SetChannel,i});
             const std::string s = channelNames[i];
             canvas.text(i ? std::wstring(s.begin(),s.end()) : L"All channels",box(523,r.top,114,30),14,soft);
         }
@@ -417,9 +331,7 @@ void Desk::popup()
     const int n = count+(types ? 0 : roomView?4:6);
     const float step = std::min(35.f,(height-88)/n);
     const float h = 14.f+n*step+(types ? 0 : 12), x = types ? 23.f : 180.f, y = types ? height-147-h : 54;
-    canvas.fill(box(x,y,222,h),panel,10);
-    canvas.outline(box(x,y,222,h),border,10);
-    popupStart = zones.size();
+    card(box(x,y,222,h),10);
     for (int i = 0; i < n; ++i) {
         constexpr C actions[] = {C::OpenEq,C::SaveEq,C::SaveAs,C::Library,C::CopyCurve,C::PasteCurve};
         const bool file = i>=count;
@@ -440,37 +352,27 @@ void Desk::popup()
     }
 }
 
-bool Desk::paint()
+void Desk::resized()
 {
-    RECT client{};
-    GetClientRect(window,&client);
-    const float w = client.right*96.f/dpi, h = client.bottom*96.f/dpi;
-    if (w < 560 || h < 430) return true;
-    if (w!=width || h!=height) {
-        dirty = true;
-        navigation = settingsTabs = inspectorTabs = measurementTabs = deviceTabs = {};
-    }
-    width = w;
-    height = h;
-    if (!canvas.begin(window,dpi)) return false;
-    motion.begin();
-    if (!(currentHover==hover)) {
-        previousHover = currentHover;
-        previousAmount = hoverProgress;
-        currentHover = hover;
-        hoverAt = motion.now;
-    }
-    hoverProgress = motion.enabled ? std::min(1.f,float(motion.now-hoverAt)/100.f) : 1.f;
-    if (hoverProgress<1) motion.active = true;
-    zones.clear();
+    dirty = true;
+    navigation = settingsTabs = inspectorTabs = measurementTabs = deviceTabs = {};
+}
+
+void Desk::compose()
+{
+    if (width<560 || height<430) return;
+    ui::Layout page(bounds());
+    page.top(62);
+    const auto footer=page.bottom(77);
     header();
     if (advanced) advancedPanel();
     else {
+        const auto parameters=page.bottom(116);
         if (roomView) roomPanel();
-        else graph();
-        controls();
+        else graph(page.rest());
+        controls(parameters);
     }
-    outputBar();
+    outputBar(footer);
     if (!toast.empty()) {
         const float wToast = std::min({width-58,660.f,88+toast.size()*7.5f});
         const Rect r = box((width-wToast)/2,height-60,wToast,42);
@@ -480,6 +382,8 @@ bool Desk::paint()
         canvas.text(toast,{r.left+15,r.top,r.right-45,r.bottom},13,white);
         button(box(r.right-38,r.top+5,32,32),C::Dismiss);
     }
-    if (menu != C::None) popup();
-    return canvas.end();
+    if (menu != C::None) {
+        beginOverlay();
+        popup();
+    }
 }

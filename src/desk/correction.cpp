@@ -102,12 +102,12 @@ Index catalogOf(const JsonArray& entries, bool speaker)
 
 struct Browser {
     Index index;
-    std::wstring query, device;
+    ui::TextEditor query{128};
+    std::wstring device;
     struct Match { int score; size_t index; };
     std::vector<Match> matches;
     int first = 0, cursor = 0, suggested = 0;
     bool requested = false;
-    size_t caret = 0;
     bool ranked() const { return !query.empty() || !device.empty(); }
     int count() const { return !index ? 0 : int(ranked() ? matches.size() : index->size()); }
     const Entry& at(int i) const { return (*index)[ranked() ? matches[i].index : size_t(i)]; }
@@ -118,7 +118,7 @@ struct Browser {
         matches.clear();
         if (!index || !ranked()) return;
         const bool automatic = query.empty();
-        const model_search::Query search(automatic ? device : query);
+        const model_search::Query search(automatic ? device : query.text());
         for (size_t i=0; i<index->size(); ++i) {
             const auto& e = (*index)[i];
             const int score = search.score(e.normalizedName,automatic ? std::wstring_view{} : e.keywords);
@@ -335,12 +335,10 @@ struct CorrectionState {
     std::shared_ptr<LyraStudio> session;
     std::future<Result> work;
     int operation = Retry, rows = 1;
-    bool speaker = false, browsingSpeaker = false, loadingSpeaker = false, selectAll = false;
+    bool speaker = false, browsingSpeaker = false, loadingSpeaker = false;
     bool focused = false, enterPending = false, menuFromPanel = false;
     std::wstring error, status, signature, outputName;
     Rect field{}, results{};
-    float textOffset = 0, caretX = 0;
-    bool measureCaret = true;
     RoomKey roomKey, matchKey;
     double trim = 0;
     ULONGLONG previewAt = 0;
@@ -458,7 +456,6 @@ struct CorrectionState {
         speaker = browsingSpeaker = false;
         for (auto& list : lists) {
             list.query.clear();
-            list.caret = 0;
             list.filter();
         }
         if (saved.empty()) return;
@@ -552,10 +549,10 @@ void Desk::correctionAction(int index)
     auto& list = s.lists[s.browsingSpeaker];
     if (!attempt(s.error,[&] {
         s.enterPending = false;
-        s.selectAll = false;
+        list.query.clearSelection();
         if (index==ResetQuery) {
-            list.query.clear(); list.caret = 0;
-            list.filter(); s.focused = true; s.measureCaret = true; return;
+            list.query.clear();
+            list.filter(); s.focused = true; return;
         }
         if (index==BrowseHeadphones || index==Speakers) {
             s.browsingSpeaker = index==Speakers;
@@ -648,7 +645,6 @@ void Desk::savedPhoneAction(Hit hit)
 
 void Desk::savedPhonesMenu()
 {
-    popupStart = zones.size();
     const auto& s = *correction.state;
     const int count = int(s.saved.size());
     const int rows = std::min(std::max(1,count),int((height-(s.menuFromPanel ? 336 : 210))/54));
@@ -684,12 +680,10 @@ void Desk::focusSearch(bool focus)
     if (!correction.state) return;
     auto& s = *correction.state;
     s.focused = focus;
-    s.selectAll = s.enterPending = false;
-    s.measureCaret = true;
-    if (focus) {
-        auto& list = s.lists[s.browsingSpeaker];
-        list.caret = canvas.textPosition(list.query,14,mouse.x-s.field.left-34+s.textOffset);
-    }
+    s.enterPending = false;
+    auto& query = s.lists[s.browsingSpeaker].query;
+    if (focus) query.hit(canvas,14,mouse.x-s.field.left-34,GetKeyState(VK_SHIFT)<0);
+    else query.clearSelection();
     refresh();
 }
 
@@ -713,8 +707,10 @@ bool Desk::correctionKey(WPARAM key)
     const bool ctrl = GetKeyState(VK_CONTROL)<0;
     if (ctrl && (key=='F' || key=='A' || key=='V' || key=='C' || key=='X')) {
         s.focused = true;
-        if (key=='F') s.selectAll = !list.query.empty();
-    } else if (!s.focused) return false;
+        s.enterPending = false;
+    }
+    if (!s.focused) return false;
+    if (ctrl && key=='F') list.query.selectAll();
     else if (key==VK_ESCAPE) {
         if (list.query.empty()) focusSearch(false);
         else correctionAction(ResetQuery);
@@ -722,37 +718,24 @@ bool Desk::correctionKey(WPARAM key)
         const int delta = key==VK_UP ? -1 : key==VK_DOWN ? 1 : key==VK_PRIOR ? -s.rows : s.rows;
         list.cursor = std::clamp(list.cursor+delta,0,std::max(0,list.count()-1));
         list.first = std::clamp(list.first,std::max(0,list.cursor-s.rows+1),list.cursor);
-    } else if (key==VK_LEFT || key==VK_RIGHT || key==VK_HOME || key==VK_END || key==VK_DELETE) {
-        if (key==VK_DELETE) {
-            if (s.selectAll) { correctionAction(ResetQuery); return true; }
-            if (list.caret<list.query.size()) {
-                list.query.erase(list.caret,IS_HIGH_SURROGATE(list.query[list.caret]) ? 2 : 1);
-                list.filter();
-            }
-        } else if (key==VK_HOME || (s.selectAll && key==VK_LEFT)) list.caret = 0;
-        else if (key==VK_END || s.selectAll) list.caret = list.query.size();
-        else if (key==VK_LEFT && list.caret) {
-            --list.caret;
-            if (list.caret && IS_LOW_SURROGATE(list.query[list.caret])) --list.caret;
-        } else if (key==VK_RIGHT && list.caret<list.query.size()) {
-            ++list.caret;
-            if (list.caret<list.query.size() && IS_LOW_SURROGATE(list.query[list.caret])) ++list.caret;
-        }
-        s.selectAll = false;
-    } else return ctrl;
-    s.measureCaret = true;
+    } else {
+        const auto result = list.query.key(window,key,ctrl);
+        if (result==ui::EditResult::Ignored) return ctrl;
+        if (key==VK_BACK || (key==VK_DELETE && list.query.empty())) s.enterPending = false;
+        if (result==ui::EditResult::Changed) list.filter();
+        if (result==ui::EditResult::ClipboardUnavailable && key!='V') notify(L"Clipboard unavailable.");
+        if (result==ui::EditResult::CopyFailed) notify(L"Could not copy to the clipboard.");
+    }
     refresh();
     return true;
 }
 
 void Desk::correctionChar(wchar_t ch)
 {
-    if (!correction.state || ch==27) return;
+    if (!correction.state || (ch<32 && ch!=L'\r')) return;
     auto& s = *correction.state;
     auto& list = s.lists[s.browsingSpeaker];
-    auto& query = list.query;
-    if (!s.focused && ch<32) return;
-    s.measureCaret = true;
+    if (!s.focused && ch==L'\r') return;
     s.focused = true;
     s.enterPending = false;
     if (ch==L'\r') {
@@ -760,37 +743,7 @@ void Desk::correctionChar(wchar_t ch)
         else if (s.busy() && (s.operation==Retry || s.operation==Catalog)) s.enterPending = true;
         return;
     }
-    if (ch==1) { s.selectAll = !query.empty(); refresh(); return; }
-    if ((ch==3 || ch==24) && s.selectAll) {
-        if (copyText(query) && ch==24) correctionAction(ResetQuery);
-        return;
-    }
-    auto replace = [&](std::wstring_view text) {
-        if (s.selectAll) { query.clear(); list.caret = 0; }
-        text = text.substr(0,128-query.size());
-        query.insert(list.caret,text);
-        list.caret += text.size();
-    };
-    if (ch==L'\b') {
-        if (s.selectAll) replace({});
-        else if (list.caret) {
-            const size_t end = list.caret--;
-            if (list.caret && IS_LOW_SURROGATE(query[list.caret])) --list.caret;
-            query.erase(list.caret,end-list.caret);
-        }
-    } else if (ch==22 && OpenClipboard(window)) {
-        HANDLE handle = GetClipboardData(CF_UNICODETEXT);
-        if (handle) if (auto text=static_cast<const wchar_t*>(GlobalLock(handle))) {
-            size_t n = 0;
-            while (n<128 && text[n]>=32) ++n;
-            replace({text,n});
-            GlobalUnlock(handle);
-        }
-        CloseClipboard();
-    } else if (ch>=32) replace({&ch,1});
-    else return;
-    s.selectAll = false;
-    list.filter();
+    if (list.query.character(ch)) list.filter();
     refresh();
 }
 
@@ -855,17 +808,13 @@ void Desk::correctionPanel()
     const bool empty = list.query.empty();
     const auto text = box(76,222,bw-69,38);
     canvas.clip(text);
-    if (s.measureCaret || !s.focused) {
-        s.caretX = s.focused ? canvas.caretX(list.query,14,list.caret) : 0;
-        s.measureCaret = false;
-    }
-    const float pos = s.caretX;
-    s.textOffset = std::max(0.f,pos-(text.right-text.left)+3);
-    const float start = text.left-s.textOffset;
-    if (s.selectAll) canvas.fill(box(start,229,canvas.caretX(list.query,14,list.query.size()),24),faint,3);
+    const auto layout = list.query.layout(canvas,14,text.right-text.left,s.focused);
+    const float start = text.left-layout.offset;
+    if (list.query.hasSelection())
+        canvas.fill(box(start+layout.selectionLeft,229,layout.selectionRight-layout.selectionLeft,24),faint,3);
     if (empty) canvas.text(L"Search model or source",text,14,muted);
-    else canvas.text(list.query,box(start,222,4096,38),14,white);
-    if (s.focused && !s.selectAll) canvas.fill(box(start+pos,232,1.5f,18),accent);
+    else canvas.text(list.query.text(),box(start,222,4096,38),14,white);
+    if (s.focused && !list.query.hasSelection()) canvas.fill(box(start+layout.caret,232,1.5f,18),accent);
     canvas.unclip();
     if (!empty) {
         const auto clear=box(42+bw-33,225,30,32);

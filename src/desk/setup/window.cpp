@@ -15,14 +15,14 @@ enum Action { none, minimize, closeWindow, desktop, details, cancel, primary };
 const Rect reportButton = box(37,251,157,38);
 const Rect button = box(width-196,361,160,44), back = box(width-302,361,94,44);
 const Rect option = box(31,272,247,40);
-bool contains(Rect r,Point p) { return p.x>=r.left && p.x<r.right && p.y>=r.top && p.y<r.bottom; }
+using ui::contains;
 
 struct Wizard {
     const Package& package;
     bool removing, shortcut;
     HWND window = nullptr;
     float dpi = 96;
-    Canvas canvas;
+    ui::Canvas canvas;
     std::thread worker;
     std::atomic<unsigned> progress{0};
     std::wstring error;
@@ -160,14 +160,13 @@ struct Wizard {
             } else {
                 canvas.text(package.directory.native(),box(37,228,350,26),13,muted);
                 if (!removing) {
-                    motion.toggle(canvas,shortcutKnob,{37,281},shortcut,hover==desktop);
+                    ui::draw::toggle(canvas,defaults,{37,281},motion.sample(shortcutKnob,shortcut?1.f:0.f),hover==desktop);
                     canvas.text(L"Create a desktop shortcut",box(89,272,201,40),14,hover==desktop?white:soft,500);
                 }
             }
         } else if (working) {
             const float percent = float(progress.load())/100;
-            canvas.fill(box(37,272,310,4),raised,2);
-            if (percent>0) canvas.fill(box(37,272,310*percent,4),white,2);
+            ui::draw::progress(canvas,box(37,272,310,4),percent,raised,white);
         }
         canvas.line({0,334.5f},{width,334.5f},border);
         wchar_t detail[80];
@@ -185,8 +184,7 @@ struct Wizard {
             }
             const auto label = done ? (removing?L"Finish":L"Open Lyra Desk") : failed?L"Retry" :
                                removing?L"Uninstall":package.installed?L"Update":L"Install";
-            canvas.fill(button,down==primary?soft:hover==primary?0xffffff:white,9);
-            canvas.text(label,button,15,background,650,1);
+            ui::draw::button(canvas,defaults,button,label,{true,false,hover==primary,down==primary},ui::ButtonStyle::Primary);
             if (keyboard) {
                 auto r = focus==details?reportButton:focus==desktop?option:focus==primary?button:back;
                 canvas.outline({r.left-3,r.top-3,r.right+3,r.bottom+3},soft,10);

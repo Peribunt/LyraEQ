@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include "style.h"
+#include <ui/window.h>
 #include "equalizer.h"
 #include "audio.h"
 #include "lyra_engine.h"
@@ -76,34 +77,17 @@ struct Snapshot {
     bool bypass;
 };
 
-struct Hit {
-    Control id = Control::None;
-    int index = 0;
-    bool operator==(Hit rhs) const { return id == rhs.id && index == rhs.index; }
-};
+using Hit = ui::Hit<Control>;
 
-struct Zone {
-    Hit hit;
-    Rect rect;
-};
-
-class Desk {
+class Desk : public ui::Window<Control, Canvas> {
 public:
-    HWND window = nullptr;
-    float dpi = 96;
     bool start(const fs::path& path,bool noSync,bool checkUpdates);
-    LRESULT message(UINT msg, WPARAM wp, LPARAM lp);
+    LRESULT message(UINT msg, WPARAM wp, LPARAM lp) override;
 
 private:
-    Canvas canvas;
-    view::Motion motion;
+    using Host = ui::Window<Control, Canvas>;
     view::Indicator navigation, settingsTabs, inspectorTabs, measurementTabs, deviceTabs;
     view::Tween powerKnob, roomKnob, outputArrow, correctionArrow;
-    Hit previousHover, currentHover;
-    ULONGLONG hoverAt = 0;
-    float hoverProgress = 1, previousAmount = 0;
-    float highlight(Hit hit) const;
-    void chevron(Point p, view::Tween& turn, bool open);
     Audio audio;
     Equalizer eq = Equalizer::preset(0);
     Room room = Room::preset(0);
@@ -125,8 +109,6 @@ private:
     std::vector<fs::path> savedFiles;
     void checkUpdate(bool beta);
     void advancedPanel();
-    void tab(Rect r, Hit hit, std::wstring_view label, bool selected, float lineY, view::Indicator& line);
-    bool action(Rect r,Control id,int index,std::wstring_view label,bool enabled=true,bool selected=false);
     void correctionPanel();
     void savedPhonesMenu();
     void savedPhoneAction(Hit hit);
@@ -161,9 +143,7 @@ private:
     Point dragOffset{}, dragVector{};
     float dragSize = 0;
     Hit editing;
-    std::wstring digits;
-    size_t caret = 0;
-    bool selectAll = false;
+    ui::TextEditor numeric;
     void editSize(Hit hit);
     void sizeKey(WPARAM key);
     void sizeChar(wchar_t ch);
@@ -181,21 +161,17 @@ private:
     void loadSaved(int index);
     void clipboard(bool paste);
     bool copyText(std::wstring_view text);
-    void outputBar();
+    void outputBar(Rect bounds);
     void outputMenu();
     std::vector<Equalizer> savedEq;
     std::vector<Room> savedRooms;
     ULONGLONG updateAt = 0, toastUntil = 0, wheelAt = 0;
     std::wstring toast;
-    float width = 0, height = 0;
     Rect plot{};
-    Point mouse{-1, -1}, origin{};
-    Hit hover, pressed, lastWheel;
+    Hit lastWheel;
     bool changed = false;
     Rect dragTrack{};
     Control menu = Control::None;
-    std::vector<Zone> zones;
-    size_t popupStart = 0;
     std::vector<std::vector<Point>> traces;
     static constexpr float plotMinHz = 1;
     std::vector<Point> polygon, arc;
@@ -212,7 +188,6 @@ private:
     void switchRoom(Room next);
     float value(Control id) const;
     void setValue(Control id, float value);
-    void refresh() const { InvalidateRect(window, nullptr, FALSE); }
     void notify(const std::wstring& text);
     void remember();
     void commit(bool acoustic = false);
@@ -221,20 +196,20 @@ private:
     void open(const fs::path& path);
     void pick();
     void saveAs();
-    void activate(Hit hit);
+    void activate(Hit hit) override;
     void activate(Control id) { activate(Hit{id}); }
-    void move(Point point);
-    void wheel(float delta);
-    void down(bool twice);
-    void up();
+    void move(Point point) override;
+    void wheel(float delta) override;
+    void down(bool twice) override;
+    void up() override;
     void add(float hz, float db);
-    Hit hitAt(Point point) const;
-    bool zone(Rect r, Control control, int index = 0);
-    bool paint();
+    Hit hitAt(Point point) const override;
+    void resized() override;
+    void compose() override;
     void header();
-    void graph();
+    void graph(Rect bounds);
     void calculateTraces();
-    void controls();
+    void controls(Rect bounds);
     void roomPanel();
     void roomScene(float right);
     void wavefronts(int speaker, float phase, float intensity);
@@ -250,6 +225,7 @@ private:
     void slider(float x, float y, float w, Control id, std::wstring_view label, bool enabled);
     void slide();
     void adjust(Hit target, float steps);
-    void icon(Control id, Point center, Color color);
+    ui::Icon symbol(Control id) const;
+    void icon(Control id, Point center, Color color) { ui::draw::icon(canvas,symbol(id),center,color); }
     void button(Rect rect, Control id, std::wstring_view title = L"", bool enabled = true);
 };

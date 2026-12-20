@@ -267,17 +267,16 @@ void Desk::deleteSaved(int index)
 
 void Desk::library()
 {
-    popupStart = zones.size();
     const int count = int(roomView?savedRooms.size():savedEq.size());
     const int rows = std::min(std::max(1,count),int((height-153)/35));
-    scroll = std::min(scroll,std::max(0,count-rows));
-    canvas.fill(box(180,54,298,rows*35+64),panel,9);
-    canvas.outline(box(180,54,298,rows*35+64),border,9);
+    const auto list=ui::visibleRows(box(187,102,250,rows*35),count,35,scroll*35.f);
+    scroll=list.first;
+    card(box(180,54,298,rows*35+64));
     canvas.text(count>rows?L"Saved presets   ·   Scroll for more":L"Saved presets",box(198,60,264,37),14,muted,550);
     if (!count) canvas.text(L"No saved presets yet",box(198,104,260,33),14,soft);
-    for (int i=scroll;i<std::min(count,scroll+rows);++i) {
-        auto r = box(187,102.f+(i-scroll)*35,250,35);
-        if (zone(r,C::LoadSaved,i)) canvas.fill(r,raised,6);
+    for (int i=list.first;i<list.last;++i) {
+        const auto r=list.row(i);
+        row(r,{C::LoadSaved,i},false,6);
         canvas.text(roomView?savedRooms[i].name:savedEq[i].name,box(198,r.top,233,35),14,white,500);
         if (i<int(savedFiles.size())) {
             const bool hot = zone(box(437,r.top,34,35),C::DeleteSaved,i);
@@ -288,21 +287,9 @@ void Desk::library()
 
 bool Desk::copyText(std::wstring_view text)
 {
-    if (!OpenClipboard(window)) { notify(L"Clipboard unavailable."); return false; }
-    const auto bytes = text.size()*sizeof(wchar_t);
-    auto data = GlobalAlloc(GMEM_MOVEABLE,bytes+sizeof(wchar_t));
-    if (auto dest = static_cast<wchar_t*>(GlobalLock(data))) {
-        memcpy(dest,text.data(),bytes);
-        dest[text.size()] = L'\0';
-        GlobalUnlock(data);
-        if (EmptyClipboard() && SetClipboardData(CF_UNICODETEXT,data)) {
-            CloseClipboard();
-            return true; // The clipboard now owns the allocation.
-        }
-    }
-    CloseClipboard();
-    GlobalFree(data);
-    notify(L"Could not copy to the clipboard.");
+    const auto result=ui::copyText(window,text);
+    if (result==ui::EditResult::Handled) return true;
+    notify(result==ui::EditResult::ClipboardUnavailable ? L"Clipboard unavailable." : L"Could not copy to the clipboard.");
     return false;
 }
 

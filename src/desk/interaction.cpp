@@ -29,19 +29,12 @@ float Desk::gainAt(float y) const
 
 Hit Desk::hitAt(Point p) const
 {
-    const size_t first = menu == C::None ? 0 : popupStart;
-    for (size_t i = zones.size(); i > first; --i) {
-        const auto& r = zones[i-1].rect;
-        if (p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom) {
-            const auto hit = zones[i-1].hit;
-            if (hit.id == C::Orbit) {
-                const int face = camera.pick(p);
-                if (face >= 0) return {C::Face,face};
-            }
-            return hit;
-        }
+    const auto hit=Host::hitAt(p);
+    if (hit.id==C::Orbit) {
+        const int face=camera.pick(p);
+        if (face>=0) return {C::Face,face};
     }
-    return {};
+    return hit;
 }
 
 void Desk::notify(const std::wstring& text)
@@ -451,8 +444,7 @@ void Desk::down(bool twice)
         return;
     }
     if (hover.id == C::None || hover.id == C::Plot) return;
-    pressed = hover;
-    origin = mouse;
+    capture(hover);
     changed = false;
     if (pressed.id == C::Node) { eq.selected = pressed.index; dirty = true; }
     if (pressed.id == C::RoomPoint) {
@@ -475,11 +467,10 @@ void Desk::down(bool twice)
         }
     }
     if (parameter(pressed.id) && !pressed.index) {
-        dragTrack = std::find_if(zones.begin(),zones.end(),[&](const Zone& z){return z.hit==pressed;})->rect;
+        dragTrack = findRegion(pressed)->rect;
         if (pressed.id!=C::InputGain) remember();
         slide();
     }
-    SetCapture(window);
     refresh();
 }
 
@@ -492,7 +483,7 @@ void Desk::move(Point p)
     if (parameter(pressed.id) && !pressed.index) { slide(); return; }
     const float dx = mouse.x-origin.x, dy = origin.y-mouse.y;
     if (pressed.id == C::Material || pressed.id == C::Orbit || pressed.id == C::Face) {
-        if (!changed && dx*dx+dy*dy < 16) return;
+        if (!changed && !dragged(4)) return;
         changed = true;
         if (pressed.id != C::Material) {
             camera.yaw = std::remainder(dragOffset.x+dx*.0045f,6.28318531f);
@@ -504,7 +495,7 @@ void Desk::move(Point p)
     const bool aiming = pressed.id==C::Aim || pressed.id==C::BeamEdge;
     if (pressed.id != C::Node && pressed.id != C::RoomPoint && pressed.id != C::Dimension && !aiming) return;
     if (!changed) {
-        if (dx*dx+dy*dy < 4) return;
+        if (!dragged(2)) return;
         remember();
         changed = true;
     }
@@ -570,15 +561,14 @@ void Desk::slide()
 void Desk::up()
 {
     const Hit action = pressed;
-    pressed = {};
-    if (GetCapture() == window) ReleaseCapture();
+    const auto clicked=releasePointer();
     if (pending) apply();
     if (changed && action.id == C::Material) {
         const int face = camera.pick(mouse);
         if (face>=0) assign(face,action.index);
     } else if (changed && (action.id==C::Face || action.id==C::Orbit)) {
         hover = hitAt(mouse);
-    } else if (!(changed && action.id==C::Dimension) && action == hitAt(mouse)) {
+    } else if (clicked && !(changed && action.id==C::Dimension)) {
         if (parameter(action.id)) {
             if (action.index) adjust(action,static_cast<float>(action.index));
         } else if (action.id != C::None && action.id != C::Node) activate(action);

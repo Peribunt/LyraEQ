@@ -1,16 +1,5 @@
 enable_language(RC)
-find_program(FXC fxc REQUIRED)
-foreach(stage IN ITEMS cover matte)
-    if(stage STREQUAL "cover")
-        set(profile vs_4_0)
-    else()
-        set(profile ps_4_0)
-    endif()
-    add_custom_command(OUTPUT ${stage}.h
-        COMMAND "${FXC}" /nologo /O3 /T ${profile} /E ${stage} /Vn ${stage}Shader
-                /Fh ${stage}.h "${CMAKE_CURRENT_SOURCE_DIR}/matte.hlsl"
-        DEPENDS matte.hlsl VERBATIM)
-endforeach()
+add_subdirectory(../ui ui)
 add_library(DeskCircuit STATIC circuit.cpp live_config.cpp ../engine/room.cpp)
 target_compile_features(DeskCircuit PUBLIC cxx_std_17)
 target_compile_definitions(DeskCircuit PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
@@ -19,13 +8,13 @@ target_link_libraries(DeskCircuit PUBLIC Backend ole32 advapi32 shell32 windowsa
 add_executable(LyraDesk WIN32 main.cpp interaction.cpp dimension.cpp view.cpp room_view.cpp room_state.cpp
     scene.cpp models.cpp listener.cpp materials.cpp canvas.cpp audio.cpp equalizer.cpp endpoints.cpp input_monitor.cpp session.cpp output_view.cpp
     advanced.cpp correction.cpp tracking.cpp camera.cpp analysis.cpp
-    "${apo}/filters/BiQuad.cpp" cover.h matte.h desk.rc listener.rc)
+    "${apo}/filters/BiQuad.cpp" desk.rc listener.rc)
 set_source_files_properties(listener.rc PROPERTIES OBJECT_DEPENDS "${root}/assets/david.mesh")
 # Clang needs standard coroutines for the SDK's Windows.Data.Json projection.
 set_source_files_properties(session.cpp circuit.cpp advanced.cpp correction.cpp tracking.cpp camera.cpp analysis.cpp
     PROPERTIES COMPILE_OPTIONS "/std:c++20;/Zc:char8_t-")
 target_include_directories(LyraDesk PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${root}/assets")
-target_link_libraries(LyraDesk PRIVATE DeskCircuit d3d11 dxgi d2d1 dwrite dwmapi uuid winmm comdlg32 mfplat mf mfuuid)
+target_link_libraries(LyraDesk PRIVATE DeskCircuit Lyra::UI uuid winmm comdlg32 mfplat mf mfuuid)
 include(setup/live.cmake)
 if(BUILD_TESTING)
     # The real APO's Common.lib contains MSVC /GL objects, not LLVM bitcode.
