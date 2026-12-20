@@ -2,6 +2,7 @@
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include "view.h"
+#include "dialog.h"
 #include "live_config.h"
 #include <shlobj.h>
 #undef GetObject
@@ -104,7 +105,8 @@ void readRouting(Room& room,const fs::path& root,bool initial)
 
 Room oldRoom(const JsonObject& obj)
 {
-    Room r = Room::preset(0);
+    Room r{};
+    r.mix = 1;
     r.width = float(obj.GetNamedNumber(L"width"));
     r.depth = float(obj.GetNamedNumber(L"depth"));
     r.height = float(obj.GetNamedNumber(L"height"));
@@ -150,24 +152,30 @@ void Desk::loadSession()
         if (in) {
             std::string header,eqName,roomName,ids;
             std::getline(in,header);
-            bool dual = false, mediaEditor = false;
-            if (header=="LyraDesk 2") {
+            bool dual = false;
+            std::string musicOrigin,mediaOrigin;
+            bool musicEdited = false,mediaEdited = false;
+            if (header=="LyraDesk 3" && !(in >> musicEdited >> std::quoted(musicOrigin)
+                                              >> mediaEdited >> std::quoted(mediaOrigin)))
+                throw std::runtime_error("Incomplete room presets");
+            if (header=="LyraDesk 2" || header=="LyraDesk 3") {
                 std::string music,media,curveText;
                 bool roomOn;
+                bool mediaEditor, musicCorrection, musicTracking; // Retired per-profile mixer switches.
                 if (!(in >> dual >> mediaEditor >> musicCorrection >> mediaCorrection >> musicTracking >> mediaTracking
                          >> std::quoted(music) >> std::quoted(media) >> roomOn >> std::quoted(eqName)
                          >> std::quoted(roomName) >> std::quoted(curveText)))
                     throw std::runtime_error("Incomplete mixer settings");
-                musicGuid = fs::u8path(music).wstring();
-                mediaGuid = fs::u8path(media).wstring();
                 if (dual && (music.empty() || media.empty() || music==media))
                     throw std::runtime_error("Invalid mixer outputs");
-                otherEq = Equalizer::parse(curveText);
-                otherEq.name = fs::u8path(eqName).wstring();
+                mediaEq = Equalizer::parse(curveText);
+                mediaEq.name = fs::u8path(eqName).wstring();
                 in >> std::ws;
-                otherRoom = Room::parse(in);
-                otherRoom.enabled = roomOn;
-                otherRoom.name = fs::u8path(roomName).wstring();
+                mediaRoom = Room::parse(in);
+                mediaRoom.enabled = roomOn;
+                mediaRoom.name = fs::u8path(roomName).wstring();
+                mediaRoom.edited = mediaEdited;
+                mediaRoom.loadOrigin(mediaOrigin);
             } else if (header!="LyraDesk 1") throw std::runtime_error("Unknown session");
             bool enabled;
             if (!(in >> bypass >> enabled >> split >> reflections >> approximate >> std::quoted(eqName) >> std::quoted(roomName)))
@@ -184,6 +192,8 @@ void Desk::loadSession()
             }
             loaded.enabled = enabled;
             loaded.name = fs::u8path(roomName).wstring();
+            loaded.edited = musicEdited;
+            loaded.loadOrigin(musicOrigin);
             auto curve = Equalizer::parse(std::string(std::istreambuf_iterator<char>(in),{}));
             curve.name = fs::u8path(eqName).wstring();
             eq = std::move(curve);
@@ -194,14 +204,16 @@ void Desk::loadSession()
                 if (guid=="inputGainDb") {
                     float gain;
                     if (selected >> gain && std::isfinite(gain)) setValue(C::InputGain,gain);
-                } else audio.selected.emplace_back(guid.begin(),guid.end());
+                } else if (guid=="routingOutput" || guid=="bananaA1") {
+                    std::string id;
+                    if ((selected >> id) && !dual) routeOutput = fs::u8path(id).wstring();
+                } else if (!guid.empty() && guid.front()=='{') audio.selected.emplace_back(guid.begin(),guid.end());
             }
             if (dual) {
-                simpleOutputs = std::move(audio.selected);
-                audio.selected = {musicGuid,mediaGuid};
-                routing = true;
+                // Old hardware pairs did not authorize a relay or endpoint renaming.
+                modified = true;
+                notify(L"Turn on App routing in Mixer to set up Lyra Music and Lyra Media.");
             }
-            if (mediaEditor) switchProfile(true);
         } else {
             if (const auto settings = legacy(root/L"state.json")) {
                 eq = oldCurve(settings);
@@ -210,8 +222,8 @@ void Desk::loadSession()
             }
             if (const auto settings = legacy(root/L"room-state.json")) {
                 room = oldRoom(settings);
-                room.name = L"Lyra EQ";
                 readRouting(room,root,true);
+                room.markSaved(L"Lyra EQ");
             }
         }
     } catch (const std::exception&) { notify(L"Could not load the last Desk session. Review settings before choosing outputs."); }
@@ -224,21 +236,20 @@ void Desk::saveSession()
         const auto root = dataFolder();
         fs::create_directories(root);
         std::ostringstream out;
-        const auto& musicEq = editingMedia ? otherEq : eq;
-        const auto& mediaEq = editingMedia ? eq : otherEq;
-        const auto& musicRoom = editingMedia ? otherRoom : room;
-        const auto& mediaRoom = editingMedia ? room : otherRoom;
-        // Keep both profiles and the original single-profile device list in one atomic save.
-        out << "LyraDesk 2\n" << routing << ' ' << editingMedia << ' ' << musicCorrection << ' ' << mediaCorrection
-            << ' ' << musicTracking << ' ' << mediaTracking << ' ' << std::quoted(fs::path(musicGuid).u8string())
-            << ' ' << std::quoted(fs::path(mediaGuid).u8string()) << ' ' << mediaRoom.enabled
+        // Re-discover VB-Audio endpoints, never persist them as manual APO targets.
+        const bool temporary = hasRoutingPair();
+        out << "LyraDesk 3\n";
+        for (const Room* r : {&room,&mediaRoom})
+            out << r->edited << ' ' << std::quoted(r->saved ? r->saved->presetText() : std::string{}) << '\n';
+        out << "0 0 1 " << mediaCorrection << " 1 " << mediaTracking << " \"\" \"\" " << mediaRoom.enabled
             << ' ' << std::quoted(fs::path(mediaEq.name).u8string()) << ' ' << std::quoted(fs::path(mediaRoom.name).u8string())
             << ' ' << std::quoted(mediaEq.presetText()) << '\n' << mediaRoom.presetText() << '\n';
-        out << bypass << ' ' << musicRoom.enabled << ' ' << split << ' ' << reflections << ' ' << approximate << ' '
-            << std::quoted(fs::path(musicEq.name).u8string()) << ' ' << std::quoted(fs::path(musicRoom.name).u8string());
-        for (const auto& guid : routing ? simpleOutputs : audio.selected) out << ' ' << std::string(guid.begin(),guid.end());
+        out << bypass << ' ' << room.enabled << ' ' << split << ' ' << reflections << ' ' << approximate << ' '
+            << std::quoted(fs::path(eq.name).u8string()) << ' ' << std::quoted(fs::path(room.name).u8string());
+        for (const auto& guid : temporary ? simpleOutputs : audio.selected) out << ' ' << std::string(guid.begin(),guid.end());
         out << " inputGainDb " << audio.monitorInput.gainDb();
-        out << '\n' << musicRoom.presetText() << musicEq.presetText();
+        if (temporary) out << " routingOutput " << fs::path(routeOutput).u8string();
+        out << '\n' << room.presetText() << eq.presetText();
         live::writeAtomic(root/L"desk.state",out.str());
         modified = false;
     } catch (const std::exception&) { notify(L"Could not save the Desk session to Local AppData."); }
@@ -274,7 +285,7 @@ void Desk::readLibrary()
             const std::wstring name(value.GetNamedString(L"name"));
             if (roomView) {
                 auto r = oldRoom(value.GetNamedObject(L"room"));
-                r.name = name;
+                r.markSaved(name);
                 savedRooms.push_back(std::move(r));
             } else {
                 auto e = oldCurve(value.GetNamedObject(value.HasKey(L"eq")?L"eq":L"state"));
@@ -290,8 +301,7 @@ void Desk::deleteSaved(int index)
 {
     if (index>=int(savedFiles.size())) return;
     const auto& path = savedFiles[index];
-    const auto message = L"Delete this preset file?\n\n"+path.wstring();
-    if (MessageBoxW(window,message.c_str(),L"Lyra Desk",MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)==IDYES) {
+    if (lyraDialog(window,L"Permanently delete preset?",path.c_str(),L"Delete preset",DialogTone::Warning)) {
         std::error_code ec;
         fs::remove(path,ec);
         if (ec) notify(L"Could not delete preset.");

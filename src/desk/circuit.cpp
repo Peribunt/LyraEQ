@@ -126,7 +126,7 @@ static std::string roomState(const SoundRoom& r,bool live)
         speaker.SetNamedValue(L"x",number(s.x));
         speaker.SetNamedValue(L"y",number(s.y));
         speaker.SetNamedValue(L"z",number(s.z));
-        speaker.SetNamedValue(L"gainDb",number(s.gain_db));
+        speaker.SetNamedValue(L"gainDb",number(r.listenerGain(i)));
         speaker.SetNamedValue(L"polarity",number(s.polarity));
         (i<2 && !r.woofer(i) ? speakers : extras).Append(speaker);
     }
@@ -169,6 +169,24 @@ std::string correctionConfig(const std::filesystem::path& data)
     return config;
 }
 
+void validateGuid(const Endpoint& endpoint)
+{
+    if (!desk_ir::guid(std::wstring_view(endpoint.guid))) throw std::invalid_argument("Invalid output GUID");
+}
+
+bool wet(const SoundRoom* room,bool stereo)
+{
+    if (!room || !stereo || (!room->original && room->mix<=0)) return false;
+    LyraReflection paths[LYRA_SURFACES];
+    if (lyra_room_reflections_3d(room,&room->aim,0,paths)!=LYRA_OK) throw std::invalid_argument("Invalid room");
+    return true;
+}
+
+double originalGain(const SoundRoom& room)
+{
+    return room.original ? std::pow(10.,room.originalDb/20.) : 1.-room.mix;
+}
+
 struct Outputs {
     std::string devices, stereo, eqOnly;
 
@@ -181,23 +199,29 @@ struct Outputs {
         append(devices);
         append(endpoint.supportsRoom() ? stereo : eqOnly);
     }
-
-    bool wet(const SoundRoom* room) const
-    {
-        if (!room || stereo.empty() || (!room->original && room->mix<=0)) return false;
-        LyraReflection paths[LYRA_SURFACES];
-        if (lyra_room_reflections_3d(room,&room->aim,0,paths)!=LYRA_OK) throw std::invalid_argument("Invalid room");
-        return true;
-    }
 };
 
-std::string publishRoom(LyraStudio* session,const SoundRoom& room,double dryGain,bool media)
+std::string eqConfig(const Equalizer& eq)
+{
+    return winrt::to_string(studio::call(nullptr,"eq.generate_config",studio::eqState(eq)).GetString());
+}
+
+void route(std::string& result,const std::string& ids,const std::string& config)
+{
+    result += "Device: ";
+    result += ids;
+    result += "\r\nIf: stage != \"capture\"\r\nChannel: all\r\n";
+    result += config;
+    result += "EndIf:\r\n";
+}
+
+std::string publishRoom(LyraStudio* session,const SoundRoom& room,double dryGain,bool media,bool separateDry = false)
 {
     using studio::call;
     call(session,"room.set",studio::roomState(room,true));
     const double mix = room.original ? 1. : room.mix;
     call(session,"room.set_preamp",std::to_string(room.preampDb+20*std::log10(mix)));
-    call(session,"room.set_original_mix",std::string("{\"enabled\":")+(dryGain && !room.bypassEq?"true":"false")+
+    call(session,"room.set_original_mix",std::string("{\"enabled\":")+(dryGain && !separateDry?"true":"false")+
          ",\"db\":"+std::to_string(dryGain ? 20*std::log10(dryGain) : -60)+"}");
     {
         std::lock_guard lock(studio::publisher);
@@ -226,21 +250,15 @@ std::string publishRoom(LyraStudio* session,const SoundRoom& room,double dryGain
 void compose(std::string& result,const Outputs& outputs,const Equalizer& eq,const SoundRoom* room,
              LyraStudio* session,bool media,const std::string* correction)
 {
-    const auto route = [&](const std::string& ids,const std::string& config) {
-        result += "Device: "+ids+"\r\nIf: stage != \"capture\"\r\nChannel: all\r\n";
-        result += config;
-        result += "EndIf:\r\n";
-    };
     // room.set_applied flushes the entire global configuration. Compose the
     // same dry/room split inside this profile's playback scope instead.
     const bool bypassEq = room && room->bypassEq;
-    const double dryGain = !room ? 0 : room->original ? std::pow(10.,room->originalDb/20.) : 1.-room->mix;
+    const double dryGain = room ? originalGain(*room) : 0;
     std::string filters;
-    if (!bypassEq || dryGain || !outputs.eqOnly.empty())
-        filters = winrt::to_string(studio::call(nullptr,"eq.generate_config",studio::eqState(eq)).GetString());
-    if (!bypassEq) route(outputs.devices,filters);
+    if (!bypassEq || dryGain || !outputs.eqOnly.empty()) filters = eqConfig(eq);
+    if (!bypassEq) route(result,outputs.devices,filters);
     if (room) {
-        auto snippet = publishRoom(session,*room,dryGain,media);
+        auto snippet = publishRoom(session,*room,dryGain,media,bypassEq);
         if (bypassEq && dryGain) {
             const auto gain = std::to_string(dryGain);
             auto dryFilters = filters;
@@ -250,10 +268,10 @@ void compose(std::string& result,const Outputs& outputs,const Equalizer& eq,cons
             snippet = "Copy: LROOM=L RROOM=R\r\nChannel: LROOM RROOM\r\n"+snippet+
                       "Channel: L R\r\n"+dryFilters+"Channel: L R\r\nCopy: L=LROOM+"+gain+"*L R=RROOM+"+gain+"*R\r\n";
         }
-        route(outputs.stereo,snippet);
-        if (bypassEq && !outputs.eqOnly.empty()) route(outputs.eqOnly,filters);
+        route(result,outputs.stereo,snippet);
+        if (bypassEq && !outputs.eqOnly.empty()) route(result,outputs.eqOnly,filters);
     }
-    if (correction && !correction->empty()) route(outputs.devices,*correction);
+    if (correction && !correction->empty()) route(result,outputs.devices,*correction);
 }
 }
 
@@ -271,12 +289,12 @@ std::string Circuit::build(const std::filesystem::path& data,const std::vector<E
     if (bypass || selected.empty()) return {};
     Outputs musicOutputs, mediaOutputs;
     for (const auto& endpoint : selected) {
-        if (!desk_ir::guid(std::wstring_view(endpoint.guid))) throw std::invalid_argument("Invalid output GUID");
+        validateGuid(endpoint);
         const bool match = mediaEq && !mediaGuid.empty() && !_wcsicmp(endpoint.guid.c_str(),mediaGuid.c_str());
         (match ? mediaOutputs : musicOutputs).add(endpoint);
     }
-    if (!musicOutputs.wet(room)) room = nullptr;
-    if (!mediaOutputs.wet(mediaRoom)) mediaRoom = nullptr;
+    if (!wet(room,!musicOutputs.stereo.empty())) room = nullptr;
+    if (!wet(mediaRoom,!mediaOutputs.stereo.empty())) mediaRoom = nullptr;
     if (!correction && ((musicCorrection && !musicOutputs.devices.empty()) || (mediaCorrection && !mediaOutputs.devices.empty())))
         reloadCorrection(data);
     try {
@@ -287,6 +305,29 @@ std::string Circuit::build(const std::filesystem::path& data,const std::vector<E
             compose(result,musicOutputs,eq,room,music,false,musicCorrection ? &*correction : nullptr);
         if (!mediaOutputs.devices.empty())
             compose(result,mediaOutputs,*mediaEq,mediaRoom,media,true,mediaCorrection ? &*correction : nullptr);
+        result += "Device: all\r\n";
+        return result;
+    } catch (const winrt::hresult_error& e) { throw std::runtime_error(winrt::to_string(e.message())); }
+}
+
+std::string Circuit::buildRouted(const std::filesystem::path& data,const Endpoint& cable,const Endpoint& output,
+                                 const Equalizer& eq,bool bypass,const SoundRoom* room,bool correctionEnabled)
+{
+    if (bypass) return {};
+    validateGuid(cable);
+    validateGuid(output);
+    if (!wet(room,cable.supportsRoom())) room = nullptr;
+    if (correctionEnabled && !correction) reloadCorrection(data);
+    try {
+        std::string result;
+        if (room) {
+            if (!music) music = studio::live(data,studio::Mapping::Music);
+            // Both wet and dry reach the same downstream EQ, even with bypassEq.
+            route(result,{cable.guid.begin(),cable.guid.end()},publishRoom(music,*room,originalGain(*room),false));
+        }
+        const std::string id(output.guid.begin(),output.guid.end());
+        route(result,id,eqConfig(eq));
+        if (correctionEnabled && !correction->empty()) route(result,id,*correction);
         result += "Device: all\r\n";
         return result;
     } catch (const winrt::hresult_error& e) { throw std::runtime_error(winrt::to_string(e.message())); }

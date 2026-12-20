@@ -8,6 +8,11 @@
 namespace acoustics {
 inline constexpr int maxOrder = 6;
 inline constexpr double earHeight = 1.2;
+inline constexpr double minDirectDistance = .5;
+inline double directGain(double distance)
+{
+    return 3.5 / (std::max)(minDirectDistance, distance);
+}
 inline double soundSpeed(const LyraRoom& room)
 {
     return 331.3 * std::sqrt(1 + room.temperature_c / 273.15);

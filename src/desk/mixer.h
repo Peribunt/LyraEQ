@@ -40,15 +40,15 @@ private:
 };
 }
 
-// UI thread. Indices are stable until tick. The MTA keeps listening while split
-// routing is active, even with the panel closed. Closing Desk leaves routes in
-// force. Pass two empty IDs to restore owned choices (including on later session
-// creation); a missing member of a configured pair just suspends routing.
+// UI thread. Indices are stable until tick. The MTA keeps listening while
+// routing is active, even with the panel closed. Pass two empty IDs to restore
+// owned choices; a missing member of a configured pair suspends routing.
 class AppMixer {
 public:
     AppMixer();
     ~AppMixer();
     void load(const std::filesystem::path& data, bool preview);
+    void releaseRoutes(const std::vector<Endpoint>& devices);
     bool tick(const std::vector<Endpoint>& devices, const std::wstring& musicId,
               const std::wstring& mediaId, bool visible);
     bool assign(int index, std::optional<Profile> profile);

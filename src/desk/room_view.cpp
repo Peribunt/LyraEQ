@@ -109,6 +109,7 @@ void Desk::roomPanel()
                           hover.id==C::RemoveSpeaker ? L"Remove selected speaker" :
                           hover.id==C::Pitch ? L"− below ears  /  + above ears" :
                           hover.id==C::AutoFace ? L"Keep all speakers aimed at the listener" :
+                          hover.id==C::AutoGain ? L"Nearer: quieter · Farther: louder" :
                           hover.id==C::ResetPlacement ? L"Place all speakers in a symmetric ideal layout" :
                           hover.id==C::MirrorPlacement ? L"Mirror the dragged speaker across the room center" :
                           hover.id==C::Facing && inspector!=1 ? (room.autoFace ? L"Auto-face is on (Speakers → All)" : L"0° faces the listener") :
@@ -160,7 +161,7 @@ void Desk::roomPanel()
     }
     const bool directional = all ? allDirectional : speaker && room.aim.width_deg[inspector-2]>0;
     const bool woofer = speaker && room.woofer(inspector-2);
-    const int rows = all ? 9 : speaker ? (woofer?7:9) : inspector==Room::soundTab ? 7+room.speakerCount : 5+room.speakerCount;
+    const int rows = all ? 10 : speaker ? (woofer?8:10) : inspector==Room::soundTab ? 7+room.speakerCount : 5+room.speakerCount;
     const float start = speaker || all ? 152.f : 122.f;
     const float row = std::min(77.f,(height-209-start)/rows);
     const auto middle = [&](int i){ return start+(i+.5f)*row; };
@@ -177,6 +178,16 @@ void Desk::roomPanel()
         if (editing==Hit{C::Readout,int(id)}) drawSize(readout);
         else canvas.text(reading(id),readout,14,enabled?white:muted,550,2);
     };
+    auto gainRows = [&](int i) {
+        const bool on = all ? room.allAutoGain() : room.autoGain[inspector-2];
+        const bool mixed = all && !on && std::any_of(room.autoGain.begin(),room.autoGain.begin()+room.speakerCount,[](bool b){return b;});
+        field(i,C::SpeakerGain,on || mixed ? L"Trim" : L"Gain");
+        const float y = middle(i+1);
+        switchRow(box(x,y-row/2,w,row),{C::AutoGain},L"Auto gain by distance",on,accent);
+        if (mixed || (!all && on))
+            canvas.text(mixed ? L"Mixed" : number(L"%+.1f dB",room.speakerGain(inspector-2)),
+                        box(end-124,y-14,72,28),13,soft,550,2);
+    };
     if (!inspector) swatches(x,w);
     else if (inspector==Room::soundTab) {
         field(0,C::Order,L"Order");
@@ -184,7 +195,8 @@ void Desk::roomPanel()
         field(2,C::Temperature,w<300?L"Temp.":L"Temperature");
         const float originalY = middle(3);
         switchRow(box(x,originalY-15,w,30),{C::Original},L"Mix original channels",room.original,white);
-        switchRow(box(x,middle(4)-row/2,w,row),{C::BypassEq},L"Bypass EQ for room only",room.bypassEq,accent);
+        if (routingActive()) canvas.text(L"Shared EQ follows Room",box(x,middle(4)-row/2,w,row),13,muted);
+        else switchRow(box(x,middle(4)-row/2,w,row),{C::BypassEq},L"Bypass EQ for room only",room.bypassEq,accent);
         field(5,C::RoomPreamp,L"Room trim");
         canvas.line({x,middle(5)+row/2},{end,middle(5)+row/2},border);
         canvas.text(L"First reflections",box(x,middle(6)-15,145,30),14,white,550);
@@ -207,8 +219,8 @@ void Desk::roomPanel()
         field(1,C::Elevation,L"Height");
         field(2,C::Facing,L"Aim L / R");
         field(3,C::Pitch,L"Aim ↓ / ↑");
-        field(4,C::SpeakerGain,L"Gain");
-        const float cy = middle(5);
+        gainRows(4);
+        const float cy = middle(6);
         canvas.text(L"Pattern",box(x,cy-15,74,30),14,soft);
         for (int i=0;i<2;++i) {
             const Rect r = box(end-(i?109.f:177.f),cy-15,i?109.f:66.f,30);
@@ -217,17 +229,17 @@ void Desk::roomPanel()
             if (hot || active) canvas.fill(r,raised,5);
             canvas.text(i?L"Directional":L"Open",r,14,active||hot?white:muted,active?600:450,1);
         }
-        if (allDirectional) field(6,C::BeamWidth,L"Beam width");
+        if (allDirectional) field(7,C::BeamWidth,L"Beam width");
         else {
-            canvas.text(L"Coverage",box(x,middle(6)-15,94,30),14,soft);
-            canvas.text(allOpen?L"360°":L"Mixed",box(end-76,middle(6)-15,76,30),14,white,550,2);
+            canvas.text(L"Coverage",box(x,middle(7)-15,94,30),14,soft);
+            canvas.text(allOpen?L"360°":L"Mixed",box(end-76,middle(7)-15,76,30),14,white,550,2);
         }
-        const float y = middle(7);
+        const float y = middle(8);
         const bool hot = zone(box(x,y-16,102,32),C::Polarity);
         canvas.text(allPositive ? L"Polarity   +" : allNegative ? L"Polarity   −" : L"Polarity   mixed",
                     box(x,y-17,150,34),14,hot?white:soft,600);
         canvas.text(L"Applies to all",box(x+150,y-15,w-150,30),12,muted,450,2);
-        button(box(x,middle(8)-15,w,30),C::ResetPlacement,L"Reset placement");
+        button(box(x,middle(9)-15,w,30),C::ResetPlacement,L"Reset placement");
     } else {
         field(0,C::PosX,L"From left");
         field(1,C::PosY,L"From front");
@@ -242,15 +254,15 @@ void Desk::roomPanel()
             combo(headsetBox,{C::HeadsetMenu},label);
         } else if (woofer) {
             field(2,C::Elevation,L"Height");
-            field(3,C::SpeakerGain,L"Gain");
-            field(4,C::Lowpass,L"Low-pass");
-            canvas.text(L"All woofers   ·   Mono   ·   24 dB/oct",box(x,middle(5)-15,w,30),13,muted);
+            gainRows(3);
+            field(5,C::Lowpass,L"Low-pass");
+            canvas.text(L"All woofers   ·   Mono   ·   24 dB/oct",box(x,middle(6)-15,w,30),13,muted);
         } else {
             field(2,C::Elevation,L"Height");
             field(3,C::Facing,L"Aim L / R");
             field(4,C::Pitch,L"Aim ↓ / ↑");
-            field(5,C::SpeakerGain,L"Gain");
-            const float cy = middle(6);
+            gainRows(5);
+            const float cy = middle(7);
             canvas.text(L"Pattern",box(x,cy-15,74,30),14,soft);
             for (int i=0;i<2;++i) {
                 const Rect r = box(end-(i?109.f:177.f),cy-15,i?109.f:66.f,30);
@@ -259,10 +271,10 @@ void Desk::roomPanel()
                 if (hot || active) canvas.fill(r,raised,5);
                 canvas.text(i?L"Directional":L"Open",r,14,active||hot?white:muted,active?600:450,1);
             }
-            if (directional) field(7,C::BeamWidth,L"Beam width");
+            if (directional) field(8,C::BeamWidth,L"Beam width");
             else {
-                canvas.text(L"Coverage",box(x,middle(7)-15,94,30),14,soft);
-                canvas.text(L"360°",box(end-76,middle(7)-15,76,30),14,white,550,2);
+                canvas.text(L"Coverage",box(x,middle(8)-15,94,30),14,soft);
+                canvas.text(L"360°",box(end-76,middle(8)-15,76,30),14,white,550,2);
             }
         }
         if (speaker) {
@@ -274,8 +286,7 @@ void Desk::roomPanel()
         for (int i=0; i<room.speakerCount; ++i) {
             if (inspector != 1 && inspector != i+2) continue;
             const float y = middle(inspector == 1 ? 5+i : rows-1);
-            const auto& s = room.speakers[i];
-            const float distance = std::hypot(s.x-room.listener_x,s.y-room.listener_y,s.z-1.2f);
+            const float distance = room.distance(i);
             const float ms = distance/(.3313f*std::sqrt(1+room.temperature_c/273.15f));
             if (inspector==1) canvas.text(std::wstring(room.label(i))+L" path",box(x,y-15,94,30),13,muted);
             canvas.text(number(imperial?L"%.2f ft   ·   ":L"%.2f m   ·   ",display(C::Width,distance))+number(L"%.2f ms",ms),box(x+90,y-15,w-90,30),14,soft,450,2);

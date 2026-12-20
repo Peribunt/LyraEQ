@@ -35,6 +35,7 @@
 #include "helpers/MemoryHelper.h"
 #include "helpers/Simd.h"
 #include "DynamicConvolutionFilter.h"
+#include "../../engine/room_geometry.h"
 #include "ReflectionDiffuser.h"
 
 using namespace std;
@@ -78,7 +79,6 @@ namespace
 	const int ROOM_TAIL_CHANNELS = ROOM_SPEAKERS * ROOM_EARS;
 	const int FDN_LINES = 8;
 	const double ROOM_PI = 3.14159265358979323846;
-	const double EAR_HEIGHT_M = 1.2;
 	const double EAR_TO_EAR_M = 0.175;
 	const double SPEAKER_DIRECTIVITY = 0.5;
 	const double SOUND_SPEED_20C = 343.215;
@@ -89,8 +89,6 @@ namespace
 	const unsigned EAR_HISTORY_MASK = EAR_HISTORY_SIZE - 1;
 	const float ROOM_FADE_SECONDS = 0.100f;
 	const float FDN_INPUT_BASE = 0.80f;
-	const float DIRECT_PATH_MIN_DISTANCE = 0.50f;
-	const double DIRECT_GAIN_SCALE = 3.50f;
 	const double EAR_BASE_MIX = 0.4;
 }
 
@@ -1681,7 +1679,7 @@ void DynamicConvolutionFilter::Engine::updateControl(unsigned chunkFrames, bool 
 	const double halfEar = EAR_TO_EAR_M * 0.5;
 	const double earX[ROOM_EARS] = { smooth.listenerX - rightX * halfEar, smooth.listenerX + rightX * halfEar };
 	const double earY[ROOM_EARS] = { smooth.listenerY - rightY * halfEar, smooth.listenerY + rightY * halfEar };
-	const double earZ = EAR_HEIGHT_M;
+	const double earZ = acoustics::earHeight;
 	const double maxTimeSec = smooth.maxReflectionTimeMs * 0.001;
 	int effectiveOrder = (int)llround(clampDouble(smooth.reflectionOrder, 0.0, (double)EARLY_MAX_ORDER));
 	if (sampleRate >= 150000.0f)
@@ -1713,10 +1711,8 @@ void DynamicConvolutionFilter::Engine::updateControl(unsigned chunkFrames, bool 
 		const double sourceZ = smooth.speakerZ[speaker];
 		const double centerDx = smooth.listenerX - sourceX;
 		const double centerDy = smooth.listenerY - sourceY;
-		const double centerDz = EAR_HEIGHT_M - sourceZ;
-		double centerDistance = sqrt(centerDx * centerDx + centerDy * centerDy + centerDz * centerDz);
-		if (centerDistance < DIRECT_PATH_MIN_DISTANCE)
-			centerDistance = DIRECT_PATH_MIN_DISTANCE;
+		const double centerDz = acoustics::earHeight - sourceZ;
+		const double centerDistance = max(acoustics::minDirectDistance, sqrt(centerDx * centerDx + centerDy * centerDy + centerDz * centerDz));
 		if (centerDistance < nearestCenterDistance)
 			nearestCenterDistance = centerDistance;
 
@@ -1776,7 +1772,7 @@ void DynamicConvolutionFilter::Engine::updateControl(unsigned chunkFrames, bool 
 							haveDirect = true;
 						}
 
-						const double distanceGain = DIRECT_GAIN_SCALE / (distance > DIRECT_PATH_MIN_DISTANCE ? distance : DIRECT_PATH_MIN_DISTANCE);
+						const double distanceGain = acoustics::directGain(distance);
 						const double spread = cell.order == 0 ? 1.0 : pow(SPEAKER_DIRECTIVITY, (double)cell.order);
 						if (cell.order == 0)
 							desiredGain = speakerGain * distanceGain;

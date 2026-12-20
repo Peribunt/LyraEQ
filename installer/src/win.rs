@@ -29,12 +29,6 @@ const REG_MULTI_SZ: u32 = 7;
 const ERROR_SUCCESS: i32 = 0;
 const ERROR_MORE_DATA: i32 = 234;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const MB_OK: u32 = 0x0000_0000;
-const MB_YESNO: u32 = 0x0000_0004;
-const MB_ICONERROR: u32 = 0x0000_0010;
-const MB_ICONWARNING: u32 = 0x0000_0030;
-const MB_ICONINFORMATION: u32 = 0x0000_0040;
-const IDYES: i32 = 6;
 
 const EQUALIZERAPO_KEY: &str = "SOFTWARE\\EqualizerAPO";
 const LYRA_KEY: &str = "SOFTWARE\\LyraEQ";
@@ -129,9 +123,12 @@ extern "system" {
     fn IsUserAnAdmin() -> i32;
 }
 
-#[link(name = "user32")]
-extern "system" {
-    fn MessageBoxW(hwnd: *mut c_void, lptext: *const u16, lpcaption: *const u16, utype: u32) -> i32;
+#[repr(i32)]
+pub(crate) enum DialogTone { Info, Warning, Error }
+
+extern "C" {
+    fn lyraDialog(owner: *mut c_void, heading: *const u16, text: *const u16,
+                  action: *const u16, tone: DialogTone) -> i32;
 }
 
 #[link(name = "kernel32")]
@@ -170,19 +167,14 @@ pub fn is_elevated() -> bool {
     unsafe { IsUserAnAdmin() != 0 }
 }
 
-pub fn message_box(title: &str, text: &str, error: bool) {
-    let title_w = wide(title);
-    let text_w = wide(text);
-    let icon = if error { MB_ICONERROR } else { MB_ICONINFORMATION };
-    unsafe {
-        MessageBoxW(null_mut(), text_w.as_ptr(), title_w.as_ptr(), MB_OK | icon);
-    }
+pub(crate) fn dialog(title: &str, text: &str, action: Option<&str>, tone: DialogTone) -> bool {
+    let button = action.map(wide);
+    unsafe { lyraDialog(null_mut(), wide(title).as_ptr(), wide(text).as_ptr(),
+        button.as_ref().map_or(null(), |s| s.as_ptr()), tone) == 1 }
 }
 
 fn show_warning(title: &str, text: &str) {
-    unsafe {
-        MessageBoxW(null_mut(), wide(text).as_ptr(), wide(title).as_ptr(), MB_OK | MB_ICONWARNING);
-    }
+    dialog(title, text, None, DialogTone::Warning);
 }
 
 struct RegKey(Hkey);
@@ -495,6 +487,7 @@ pub struct AudioDevice {
     pub id: String,
     pub name: String,
     pub input: bool,
+    cable_render: bool,
     pub installed: bool,
     pub disabled: bool,
     pub unplugged: bool,
@@ -526,6 +519,13 @@ pub fn device_is_installed(device: &AudioDevice) -> bool {
     APO_VALUE_NAMES
         .iter()
         .any(|name| key.get_string(name).map(|value| guid_is_ours(&value)).unwrap_or(false))
+}
+
+fn standard_cable(adapter: &str) -> bool {
+    let name = adapter.split_once("- ")
+        .filter(|(prefix, _)| !prefix.is_empty() && prefix.bytes().all(|c| c.is_ascii_digit()))
+        .map_or(adapter, |(_, name)| name);
+    name.eq_ignore_ascii_case("VB-Audio Virtual Cable")
 }
 
 pub fn enumerate_devices() -> Vec<AudioDevice> {
@@ -565,6 +565,7 @@ pub fn enumerate_devices() -> Vec<AudioDevice> {
                 id: guid,
                 name,
                 input,
+                cable_render: !input && standard_cable(device_name),
                 installed: false,
                 disabled: state & 0x2 != 0 || state & 0x1000_0000 != 0,
                 unplugged: state & 0x8 != 0,
@@ -621,7 +622,9 @@ fn install_effects(
                 .as_ref()
                 .map(|key| MULTI_VALUE_NAMES.iter().any(|name| key.has_value(name)))
                 .unwrap_or(false);
-        if has_legacy && !has_other {
+        // The standard VB-CABLE driver exposes an empty FxProperties key but
+        // does not instantiate an endpoint effect in the modern EFX slot.
+        if (has_legacy || device.cable_render) && !has_other {
             mode = InstallMode::LfxGfx;
         } else {
             let combined = RegKey::open(&props_path)

@@ -57,11 +57,7 @@ void Desk::apply()
 {
     pending = false;
     dirty = true;
-    const auto& music = editingMedia ? otherRoom : room;
-    const auto& media = editingMedia ? room : otherRoom;
-    audio.apply(editingMedia ? otherEq : eq,bypass,music.active(),mediaGuid,
-                routing ? (editingMedia ? &eq : &otherEq) : nullptr,
-                routing ? media.active() : nullptr,musicCorrection,mediaCorrection);
+    audio.apply(eq,bypass,room.active());
 }
 
 void Desk::commit(bool acoustic)
@@ -156,8 +152,8 @@ void Desk::saveAs()
     fs::path target(path);
     CoTaskMemFree(path);
     live::writeAtomic(target,roomView?room.presetText():eq.presetText());
-    (roomView?room.name:eq.name) = target.stem().wstring();
-    (roomView?room.edited:eq.edited) = false;
+    if (roomView) room.markSaved(target.stem().wstring());
+    else { eq.name = target.stem().wstring(); eq.edited = false; }
     modified = true;
     notify(L"Saved "+target.filename().wstring());
 }
@@ -198,11 +194,12 @@ void Desk::activate(Hit hit)
         audio.scan();
         break;
     case C::Device: case C::Monitor: case C::Detach:
-        if (hit.index>=int(audio.devices.size()) || audio.installing()) break;
-        if (routing && hit.id!=C::Monitor) {
-            notify(L"Turn off routing in Mixer before changing APO outputs.");
+        if (size_t(hit.index)>=audio.devices.size() || !audio.devices[hit.index].physical() || audio.installing()) break;
+        if (routingActive() && hit.id!=C::Detach) {
+            startRouting(audio.devices[hit.index].id);
             break;
         }
+        if (routePhase!=RoutePhase::Off || routingAfterInstall) break;
         if (hit.id==C::Monitor) {
             audio.watch(hit.index);
             updateHeadset();
@@ -219,9 +216,12 @@ void Desk::activate(Hit hit)
             }
         }
         break;
-    case C::UpdateRoomDriver: audio.updateRoomDriver(); break;
+    case C::UpdateRoomDriver:
+        if (routePhase==RoutePhase::Off) audio.updateRoomDriver();
+        break;
     case C::Restore:
-        routing = false;
+        if (routingActive()) stopRouting(false);
+        else if (routePhase!=RoutePhase::Off) break;
         simpleOutputs.clear();
         audio.disconnect();
         modified = true;
@@ -256,15 +256,6 @@ void Desk::activate(Hit hit)
     case C::DeleteSaved: deleteSaved(hit.index); break;
     case C::EqView: case C::RoomView: advanced = mixerView = false; roomView = hit.id==C::RoomView; break;
     case C::MixerView: advanced = false; mixerView = true; break;
-    case C::ProfileMenu:
-        menu = hit.id;
-        if (keyboard) focus = {C::SetProfile,int(editingMedia)};
-        break;
-    case C::SetProfile: case C::EditProfile:
-        switchProfile(hit.index!=0);
-        if (hit.id==C::EditProfile) mixerView = roomView = false;
-        else if (keyboard) focus = {C::ProfileMenu};
-        break;
     case C::Advanced: mixerView = false; advanced = true; break;
     case C::CorrectionLink: mixerView = false; advanced = true; page = 0; break;
     case C::SavedPhones: case C::UsePhone: case C::DeletePhone: savedPhoneAction(hit); break;
@@ -287,18 +278,27 @@ void Desk::activate(Hit hit)
         break;
     case C::Listen:
         if (!audio.monitorInput.source().empty()) audio.monitorInput.stop();
-        else if (!bypass && audio.canListen() && size_t(hit.index)<audio.inputs.size()) {
+        else if (!bypass && audio.canListen() && size_t(hit.index)<audio.inputs.size() &&
+                 audio.inputs[hit.index].physical()) {
             audio.monitorInput.start(audio.inputs[hit.index],*audio.current());
         }
         if (hit.index>=0) menu = C::Inputs;
         break;
     case C::CaptureDevice:
-        if (size_t(hit.index)<audio.inputs.size()) {
+        if (routePhase==RoutePhase::Off && size_t(hit.index)<audio.inputs.size() && audio.inputs[hit.index].physical()) {
             const auto& guid = audio.inputs[hit.index].guid;
             audio.setupInput(guid,!live::owned(guid));
         }
         break;
-    case C::BypassEq: remember(); room.bypassEq = !room.bypassEq; commit(true); break;
+    case C::BypassEq:
+        if (!routingActive()) { remember(); room.bypassEq = !room.bypassEq; commit(true); }
+        break;
+    case C::AutoGain:
+        remember();
+        if (inspector==Room::allTab) std::fill_n(room.autoGain.begin(),room.speakerCount,!room.allAutoGain());
+        else room.autoGain[inspector-2] = !room.autoGain[inspector-2];
+        commit(true);
+        break;
     case C::AutoFace:
         remember();
         room.autoFace = !room.autoFace;
@@ -403,7 +403,7 @@ void Desk::activate(Hit hit)
         commit(true);
         break;
     case C::Preset: case C::Reset:
-        if (roomView) switchRoom(Room::preset(hit.id == C::Reset ? 0 : hit.index));
+        if (roomView) switchRoom(hit.id==C::Reset ? room.resetTarget() : Room::preset(hit.index));
         else switchEq(Equalizer::preset(hit.id == C::Reset ? 4 : hit.index));
         break;
     case C::Power:
@@ -463,8 +463,8 @@ void Desk::activate(Hit hit)
             else if (hit.id == C::SaveAs) saveAs();
             else {
                 const auto file = roomView ? room.save(presetFolder()) : eq.save(presetFolder());
-                (roomView ? room.name : eq.name) = file.stem().wstring();
-                (roomView ? room.edited : eq.edited) = false;
+                if (roomView) room.markSaved(file.stem().wstring());
+                else { eq.name = file.stem().wstring(); eq.edited = false; }
                 modified = true;
                 notify(L"Saved to Documents  /  Lyra EQ  /  " + file.filename().wstring());
             }
@@ -518,9 +518,29 @@ void Desk::down(bool twice)
         dragOffset = location(inspector);
     }
     if (pressed.id == C::Aim || pressed.id == C::BeamEdge) {
-        inspector = pressed.index;
-        const auto pos = location(inspector);
-        dragOffset = camera.project(pos.x,pos.y,inspector==1 ? 1.2f : room.speakers[inspector-2].z);
+        inspector = std::abs(pressed.index);
+        if (pressed.id==C::BeamEdge) {
+            const int i = inspector-2;
+            const auto axes = camera.beamAxes(room.aim.degrees[i],room.aim.pitch_deg[i]);
+            const auto edge = axes.edge(room.aim.width_deg[i]*.00872664626f,pressed.index<0?-1.f:1.f);
+            dragVector = {edge.x*camera.beamSpan(),edge.y*camera.beamSpan()};
+        } else {
+            const auto pos = location(inspector);
+            const auto center = camera.project(pos.x,pos.y,inspector==1 ? 1.2f : room.speakers[inspector-2].z);
+            const auto rect = findRegion(pressed)->rect;
+            dragVector = {(rect.left+rect.right)*.5f-center.x,(rect.top+rect.bottom)*.5f-center.y};
+            // Drag yaw in the horizontal plane through the pitched tip.
+            // Undo the projected height before converting to floor coordinates.
+            if (inspector!=1) {
+                const int i = inspector-2;
+                const float pitch = room.aim.pitch_deg[i]*.01745329252f;
+                const float f = camera.beamAxes(room.aim.degrees[i],room.aim.pitch_deg[i]).projection;
+                if (f>.0001f && std::abs(pitch)<RoomCamera::overhead) {
+                    const float height = std::hypot(dragVector.x,dragVector.y)*std::sin(pitch)/(camera.scale*f);
+                    dragVector.y -= camera.axis[2].y*height;
+                }
+            }
+        }
     }
     if (pressed.id == C::Orbit || pressed.id == C::Face) dragOffset = {camera.yaw,camera.tilt};
     if (pressed.id == C::Dimension) {
@@ -568,28 +588,21 @@ void Desk::move(Point p)
         changed = true;
     }
     if (aiming) {
-        const Point offset{mouse.x-dragOffset.x,mouse.y-dragOffset.y};
+        const Point offset{dragVector.x+dx,dragVector.y-dy};
         if (pressed.id==C::BeamEdge) {
-            const auto axes = camera.beamAxes(room.aim,inspector-2);
-            const auto delta = axes.coordinates(offset);
-            if (std::hypot(axes.forward.x,axes.forward.y)<.05f*camera.scale) {
-                // Looking straight down the cone: drag the rim radially.
-                const float start = std::hypot(origin.x-dragOffset.x,origin.y-dragOffset.y);
-                const float span = std::max(1.45f*camera.scale,56.f);
-                const float initial = undo.back().room.aim.width_deg[inspector-2]*.00872664626f;
-                const float radius = std::sin(initial)+(std::hypot(offset.x,offset.y)-start)/span;
-                setValue(C::BeamWidth,2*std::asin(std::clamp(radius,0.f,1.f))*57.29577951f);
-                commit(true);
-            } else if (delta.x || delta.y) {
-                setValue(C::BeamWidth,2*std::atan2(std::abs(delta.y),delta.x)*57.29577951f);
-                commit(true);
-            }
+            const int i = inspector-2;
+            const auto axes = camera.beamAxes(room.aim.degrees[i],room.aim.pitch_deg[i]);
+            const float span = camera.beamSpan();
+            setValue(C::BeamWidth,axes.width({offset.x/span,offset.y/span}));
+            commit(true);
             return;
         }
-        const auto delta = camera.floorDelta(offset);
-        if (delta.x || delta.y) {
+        if (offset.x || offset.y) {
+            // Undo the same projection used to position the rotation grip.
+            const auto delta = inspector==1 ? Point{offset.x,offset.y/camera.listenerDepth()} : camera.floorDelta(offset);
             const float angle = std::atan2(delta.x,-delta.y)*57.29577951f;
-            setValue(C::Facing,inspector==1 ? angle : std::remainder(angle-room.listenerBearing(inspector-2),360.f));
+            const float reference = inspector==1 ? camera.yaw*57.29577951f : room.listenerBearing(inspector-2);
+            setValue(C::Facing,std::remainder(angle-reference,360.f));
             commit(true);
         }
         return;
@@ -650,7 +663,7 @@ void Desk::up()
 
 void Desk::wheel(float delta)
 {
-    if (mixerView && !pressed && (menu==C::None || menu==C::RouteMusic || menu==C::RouteMedia)) {
+    if (mixerView && !pressed && menu==C::None) {
         mixerWheel(delta);
         return;
     }

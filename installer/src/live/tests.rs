@@ -3,6 +3,24 @@ use engine::{DLL, RUNTIME};
 use std::fs;
 use std::os::windows::fs::OpenOptionsExt;
 
+#[test]
+fn route_requires_two_distinct_playback_guids() {
+    let a = "{abcdef01-2345-6789-abcd-ef0123456789}";
+    let b = "{abcdef01-2345-6789-abcd-ef012345678a}";
+    let pair = [a.to_owned(), b.to_owned()];
+    assert!(operation("--route", &pair).is_some());
+    assert!(operation("--route", &pair[..1]).is_none());
+    assert!(operation("--route", &[a.into(), a.into()]).is_none());
+    assert!(operation("--route", &[a.into(), a.to_ascii_uppercase()]).is_none());
+    assert!(operation("--route", &["invalid".into(), b.into()]).is_none());
+    assert!(operation("--route", &[a.into(), "invalid".into()]).is_none());
+    assert!(operation("--route", &[a.into(), b.into(), "{00000000-0000-0000-0000-000000000000}".into()]).is_none());
+    assert!(operation("--attach", &pair[..1]).is_some());
+    for action in ["--attach", "--attach-input", "--detach", "--detach-all", "--ensure-engine"] {
+        assert!(operation(action, &pair).is_none());
+    }
+}
+
 struct Temp(PathBuf);
 impl Temp {
     fn new(name: &str) -> Self {

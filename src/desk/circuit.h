@@ -22,6 +22,8 @@ public:
                       const Equalizer& eq, bool bypass, const SoundRoom* room,
                       const std::wstring& mediaGuid = {}, const Equalizer* mediaEq = nullptr,
                       const SoundRoom* mediaRoom = nullptr, bool musicCorrection = true, bool mediaCorrection = true);
+    std::string buildRouted(const std::filesystem::path& data, const Endpoint& music, const Endpoint& output,
+                            const Equalizer& eq, bool bypass, const SoundRoom* room, bool correctionEnabled);
     void reloadCorrection(const std::filesystem::path& data);
     void disconnect() noexcept;
 private:

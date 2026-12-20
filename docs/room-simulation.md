@@ -188,13 +188,21 @@ Open the **Room Simulator** tab in Lyra EQ:
 - Drag speakers or the listener in the top-down plan, drag room edges/corners
   to resize, or use the 3D viewport to orbit/zoom/rotate and drag its W/D/H
   resize handles and speaker height handles.
+  In **Real** mode, orbiting or moving a source or listener keeps the strongest
+  first bounce visible between beats. Turn off **Reflections** to hide it.
+- With **Auto-face** off, moving the listener leaves the cabinets pointing in
+  their original directions. Walking off-axis lowers a directional main's
+  level in live playback and Studio. This gain applies to the whole source,
+  not separately to each reflected path. **Auto gain by distance** is on by
+  default for all speakers and woofers in every built-in room. It compensates
+  for distance without cancelling the off-axis drop.
 - Inspect speed of sound, ear/head geometry, volume, absorption, Sabine/Eyring
   RT60, reflections, and reflection-order charts.
 - Preview synthesized BRIR responses with Play/Stop using the native audio
   output; download the stereo BRIR WAV; copy the generated Equalizer APO
   snippet.
 - Save/load/delete named rooms in the Saved rooms card.
-- Enable **Head tracking (Argus)** to drive listener facing from webcam head
+- With Room on, enable **Head tracking (Argus)** to drive listener facing from webcam head
   yaw: select the camera index and horizontal FOV (default 60°), set the yaw
   multiplier (default 2.0×, range 0.25–4.0×) to make head turns more or less
   pronounced, use **Recentre** to treat the current head position as 0° while

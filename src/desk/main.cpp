@@ -10,6 +10,49 @@
 
 using C = Control;
 namespace {
+constexpr UINT trayEvent = WM_APP+1;
+const UINT taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+
+bool trayIcon(HWND window,bool add,bool tracking=false)
+{
+    NOTIFYICONDATAW icon{sizeof icon};
+    icon.hWnd = window;
+    icon.uID = 1;
+    if (!add) return Shell_NotifyIconW(NIM_DELETE,&icon);
+    icon.uFlags = NIF_MESSAGE|NIF_ICON|NIF_TIP|NIF_SHOWTIP;
+    icon.uCallbackMessage = trayEvent;
+    icon.hIcon = LoadIconW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(1));
+    wcscpy_s(icon.szTip,tracking ? L"Lyra EQ · Camera on" : L"Lyra EQ");
+    if (!Shell_NotifyIconW(NIM_ADD,&icon)) return false;
+    icon.uVersion = NOTIFYICON_VERSION_4;
+    if (Shell_NotifyIconW(NIM_SETVERSION,&icon)) return true;
+    Shell_NotifyIconW(NIM_DELETE,&icon);
+    return false;
+}
+
+void showDesk(HWND window)
+{
+    ShowWindow(window,IsIconic(window) ? SW_RESTORE : SW_SHOW);
+    SetForegroundWindow(window);
+}
+
+void trayMenu(HWND window,POINT at)
+{
+    HMENU menu = CreatePopupMenu();
+    if (!menu) { showDesk(window); return; }
+    AppendMenuW(menu,MF_STRING,1,L"Open Lyra EQ");
+    SetMenuDefaultItem(menu,1,FALSE);
+    AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+    AppendMenuW(menu,MF_STRING,2,L"Quit Lyra EQ");
+    SetForegroundWindow(window);
+    const auto choice = TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON|TPM_NONOTIFY,
+                                      at.x,at.y,0,window,nullptr);
+    DestroyMenu(menu);
+    PostMessageW(window,WM_NULL,0,0);
+    if (choice==1) showDesk(window);
+    if (choice==2) PostMessageW(window,WM_CLOSE,live::quitDesk,0);
+}
+
 constexpr ui::Command<C> shortcuts[] = {
     {{C::Undo},L"Undo",{'Z',true}}, {{C::Redo},L"Redo",{'Y',true}},
     {{C::SaveEq},L"Save preset",{'S',true}}, {{C::OpenEq},L"Open preset",{'O',true}},
@@ -32,7 +75,30 @@ bool Desk::start(const fs::path& path,bool noSync,bool checkUpdates)
 
 LRESULT Desk::message(UINT msg, WPARAM wp, LPARAM lp)
 {
+    if (inTray && msg==taskbarCreated) {
+        if (!trayIcon(window,true,tracking.active())) showDesk(window);
+        return 0;
+    }
     switch (msg) {
+    case trayEvent:
+        if (inTray) {
+            switch (LOWORD(lp)) {
+            case NIN_SELECT: case NIN_KEYSELECT: showDesk(window); break;
+            case WM_CONTEXTMENU: trayMenu(window,{GET_X_LPARAM(wp),GET_Y_LPARAM(wp)}); break;
+            }
+        }
+        return 0;
+    case WM_SHOWWINDOW:
+        if (wp && inTray) {
+            inTray = false;
+            trayIcon(window,false);
+            SetTimer(window,1,16,nullptr);
+            refresh();
+        }
+        break;
+    case WM_DESTROY:
+        if (inTray) trayIcon(window,false);
+        break;
     case WM_NCHITTEST: {
         const auto p = pointer(lp,true);
         if (!IsZoomed(window)) {
@@ -43,6 +109,14 @@ LRESULT Desk::message(UINT msg, WPARAM wp, LPARAM lp)
         }
         return menu==C::None && p.y<62 && hitAt(p).id==C::None ? HTCAPTION : HTCLIENT;
     }
+    case WM_PAINT:
+        if (pressed && roomView && !mixerView && !advanced) {
+            // Continuous orbit/position paints outrank WM_TIMER. Queue a due
+            // tick so the live meter and pending audio edits advance between frames.
+            MSG timer;
+            PeekMessageW(&timer,window,WM_TIMER,WM_TIMER,PM_NOREMOVE);
+        }
+        break;
     case WM_TIMER: {
         if (wp!=1) break;
         const auto now = GetTickCount64();
@@ -53,7 +127,8 @@ LRESULT Desk::message(UINT msg, WPARAM wp, LPARAM lp)
         const bool active = installing || audio.updating(), tap = audio.tap, available = audio.available;
         const bool visible = animating();
         const bool devices = audio.tick(visible && !approximate);
-        mixerTick(devices);
+        routingTick(devices || inputs!=audio.inputRevision);
+        mixerTick();
         correctionTick();
         analysisTick();
         trackingTick();
@@ -73,6 +148,7 @@ LRESULT Desk::message(UINT msg, WPARAM wp, LPARAM lp)
             saveSession();
             updateAt = now+4500;
         }
+        if (inTray) return 0;
         const bool moving = !waves.empty(), sounding = waves.sounding();
         const int bpm = waves.bpm();
         if (devices || !visible || approximate || !audio.available) waves.clear();
@@ -104,7 +180,7 @@ LRESULT Desk::message(UINT msg, WPARAM wp, LPARAM lp)
             const Hit target = pressed.id == C::None ? hover : pressed;
             const auto id = target.id;
             auto cursor = id == C::None ? IDC_ARROW : id == C::Plot ? IDC_CROSS :
-                          id == C::Node || id == C::RoomPoint || id == C::Orbit || (pressed.id == C::Face && changed) ? IDC_SIZEALL :
+                          id == C::Node || id == C::RoomPoint || id == C::Orbit || id == C::AppRoute || (pressed.id == C::Face && changed) ? IDC_SIZEALL :
                           id == C::Aim || id == C::BeamEdge ? IDC_CROSS :
                           id == C::SearchField || id == C::Readout || (id==C::Dimension && target==editing) ? IDC_IBEAM :
                           id == C::Dimension ? (target.index == 2 ? IDC_SIZENS : IDC_SIZEWE) :
@@ -120,13 +196,12 @@ LRESULT Desk::message(UINT msg, WPARAM wp, LPARAM lp)
     case WM_KEYDOWN:
         if (editing.id!=C::None) sizeKey(wp);
         else if (advanced && page==0 && menu==C::None && correctionKey(wp)) return 0;
-        else if (menu==C::ProfileMenu && (wp==VK_UP || wp==VK_DOWN)) {
-            keyboard = true;
-            focus = {C::SetProfile,int(wp==VK_DOWN)};
+        else if (wp==VK_ESCAPE && pressed.id==C::AppRoute) {
+            releasePointer();
+            changed = false;
             refresh();
         }
         else if (wp==VK_ESCAPE) {
-            if (menu==C::ProfileMenu && keyboard) focus = {C::ProfileMenu};
             if (menu==C::None) advanced = mixerView = false;
             menu = C::None; toast.clear(); refresh();
         }
@@ -142,7 +217,7 @@ LRESULT Desk::message(UINT msg, WPARAM wp, LPARAM lp)
                 activate(focus);
             }
         } else if (keyboard && focus.id==C::AppVolume && (wp==VK_LEFT || wp==VK_RIGHT)) {
-            if (!audio.noSync && size_t(focus.index)<mixer.apps.size() && mixer.apps[focus.index].adjustable) {
+            if (mixerEnabled() && size_t(focus.index)<mixer.apps.size() && mixer.apps[focus.index].adjustable) {
                 const auto volume = mixer.apps[focus.index].volume;
                 mixer.volume(focus.index,std::clamp(volume+(wp==VK_LEFT ? -.01f : .01f),0.f,1.f));
                 refresh();
@@ -167,11 +242,34 @@ LRESULT Desk::message(UINT msg, WPARAM wp, LPARAM lp)
         if (!file.empty()) open(file);
         return 0;
     }
+    case WM_ENDSESSION:
+        if (!wp) return 0;
+        [[fallthrough]];
     case WM_CLOSE:
-        if (audio.installing()) { notify(L"Wait for output setup to finish before closing Desk."); return 0; }
+        if (msg==WM_CLOSE && (audio.installing() || routePhase==RoutePhase::Starting || routePhase==RoutePhase::Installing)) {
+            if (inTray) showDesk(window);
+            notify(L"Finish audio setup before closing Desk.");
+            return 0;
+        }
         finishSize(true);
         if (pending) apply();
         if (modified) saveSession();
+        if (msg==WM_CLOSE && wp!=live::quitDesk && !audio.noSync) {
+            if (inTray) return 0;
+            if (!trayIcon(window,true,tracking.active())) {
+                ShowWindow(window,SW_MINIMIZE);
+                return 0;
+            }
+            // Keep the controller, relay and mixer worker alive. Only the
+            // foreground meters and previews need the display refresh rate.
+            inTray = true;
+            waves.clear();
+            scheduleAnimation(false);
+            SetTimer(window,1,tracking.active() ? 30 : 100,nullptr);
+            ShowWindow(window,SW_HIDE);
+            return 0;
+        }
+        if (routePhase!=RoutePhase::Off) stopRouting(true);
         DestroyWindow(window);
         return 0;
     }
@@ -201,10 +299,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show)
     HANDLE singleton = CreateMutexW(nullptr,FALSE,noSync ? nullptr : L"Local\\LyraDesk.Controller");
     if (!singleton) return 1;
     if (!noSync && GetLastError()==ERROR_ALREADY_EXISTS) {
-        if (auto existing = FindWindowW(L"LyraDesk",nullptr)) {
-            if (IsIconic(existing)) ShowWindow(existing,SW_RESTORE);
-            SetForegroundWindow(existing);
-        }
+        if (auto existing = FindWindowW(L"LyraDesk",nullptr)) showDesk(existing);
         CloseHandle(singleton);
         return 0;
     }

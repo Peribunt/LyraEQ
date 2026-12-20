@@ -5,6 +5,7 @@
 #include "equalizer.h"
 #include "audio.h"
 #include "mixer.h"
+#include "routing_setup.h"
 #include "lyra_engine.h"
 #include "scene.h"
 #include "waves.h"
@@ -19,12 +20,14 @@
 namespace fs = std::filesystem;
 fs::path presetFolder();
 
+enum class RoutePhase { Off, Installing, Effects, Verify, Starting, Active };
+
 enum class Control {
     None, Minimize, Maximize, Close, PresetMenu, Preset, OpenEq, SaveEq, Undo, Redo,
     Power, Plot, Node, Add, Reset, Previous, Next, Enable, Remove, ShapeMenu, Shape,
     Frequency, Gain, Quality, Output, Width, Depth, Height, Wet, Order, Time, Temperature,
     Facing, Pitch, PosX, PosY, Elevation, BeamWidth, OriginalDb, RoomPreamp, Lowpass, SpeakerGain, InputGain, ResetInputGain, Dismiss, Original,
-    AddWoofer, BypassEq, AutoFace, ResetPlacement, Units, QMode, DeleteSaved, Advanced, Page, CorrectionAction, TrackingAction, AnalysisAction,
+    AddWoofer, BypassEq, AutoFace, AutoGain, ResetPlacement, Units, QMode, DeleteSaved, Advanced, Page, CorrectionAction, TrackingAction, AnalysisAction,
     Theme, CheckUpdate, Releases, BandList, SelectBand, WallMenu, AllWalls, CaptureDevice, Inputs,
     CameraMenu, SetCamera, SearchField, CorrectionLink, SavedPhones, UsePhone, DeletePhone, Listen,
     HeadsetMenu, SetHeadset,
@@ -32,8 +35,8 @@ enum class Control {
     CopyCurve, PasteCurve, Hold, Split, Library, LoadSaved, SetChannel, SaveAs,
     EqView, RoomView, RoomPower, RoomPoint, Inspector, AddSpeaker, RemoveSpeaker, Surface, Material, Polarity,
     Face, Orbit, Dimension, Readout, Projection, Reflections, MirrorPlacement, SelectSurface, Aim, BeamEdge, Radiation, WaveMode,
-    MixerView, ProfileMenu, SetProfile, EditProfile, Routing, RouteMusic, RouteMedia, RouteDevice, AppRoute, AppAuto, AppVolume,
-    AppMute, ProfileCorrection, ProfileTracking, WindowsMixer
+    MixerView, Routing, AppRoute, AppAuto, AppVolume,
+    AppMute, WindowsMixer
 };
 
 inline bool parameter(Control id) { return id >= Control::Frequency && id <= Control::InputGain; }
@@ -62,7 +65,18 @@ struct Room : SoundRoom {
     void copySpeaker(int dest,int src);
     void removeSpeaker(int index);
     std::wstring name;
+    // Custom presets can share a title with a factory room. History keeps
+    // their saved settings even if the file is renamed or removed.
+    std::shared_ptr<const Room> saved;
+    void markSaved(std::wstring title);
+    void loadOrigin(const std::string& source);
+    Room resetTarget() const;
     const SoundRoom* active() const { return enabled ? this : nullptr; }
+    bool trackFacing(float angle) {
+        if (!enabled || std::abs(std::remainder(angle-facing_deg,360.f))<=.02f) return false;
+        facing_deg = angle;
+        return true;
+    }
     float listenerBearing(int speaker) const;
     float aimOffset(int speaker) const;
     float listenerPitch(int speaker) const;
@@ -94,38 +108,45 @@ public:
 
 private:
     using Host = ui::Window<Control, Canvas>;
+    bool inTray = false;
+    bool visibleDesk() const { return !inTray && !IsIconic(window); }
     view::Indicator navigation, settingsTabs, inspectorTabs, measurementTabs, deviceTabs;
-    view::Tween powerKnob, roomKnob, outputArrow, correctionArrow, profileArrow, routingKnob;
+    view::Tween powerKnob, roomKnob, outputArrow, correctionArrow, routingKnob;
     Audio audio;
     Equalizer eq = Equalizer::preset(0);
     Room room = Room::preset(0);
     std::deque<Snapshot> undo, redo;
-    // The editor and its history swap as one unit. Editing never reroutes playback.
-    Equalizer otherEq = Equalizer::preset(4);
-    Room otherRoom = Room::preset(0);
-    std::deque<Snapshot> otherUndo, otherRedo;
+    // Preserve previously saved Media settings in desk.state, never in the shared editor.
+    Equalizer mediaEq = Equalizer::preset(4);
+    Room mediaRoom = Room::preset(0);
+    bool mediaCorrection = true, mediaTracking = false;
+    InputMonitor routingRelay;
+    std::future<lyra::routing::InstallResult> routingSetup;
+    bool routingAfterInstall = false;
+    RoutePhase routePhase = RoutePhase::Off;
+    std::wstring routeOutput, routeTarget, routeCapture, routeMusic;
+    ULONGLONG routeDeadline = 0, routeCheck = 0;
+    bool routingActive() const { return routePhase==RoutePhase::Active; }
+    bool hasRoutingPair() const { return routePhase!=RoutePhase::Off && !routeOutput.empty(); }
+    void startRouting(std::wstring_view outputId);
+    void stopRouting(bool closing);
+    void routingTick(bool devicesChanged);
     AppMixer mixer;
-    bool mixerView = false, routing = false, editingMedia = false;
-    bool musicCorrection = true, mediaCorrection = true, musicTracking = true, mediaTracking = false;
-    std::wstring musicGuid, mediaGuid, focusedApp;
+    bool mixerView = false;
+    bool mixerEnabled() const { return routingActive() && !audio.noSync; }
+    bool canArrangeApps() const { return mixerEnabled() || audio.noSync; }
+    std::wstring focusedApp;
     std::vector<std::wstring> simpleOutputs;
-    int mixerScroll[2]{}, routeScroll = 0;
+    int mixerScroll[2]{};
     Rect mixerDragTrack{};
-    void setRouting(bool enable);
-    void setRoute(Profile profile,int deviceIndex);
-    void switchProfile(bool media);
-    int routeIndex(bool media) const;
-    void monitorProfile();
-    void mixerTick(bool devicesChanged);
+    void mixerTick();
     void mixerPanel();
-    void mixerMenu();
     void mixerActivate(Hit hit);
     void mixerDown();
     void mixerMove(Point p);
     void mixerUp();
     void mixerWheel(float delta);
-    bool correctionEnabled() const { return editingMedia ? mediaCorrection : musicCorrection; }
-    bool followingHead() const { return tracking.active() && (editingMedia ? mediaTracking : musicTracking); }
+    bool followingHead() const { return room.enabled && tracking.active(); }
     void followPose(float angle);
     bool roomView = false;
     bool advanced = false, imperial = false;
@@ -184,7 +205,7 @@ private:
     void sizeChar(wchar_t ch);
     void finishSize(bool accept, bool keepInvalid = false);
     void drawSize(Rect r);
-    bool animating() const { return roomView && !advanced && !mixerView && reflections && !IsIconic(window); }
+    bool animating() const { return roomView && !advanced && !mixerView && reflections && visibleDesk(); }
     bool bypass = false;
     bool pending = false;
     bool split = true, modified = false;
@@ -198,8 +219,6 @@ private:
     bool copyText(std::wstring_view text);
     void outputBar(Rect bounds);
     void outputMenu();
-    Rect profileSelector{};
-    void profileMenu();
     std::vector<Equalizer> savedEq;
     std::vector<Room> savedRooms;
     ULONGLONG updateAt = 0, toastUntil = 0, wheelAt = 0;
@@ -249,7 +268,7 @@ private:
     void controls(Rect bounds);
     void roomPanel();
     void roomScene(float right);
-    void wavefronts(int speaker, float phase, float intensity);
+    void wavefronts(int speaker, float phase, float intensity, const LyraRoom& space, int selected);
     void coverage(int speaker);
     void roomLighting(int face, int material);
     void drawModel(int index, int mirrorFace = -1);

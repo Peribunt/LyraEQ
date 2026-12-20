@@ -7,12 +7,19 @@ portable app and `LyraEQ-Setup.exe` at the repository root. For prerequisites
 see [Desk controls](../README.md#lyra-desk-controls) and the
 [backend build](../backend/README.md).
 
-- Portable: keep `LyraEQ.exe`, `LyraEQBackend.dll`, `LyraLive.exe` and the
-  `studio/Models` folder together. This build uses the installed
-  Visual C++ x64 runtime.
+- Portable: keep `LyraEQ.exe`, `LyraEQBackend.dll`, `LyraLive.exe`,
+  `assets/routing/VBCABLE_Driver_Pack46.zip` and the `studio/Models` folder
+  together. This build uses the installed Visual C++ x64 runtime.
 - Installer: distribute `LyraEQ-Setup.exe`. It installs `LyraDesk.exe`, runtime
-  DLLs, the original backend, models, audio setup helper and uninstaller under
-  `%LOCALAPPDATA%\Programs\Lyra Desk`. Close Desk before updating.
+  DLLs, the original backend, models, the bundled VB-CABLE package, audio setup
+  helper and uninstaller under `%LOCALAPPDATA%\Programs\Lyra Desk`. Setup
+  closes the installed copy before an update or removal.
+- **X** and **Alt+F4** hide Desk in the Windows notification area. Audio
+  processing, app routing and any active head tracking continue. Click the
+  tray icon or reopen Desk to show the window. Right-click the icon and
+  choose **Quit Lyra EQ** to exit and release app routes.
+- App routing names the virtual cable **Lyra Music**. **Lyra Media** is a
+  mixer label; the physical playback device keeps its Windows name.
 - Device setup is separate. Select the output in Desk and choose **Set up…**
   to attach Equalizer APO. Device changes and driver removal require elevation
   and restart Windows Audio and its running dependent services. Finish calls

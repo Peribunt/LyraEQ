@@ -20,7 +20,8 @@ public:
     void releaseDevice() override;
     bool cameraFrame(Rect bounds, const unsigned char* data, UINT width, UINT height, UINT stride, bool flip);
     void clearCamera() { preview.reset(); }
-    void wave(const std::vector<Point>& points, float opacity);
+    void wave(const std::vector<Point>& points, Color color, float opacity, float softness);
+    void cone(const std::vector<Point>& outline, Point source, float radius, float opacity);
     void roomModel(Point center, int index, float angle, float tilt, float scale,
                    D2D1_VECTOR_3F light, float pitch, int mirror, Headphones style);
     void beginScene(float right,float bottom);
@@ -35,7 +36,7 @@ private:
     ui::Image preview;
     Ptr<ID2D1Image> screen;
     float screenDpi = 96;
-    Ptr<ID2D1RadialGradientBrush> radiance;
+    Ptr<ID2D1RadialGradientBrush> radiance, coverage;
     // Tangent-space light from left, right, top and bottom.
     std::vector<std::array<Ptr<ID2D1BitmapBrush1>,4>> finishes;
     struct Model {

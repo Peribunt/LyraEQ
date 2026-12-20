@@ -239,7 +239,7 @@ void Desk::trackingTick()
 {
     auto& t = tracking;
     const auto now = GetTickCount64();
-    const bool visible = advanced && page==1 && !IsIconic(window);
+    const bool visible = advanced && page==1 && visibleDesk();
     if (t.closing.valid() && t.closing.wait_for(std::chrono::seconds(0))==std::future_status::ready) {
         t.closing.get();
         if (visible) refresh();
@@ -295,16 +295,9 @@ void Desk::trackingTick()
 
 void Desk::followPose(float angle)
 {
-    const auto update = [angle](Room& target,bool follow) {
-        if (!follow || std::abs(std::remainder(angle-target.facing_deg,360.f))<=.02f) return false;
-        target.facing_deg = angle;
-        return true;
-    };
-    const bool music = update(editingMedia ? otherRoom : room,musicTracking);
-    const bool media = update(editingMedia ? room : otherRoom,mediaTracking && (routing || editingMedia));
-    if ((music && (editingMedia ? otherRoom : room).enabled) ||
-        (media && routing && (editingMedia ? room : otherRoom).enabled)) apply();
-    if ((editingMedia ? media : music) && !advanced && !mixerView && roomView) refresh();
+    if (!room.trackFacing(angle)) return;
+    apply();
+    if (!advanced && !mixerView && roomView) refresh();
 }
 
 void Desk::trackingSpace()
@@ -476,7 +469,7 @@ void Desk::trackingPanel()
     const bool valid = t.status==Status::Tracking;
     canvas.circle({x+25,163},4,valid ? white : t.status==Status::Off ? faint : warning);
     canvas.text(status,box(x+40,145,w-195,36),17,white,600);
-    canvas.text(t.active() && !followingHead() ? L"Off in Mixer" : room.enabled ? L"Room on" : L"Room off  /  Preview",
+    canvas.text(room.enabled ? L"Room on" : L"Room off  /  Preview",
                 box(x+w-155,145,135,36),13,soft,500,2);
     const float bottom = 128+h;
     const float info = x+w-215, span = x+w-info-16;

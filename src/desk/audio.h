@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
-#include "lyra_engine.h"
+#include "room_geometry.h"
+#include <array>
 #include "endpoints.h"
 #include <memory>
 
@@ -12,6 +13,43 @@ struct SoundRoom : LyraRoom {
     float originalDb = -6;
     float preampDb = 0;
     bool bypassEq = false;
+    std::array<bool,LYRA_MAX_SPEAKERS> autoGain{};
+
+    void copySource(int dest,const SoundRoom& from,int src)
+    {
+        speakers[dest] = from.speakers[src];
+        autoGain[dest] = from.autoGain[src];
+        aim.degrees[dest] = from.aim.degrees[src];
+        aim.pitch_deg[dest] = from.aim.pitch_deg[src];
+        aim.width_deg[dest] = from.aim.width_deg[src];
+    }
+    float distance(int i) const
+    {
+        const auto& s = speakers[i];
+        return std::hypot(s.x-listener_x,s.y-listener_y,s.z-float(acoustics::earHeight));
+    }
+    float speakerGain(int i) const
+    {
+        const float trim = speakers[i].gain_db;
+        if (!autoGain[i]) return trim;
+        // Invert head-centre spreading, not the difference between the ears.
+        return std::clamp(trim-20.f*float(std::log10(acoustics::directGain(distance(i)))),-24.f,24.f);
+    }
+    // The live and analysis publishers accept a level per source. Apply the
+    // beam at the listener after distance compensation, without changing trim.
+    float listenerGain(int i) const
+    {
+        const float gain = speakerGain(i);
+        if (!aim.width_deg[i] || woofer(i)) return gain;
+        const auto& s = speakers[i];
+        const double pressure = acoustics::Beam(aim,i).gain(listener_x-s.x,listener_y-s.y,
+            float(acoustics::earHeight)-s.z,distance(i));
+        return std::max(-24.f,gain+20.f*float(std::log10(pressure)));
+    }
+    bool allAutoGain() const
+    {
+        return std::all_of(autoGain.begin(),autoGain.begin()+speakerCount,[](bool on){ return on; });
+    }
 };
 
 // The audio service owns the running DSP. Desk publishes changes off the UI
@@ -20,15 +58,15 @@ class Audio : public Meter {
 public:
     Audio();
     ~Audio();
-    void apply(const Equalizer& eq, bool bypass, const SoundRoom* room,
-               const std::wstring& mediaGuid = {}, const Equalizer* mediaEq = nullptr,
-               const SoundRoom* mediaRoom = nullptr, bool musicCorrection = true, bool mediaCorrection = true);
-    void setOutputs(std::vector<std::wstring> guids);
+    void apply(const Equalizer& eq, bool bypass, const SoundRoom* room);
+    void setOutputs(std::vector<std::wstring> guids, bool appRouting = false);
     void scan();
     void watch(int index);
     void select(int index);
     void disconnect();
     void setup(int index,bool attach);
+    void setupRouting(const Endpoint& music,const Endpoint& output);
+    unsigned setupExit = 0;
     void setupInput(const std::wstring& guid,bool attach);
     void updateRoomDriver();
     void reloadCorrection();

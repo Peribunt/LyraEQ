@@ -151,14 +151,14 @@ void closeInstalledDesk(const fs::path& app)
 
         // Use Desk's normal save/close path. It can refuse during audio setup.
         DWORD owner = 0;
-        if (GetWindowThreadProcessId(window,&owner) && owner==pid && !PostMessageW(window,WM_CLOSE,0,0)) {
+        if (GetWindowThreadProcessId(window,&owner) && owner==pid && !PostMessageW(window,WM_CLOSE,live::quitDesk,0)) {
             const auto code = GetLastError();
             if (code!=ERROR_INVALID_WINDOW_HANDLE)
                 throw Failure(windowsError(L"Could not close Lyra Desk. Close it manually and retry.",code));
         }
         const auto wait = WaitForSingleObject(process,15000);
         if (wait==WAIT_TIMEOUT)
-            throw Failure(L"Lyra Desk is still running. Finish any audio setup, close Desk, then retry.");
+            throw Failure(L"Finish audio setup, then choose Quit Lyra EQ from the tray and retry.");
         if (wait==WAIT_FAILED) throw Failure(windowsError(L"Wait for Lyra Desk to close",GetLastError()));
         window = nullptr; // The previous window is gone. Check for other instances.
     }
@@ -250,7 +250,7 @@ void Package::deploy(bool removing, bool createDesktop, std::atomic<unsigned>& p
         if (!installed || !fs::is_regular_file(path) || (GetFileAttributesW(path.c_str())&FILE_ATTRIBUTE_REPARSE_POINT))
             throw Failure(L"An unrecognized file occupies the installation path. Setup left it unchanged.\n"+path.native());
     }
-    if (removing) closeInstalledDesk(directory/L"LyraDesk.exe");
+    if (installed) closeInstalledDesk(directory/L"LyraDesk.exe");
     for (const auto& file : files) {
         const auto path = directory/file.name;
         if (path.filename()==L"Uninstall.exe" || !fs::exists(path)) continue;

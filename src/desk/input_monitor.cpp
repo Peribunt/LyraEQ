@@ -43,7 +43,8 @@ void monitorSamples(float* dst, const float* src, UINT32 frames, UINT32 channels
     }
 }
 
-HRESULT listen(HANDLE stop, const std::wstring& input, const std::wstring& output, const std::atomic<float>& gain)
+HRESULT listen(HANDLE stop, const std::wstring& input, const std::wstring& output,
+               const std::atomic<float>& gain, std::atomic<bool>& running)
 {
     const HRESULT init = CoInitializeEx(nullptr,COINIT_MULTITHREADED);
     if (FAILED(init)) return init;
@@ -75,12 +76,15 @@ HRESULT listen(HANDLE stop, const std::wstring& input, const std::wstring& outpu
     HANDLE events[] = {stop,ready.value};
     if (WaitForSingleObject(stop,0)==WAIT_OBJECT_0) return S_OK;
     if (FAILED(hr=mic->Start())) return hr;
+    running = true;
     bool started=false;
     float current=gain.load(std::memory_order_relaxed);
     for (;;) {
         const DWORD wait=WaitForMultipleObjects(2,events,FALSE,2500);
         if (wait==WAIT_OBJECT_0) break;
-        if (wait!=WAIT_OBJECT_0+1) return wait==WAIT_TIMEOUT ? HRESULT_FROM_WIN32(ERROR_TIMEOUT) : HRESULT_FROM_WIN32(GetLastError());
+        // A virtual cable can be silent for minutes while no music is playing.
+        if (wait==WAIT_TIMEOUT) continue;
+        if (wait!=WAIT_OBJECT_0+1) return HRESULT_FROM_WIN32(GetLastError());
         for (;;) {
             BYTE* src=nullptr;
             UINT32 frames=0,queued=0;
@@ -117,6 +121,7 @@ HRESULT listen(HANDLE stop, const std::wstring& input, const std::wstring& outpu
 struct InputMonitor::Stream {
     Event stop;
     std::atomic<float> level;
+    std::atomic<bool> running{false};
     std::future<HRESULT> result;
     explicit Stream(float db) : level(amplitude(db)) {}
     ~Stream() { if (stop.value) SetEvent(stop.value); } // Future joins before the event closes.
@@ -131,7 +136,23 @@ void InputMonitor::start(const Endpoint& input, const Endpoint& output)
     stream = std::make_unique<Stream>(gain);
     inputId=input.id;
     outputId=output.id;
-    if (stream->stop.value) stream->result=std::async(std::launch::async,listen,stream->stop.value,inputId,outputId,std::cref(stream->level));
+    if (!stream->stop.value) return;
+    stream->result = std::async(std::launch::async,[s=stream.get(),in=inputId,out=outputId,cable=input.vb==VbRole::CableOutput] {
+        // A newly attached APO can invalidate the first WASAPI clients while
+        // Windows Audio finishes restarting. Reopen only the same cable pair.
+        const auto deadline = GetTickCount64()+5000;
+        for (;;) {
+            const auto hr = listen(s->stop.value,in,out,s->level,s->running);
+            s->running = false;
+            if (!cable || hr!=AUDCLNT_E_DEVICE_INVALIDATED || GetTickCount64()>=deadline) return hr;
+            if (WaitForSingleObject(s->stop.value,250)!=WAIT_TIMEOUT) return S_OK;
+        }
+    });
+}
+
+bool InputMonitor::running() const
+{
+    return stream && stream->running;
 }
 
 void InputMonitor::setGainDb(float db)

@@ -58,7 +58,7 @@ void Desk::header()
     for (int i=0;i<4;++i) {
         const auto r = ui::cell(box(tabs,9,pageWidth,44),i,4);
         tab(r,{pages[i]},titles[i],selected==pages[i],59,navigation);
-        if ((i==1 && room.enabled) || (i==2 && routing) || (i==3 && tracking.active() && !compact))
+        if ((i==1 && room.enabled) || (i==2 && routingActive()) || (i==3 && tracking.active() && !compact))
             canvas.circle({r.right-7,30},3,bypass && i==1 ? faint : accent);
     }
     const bool hot = toggle(compact ? box(x+86,11,57,40) : box(x-5,11,148,40),{C::Power},{x+95,20},powerKnob,!bypass);
@@ -302,7 +302,6 @@ void Desk::controls(Rect bounds)
 
 void Desk::popup()
 {
-    if (menu==C::RouteMusic || menu==C::RouteMedia) { mixerMenu(); return; }
     if (menu == C::Surface) { surfaceMenu(); return; }
     if (menu == C::WallMenu) { wallMenu(); return; }
     if (menu == C::HeadsetMenu) { headphoneMenu(); return; }
@@ -327,7 +326,6 @@ void Desk::popup()
     if (menu == C::Outputs || menu == C::Inputs) { outputMenu(); return; }
     if (menu == C::CameraMenu) { cameraMenu(); return; }
     if (menu == C::SavedPhones) { savedPhonesMenu(); return; }
-    if (menu == C::ProfileMenu) { profileMenu(); return; }
     if (menu == C::Library) { library(); return; }
     if (menu == C::Channel) {
         card(box(506,109,144,285));
@@ -359,7 +357,7 @@ void Desk::popup()
             id==C::SaveEq ? (roomView?L"Save room":L"Save EQ preset") :
             id==C::SaveAs ? L"Save as…" : id==C::Library ? L"Saved presets…" : id==C::CopyCurve ? L"Copy EQ config" : L"Paste curve";
         const bool selected = types ? (eq.current() && eq.current()->shape == i) :
-            (!file && (roomView ? !room.edited && room.name == label : !eq.edited && eq.name == label));
+            (!file && (roomView ? !room.saved && !room.edited && room.name == label : !eq.edited && eq.name == label));
         if (selected) canvas.circle({x+199,row+step/2},3.5f,white);
         canvas.text(label,box(x+18,row,171,step),14, selected || hot ? white : soft,500);
     }

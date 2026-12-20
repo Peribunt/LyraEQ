@@ -94,7 +94,8 @@ Profile mixer::automatic(View executable, View family)
         L"SpotifyAB.SpotifyMusic_zpdnekdrzrea0",L"AppleInc.AppleMusicWin_nzyj5cx40ttqa",L"AppleInc.iTunes_nzyj5cx40ttqa",
         L"AmazonMobileLLC.AmazonMusic_kc6t79cpj4tp0",L"WiMPMusic.27241E05630EA_kn85bz84x7te4",
         L"Deezer.62021768415AF_q7m17pa7q8kj0",L"Resolute.foobar2000modern_cg7j1awqsza28",
-        L"50072StevenMayall.MusicBee_kcr266et74avj",L"25018ArtemIzmaylov.AIMP_4hdg3aaevdv22"})) return Profile::Music;
+        L"50072StevenMayall.MusicBee_kcr266et74avj",L"25018ArtemIzmaylov.AIMP_4hdg3aaevdv22",
+        L"Microsoft.ZuneMusic_8wekyb3d8bbwe"})) return Profile::Music;
     if (oneOf(exe,{
         L"Spotify.exe",L"SpotifyWebHelper.exe",L"SpotifyHelper.exe",L"AppleMusic.exe",L"AppleMusicHelper.exe",
         L"TIDAL.exe",L"TIDALPlayer.exe",L"Amazon Music.exe",L"AmazonMusic.exe",L"Amazon Music Helper.exe",
@@ -104,7 +105,9 @@ Profile mixer::automatic(View executable, View family)
         L"Roon.exe",L"RoonServer.exe",L"RoonAppliance.exe",L"RoonBridge.exe",L"RAATServer.exe",L"Plexamp.exe",
         L"Dopamine.exe",L"Strawberry.exe",L"Clementine.exe",L"JRiver Media Center.exe",L"JRiver.exe",
         L"YouTube Music Desktop App.exe",L"YouTube Music Desktop.exe",L"YouTube Music.exe",L"YouTube-Music.exe",
-        L"YouTubeMusic.exe",L"YTMD.exe",L"YTMDesktop.exe",L"Pear Desktop.exe"})) return Profile::Music;
+        L"YouTubeMusic.exe",L"YTMD.exe",L"YTMDesktop.exe",L"Pear Desktop.exe",L"Music.UI.exe",
+        L"MediaMonkey.exe",L"MediaMonkey64.exe",L"mpd.exe",L"foobar2000-x64.exe",L"foobar2000-arm64.exe",
+        L"AIMP5.exe",L"Cider.exe",L"Feishin.exe",L"Tauon.exe",L"Audacious.exe",L"DeadBeef.exe"})) return Profile::Music;
     for (View prefix : {L"Media Center ",L"JRiver Media Center ",L"MediaCenter"}) {
         if (exe.size()<=prefix.size()+4 || !equal(exe.substr(0,prefix.size()),prefix) || !equal(exe.substr(exe.size()-4),L".exe")) continue;
         auto version = exe.substr(prefix.size(),exe.size()-prefix.size()-4);
@@ -154,13 +157,15 @@ bool mixer::Rules::assign(const Text& key, std::optional<Profile> profile)
 namespace {
 struct Config {
     std::vector<Text> devices;
-    Text normal, music, media;
+    Text normal, music, media, cable16;
     bool visible = false;
 
     bool disabled() const { return music.empty() && media.empty(); }
     bool contains(const Text& id) const { return std::find(devices.begin(),devices.end(),id)!=devices.end(); }
     bool enabled() const { return !equal(music,media) && contains(music) && contains(media); }
-    bool inScope(const Text& id) const { return id==normal || id==music || id==media; }
+    // The alternate VB-CABLE pin feeds the same capture but skips the Music
+    // room. Move its sessions to their assigned channel, never target it.
+    bool inScope(const Text& id) const { return id==normal || id==music || id==media || id==cable16; }
 };
 
 // Internal Windows.Media.Internal.AudioPolicyConfig ABI. Both IIDs have 19
@@ -273,7 +278,7 @@ public:
         if (!owned) {
             if (tracked && !manualChange) return L"Windows override";
             if (!current.empty() && !equal(current,endpoint(config.normal)) && !equal(current,endpoint(config.music)) &&
-                !equal(current,endpoint(config.media))) return L"Other output";
+                !equal(current,endpoint(config.media)) && !equal(current,endpoint(config.cable16))) return L"Other output";
         }
         const Text desired = endpoint(target);
         if (equal(current,desired) || (current.empty() && target==config.normal)) return nullptr;
@@ -303,6 +308,7 @@ public:
 // Core Audio objects on the MTA, not in an audio service callback or on the STA.
 struct Wake {
     HANDLE event = CreateEventW(nullptr,FALSE,FALSE,nullptr);
+    std::atomic<bool> reconnect{false};
     ~Wake() { if (event) CloseHandle(event); }
     void signal() const { SetEvent(event); }
 };
@@ -326,7 +332,13 @@ struct Changed final : RuntimeClass<RuntimeClassFlags<ClassicCom>,IAudioSessionE
     HRESULT notify() { dirty = true; wake->signal(); return S_OK; }
     HRESULT STDMETHODCALLTYPE OnSimpleVolumeChanged(float,BOOL,LPCGUID) override { return notify(); }
     HRESULT STDMETHODCALLTYPE OnStateChanged(AudioSessionState) override { return notify(); }
-    HRESULT STDMETHODCALLTYPE OnSessionDisconnected(AudioSessionDisconnectReason) override { disconnected = true; return notify(); }
+    HRESULT STDMETHODCALLTYPE OnSessionDisconnected(AudioSessionDisconnectReason reason) override
+    {
+        disconnected = true;
+        if (reason==DisconnectReasonDeviceRemoval || reason==DisconnectReasonServerShutdown ||
+            reason==DisconnectReasonFormatChanged) wake->reconnect = true;
+        return notify();
+    }
     HRESULT STDMETHODCALLTYPE OnDisplayNameChanged(LPCWSTR,LPCGUID) override { return S_OK; }
     HRESULT STDMETHODCALLTYPE OnIconPathChanged(LPCWSTR,LPCGUID) override { return S_OK; }
     HRESULT STDMETHODCALLTYPE OnChannelVolumeChanged(DWORD,float[],DWORD,LPCGUID) override { return S_OK; }
@@ -382,7 +394,10 @@ struct Session {
         View path(image,length);
         if (length>win && path[win]==L'\\' && equal(path.substr(0,win),View(windows,win))) return false;
         const auto exe = path.substr(path.find_last_of(L'\\')+1);
-        if (oneOf(exe,{L"msedgewebview2.exe",L"svchost.exe",L"audiodg.exe",L"dllhost.exe"})) return false;
+        // Never route another virtual mixer's render session back into CABLE Input.
+        if (oneOf(exe,{L"msedgewebview2.exe",L"svchost.exe",L"audiodg.exe",L"dllhost.exe",
+                       L"voicemeeter.exe",L"voicemeeter_x64.exe",L"voicemeeter8.exe",L"voicemeeter8x64.exe",
+                       L"voicemeeterpro.exe",L"voicemeeterpro_x64.exe",L"voicemeeter8x64_arm64.exe"})) return false;
         UINT32 size = UINT32(std::size(family));
         const auto status = GetPackageFamilyName(process,&size,family);
         if (status!=ERROR_SUCCESS && status!=APPMODEL_ERROR_NO_PACKAGE) return false;
@@ -655,6 +670,11 @@ struct AppMixer::State {
                 pending = false;
                 cmd = command;
             }
+            if (wake->reconnect.exchange(false)) {
+                catalog.outputs.clear();
+                catalog.devices.Reset();
+                configure = true;
+            }
             if (configure) catalog.configure(wake);
             catalog.refresh(cmd,configure);
             {
@@ -718,7 +738,11 @@ bool AppMixer::tick(const std::vector<Endpoint>& devices, const Text& musicId, c
         (normal==devices.end() ? !c.normal.empty() : normal->id!=c.normal) ||
         !std::equal(devices.begin(),devices.end(),c.devices.begin(),c.devices.end(),[](const Endpoint& e,const Text& id){ return e.id==id; })) {
         c.devices.clear();
-        for (const auto& device : devices) c.devices.push_back(device.id);
+        c.cable16.clear();
+        for (const auto& device : devices) {
+            c.devices.push_back(device.id);
+            if (device.vb==VbRole::Cable16) c.cable16 = device.id;
+        }
         if (normal!=devices.end()) c.normal = normal->id;
         else c.normal.clear();
         c.visible = visible;
@@ -733,6 +757,14 @@ bool AppMixer::tick(const std::vector<Endpoint>& devices, const Text& musicId, c
     if (std::equal(apps.begin(),apps.end(),s.latest.begin(),s.latest.end(),same)) return false;
     apps.swap(s.latest);
     return visible;
+}
+
+void AppMixer::releaseRoutes(const std::vector<Endpoint>& devices)
+{
+    tick(devices,{},{},false);
+    // State drains its pending configuration before joining the MTA.
+    state.reset();
+    apps.clear();
 }
 
 bool AppMixer::change(int index, std::optional<Profile> profile, std::optional<float> linear, bool toggle)

@@ -88,6 +88,18 @@ impl Transaction {
         Ok(Self(handle))
     }
 
+    #[cfg(test)]
+    pub(super) fn scratch_key(&self, name: &str) -> RegKey {
+        const HKCU: Hkey = 0x80000001u32 as i32 as isize;
+        let path = wide(&format!("Software\\Lyra-{name}-{}", std::process::id()));
+        let (mut key, mut disposition) = (0, 0);
+        assert_eq!(unsafe { RegCreateKeyTransactedW(HKCU, path.as_ptr(), 0, null_mut(), 0,
+            KEY_READ | KEY_WRITE, null_mut(), &mut key, &mut disposition, self.0, null_mut()) }, 0);
+        let key = RegKey(key);
+        assert_eq!(disposition, 1);
+        key
+    }
+
     fn try_commit(self) -> io::Result<()> {
         if unsafe { CommitTransaction(self.0) } == 0 { return Err(io::Error::last_os_error()); }
         Ok(())

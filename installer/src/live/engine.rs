@@ -309,8 +309,8 @@ impl Engine {
         Ok(())
     }
 
-    pub(super) fn enable(&self, device: Option<&AudioDevice>, plan: Change) -> Result<i32, String> {
-        if plan == Change::Keep && device.is_none() { return Ok(0); }
+    pub(super) fn enable(&self, setup: Setup<'_>, plan: Change) -> Result<i32, String> {
+        if plan == Change::Keep && matches!(setup, Setup::EngineOnly) { return Ok(0); }
         let (current, action) = Self::discover()?;
         if current != *self || action != plan {
             return Err("The Equalizer APO installation changed during confirmation. Please retry.".into());
@@ -327,11 +327,12 @@ impl Engine {
         let result = audio::with_stopped_audio(|| {
             let commit = || Transaction::update_output(|tx| {
                 self.configure_engine(tx, plan, backup.as_deref())?;
-                if let Some(device) = device {
-                    endpoints::attach(tx, device)
-                        .map_err(|error| format!("Configure {}:\\n{error}", device.name))?;
+                match setup {
+                    Setup::EngineOnly => Ok(()),
+                    Setup::Attach(device) => endpoints::attach(tx, device)
+                        .map_err(|error| format!("Configure {}:\n{error}", device.name)),
+                    Setup::Route { music, media } => endpoints::route(tx, music, media),
                 }
-                Ok(())
             });
             let mut register = || {
                 if self.registered { commit() }
@@ -346,7 +347,7 @@ impl Engine {
         if installing && remove_files { self.remove_files(); }
         if let Some(path) = backup {
             if result.is_ok() {
-                message_box(TITLE, &format!("Equalizer APO upgraded. The original installation was backed up to:\n{}", path.display()), false);
+                dialog("Equalizer APO upgraded", &format!("Backup:\n{}", path.display()), None, DialogTone::Info);
             } else {
                 return result.map_err(|e| format!("{e}\nOriginal Equalizer APO backup: {}", path.display()));
             }
@@ -387,7 +388,7 @@ fn stage_private_engine_without_attaching_a_device() {
         assert_eq!(fs::read(engine.driver.join(name)).unwrap(), bytes);
     }
     assert!(engine.config.join("config.txt").is_file());
-    assert_eq!(engine.enable(None, Change::Keep).unwrap(), 0);
+    assert_eq!(engine.enable(Setup::EngineOnly, Change::Keep).unwrap(), 0);
     assert!(!engine.remove_files());
     assert!(!engine.driver.exists());
     assert!(engine.config.join("config.txt").is_file());

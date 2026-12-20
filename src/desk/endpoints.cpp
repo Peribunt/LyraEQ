@@ -2,12 +2,15 @@
 #include "endpoints.h"
 
 #include <windows.h>
+#include <cfgmgr32.h>
 #include <objbase.h>
 #include <mmreg.h>
 #include <ks.h>
 #include <ksmedia.h>
 #include <initguid.h>
+#include <devpkey.h>
 #include <mmdeviceapi.h>
+#include <devicetopology.h>
 #include <functiondiscoverykeys_devpkey.h>
 #include <audioclient.h>
 #include <wrl/client.h>
@@ -23,6 +26,63 @@
 #include <optional>
 #include <thread>
 #include <utility>
+
+namespace {
+using Name = std::wstring_view;
+
+bool same(Name a, Name b)
+{
+    return a.size() == b.size() && !_wcsnicmp(a.data(), b.data(), a.size());
+}
+
+bool starts(Name text, Name prefix)
+{
+    return same(text.substr(0, prefix.size()), prefix);
+}
+
+Name unnumbered(Name adapter)
+{
+    // Windows can prefix another installation of the same adapter with "2- ".
+    const auto end = adapter.find_first_not_of(L"0123456789");
+    if (end && end != Name::npos && starts(adapter.substr(end), L"- ")) adapter.remove_prefix(end + 2);
+    return adapter;
+}
+}
+
+bool lyra::detail::legacyLyra(Name instance, Name product)
+{
+    constexpr Name music = L"USB\\VID_1209&PID_1E71\\", media = L"USB\\VID_1209&PID_1E72\\";
+    if (instance.size() <= music.size()) return false;
+    const auto serial = instance.substr(music.size());
+    return (starts(instance, music) && (same(serial, L"LyraMusic01") || same(product, L"Lyra Music"))) ||
+           (starts(instance, media) && (same(serial, L"LyraMedia01") || same(product, L"Lyra Media")));
+}
+
+VbRole lyra::detail::vbRole(bool capture, Name adapter, Name description, Name friendly, Name pin)
+{
+    // The configured friendly name is normally "endpoint (adapter)". Never
+    // let an edited label override an available adapter or driver pin name.
+    const auto split = friendly.rfind(L" (");
+    if (split != Name::npos && friendly.back() == L')') {
+        if (adapter.empty()) adapter = friendly.substr(split + 2, friendly.size() - split - 3);
+        friendly = friendly.substr(0, split);
+    }
+    adapter = unnumbered(adapter);
+    if (!starts(adapter, L"VB-Audio ")) return VbRole::Other;
+    Name label = description.empty() ? friendly : description;
+    // Some topologies only provide a generic connector name (e.g. "Line").
+    if (starts(pin, L"CABLE ") || starts(pin, L"Voicemeeter ")) label = pin;
+    if (same(adapter, L"VB-Audio Virtual Cable")) {
+        // One capture, but recent drivers expose a second "CABLE In 16 Ch" render.
+        if (capture) return VbRole::CableOutput;
+        if (same(label, L"CABLE In 16 Ch") || same(label, L"CABLE In 16ch")) return VbRole::Cable16;
+        if (same(label, L"CABLE Input") || same(label, L"Lyra Music")) return VbRole::CableInput;
+    }
+    if (!capture && (same(adapter, L"VB-Audio Voicemeeter AUX VAIO") ||
+        (same(adapter, L"VB-Audio Voicemeeter VAIO") && same(label, L"Voicemeeter AUX Input"))))
+        return VbRole::AuxInput;
+    return VbRole::Virtual;
+}
 
 namespace {
 using Microsoft::WRL::ComPtr;
@@ -50,7 +110,7 @@ std::wstring deviceId(IMMDevice* device)
 struct Property : PROPVARIANT {
     Property(IPropertyStore* store, REFPROPERTYKEY key) : PROPVARIANT{}
     {
-        store->GetValue(key, this);
+        if (store) store->GetValue(key, this);
     }
     ~Property() { PropVariantClear(this); }
 };
@@ -66,6 +126,67 @@ void describeFormat(Endpoint& endpoint, const WAVEFORMATEX& format)
 }
 
 bool assigned(const std::wstring& guid, bool& disabled, bool capture);
+bool needsCableRepair(const std::wstring& guid);
+bool ownsMediaLabel(const std::wstring& guid);
+
+VbRole adapterRole(IMMDevice* device, bool capture, Name card, Name label, Name friendly)
+{
+    const auto role = lyra::detail::vbRole(capture, card, label, friendly);
+    if (capture || role == VbRole::Other) return role;
+
+    // Get the adapter-side bridge pin, not the renameable MMDevice connector.
+    // This reads topology only, without starting an audio stream.
+    ComPtr<IDeviceTopology> topology;
+    ComPtr<IConnector> connector, bridge;
+    ComPtr<IPart> part;
+    wchar_t* pin = nullptr;
+    if (FAILED(device->Activate(__uuidof(IDeviceTopology), CLSCTX_ALL, nullptr, &topology)) ||
+        FAILED(topology->GetConnector(0, &connector)) || FAILED(connector->GetConnectedTo(&bridge)) ||
+        FAILED(bridge.As(&part)) || FAILED(part->GetName(&pin)) || !pin) return role;
+    const auto fromPin = lyra::detail::vbRole(false, card, label, friendly, pin);
+    CoTaskMemFree(pin);
+    return fromPin;
+}
+
+Name nodeProperty(DEVINST node, const DEVPROPKEY& key, wchar_t (&buffer)[256])
+{
+    ULONG bytes = sizeof buffer;
+    DEVPROPTYPE type;
+    if (CM_Get_DevNode_PropertyW(node, &key, &type, reinterpret_cast<PBYTE>(buffer), &bytes, 0) != CR_SUCCESS ||
+        type != DEVPROP_TYPE_STRING) return {};
+    return buffer;
+}
+
+VbRole deviceRole(IMMDevice* device, IPropertyStore* store, const Endpoint& endpoint, bool capture, Name label)
+{
+    Property adapter(store, PKEY_DeviceInterface_FriendlyName);
+    Name card = adapter.vt == VT_LPWSTR ? adapter.pwszVal : L"";
+    if (starts(unnumbered(card), L"VB-Audio ")) return adapterRole(device, capture, card, label, endpoint.name);
+
+    // Recover missing MMDevice adapter names and walk past composite USB
+    // interfaces to exclude legacy Lyra devices from the physical A1 list.
+    std::wstring instance = L"SWD\\MMDEVAPI\\" + endpoint.id;
+    DEVINST node;
+    wchar_t parentName[256];
+    if (CM_Locate_DevNodeW(&node, instance.data(), CM_LOCATE_DEVNODE_NORMAL) == CR_SUCCESS) {
+        for (int level = 0; level < 5; ++level) {
+            DEVINST parent;
+            wchar_t path[MAX_DEVICE_ID_LEN];
+            if (CM_Get_Parent(&parent, node, 0) != CR_SUCCESS ||
+                CM_Get_Device_IDW(parent, path, MAX_DEVICE_ID_LEN, 0) != CR_SUCCESS) break;
+            node = parent;
+            if (!level) {
+                const auto name = nodeProperty(node, DEVPKEY_Device_DeviceDesc, parentName);
+                if (card.empty() || starts(name, L"VB-Audio ")) card = name;
+            }
+            if (!starts(path, L"USB\\VID_1209&PID_")) continue;
+            wchar_t product[256];
+            if (lyra::detail::legacyLyra(path, nodeProperty(node, DEVPKEY_Device_BusReportedDeviceDesc, product)))
+                return VbRole::Virtual;
+        }
+    }
+    return adapterRole(device, capture, card, label, endpoint.name);
+}
 
 void describe(IMMDevice* device, Endpoint& endpoint, bool installed, bool capture)
 {
@@ -90,7 +211,14 @@ void describe(IMMDevice* device, Endpoint& endpoint, bool installed, bool captur
     const bool configured = installed && assigned(endpoint.guid,endpoint.effectsOff,capture);
     endpoint.effectsOff &= configured;
     endpoint.attached = configured && !endpoint.effectsOff;
+    Property connection(store.Get(), PKEY_Device_DeviceDesc);
+    const Name label = connection.vt==VT_LPWSTR ? connection.pwszVal : L"";
+    endpoint.vb = deviceRole(device, store.Get(), endpoint, capture, label);
     if (capture) return; // Don't activate the microphone until Listen is selected.
+    if (endpoint.attached && endpoint.vb==VbRole::CableInput)
+        endpoint.needsCableRepair = needsCableRepair(endpoint.guid);
+    endpoint.needsNameUpdate = (endpoint.vb==VbRole::CableInput && !same(label,L"Lyra Music")) ||
+                               (endpoint.physical() && label==L"Lyra Media" && ownsMediaLabel(endpoint.guid));
 
     ComPtr<IAudioClient> client;
     WAVEFORMATEX* format = nullptr;
@@ -127,6 +255,34 @@ bool registered()
     for (const auto* clsid : {preMix, postMix}) {
         if (!Key(std::wstring(L"SOFTWARE\\Classes\\AudioEngine\\AudioProcessingObjects\\") + clsid).handle ||
             !Key(std::wstring(L"SOFTWARE\\Classes\\CLSID\\") + clsid).handle) return false;
+    }
+    return true;
+}
+
+bool ownsMediaLabel(const std::wstring& guid)
+{
+    Key backup(L"SOFTWARE\\LyraDeskAudio\\"+guid);
+    wchar_t label[32];
+    DWORD size = sizeof label;
+    return backup.handle && RegGetValueW(backup.handle,nullptr,L"After:ConnectionName",RRF_RT_REG_SZ,
+                                        nullptr,label,&size)==ERROR_SUCCESS && !wcscmp(label,L"Lyra Media");
+}
+
+// Match the old Desk-owned cable layout only. Device Selector installations
+// and pre-existing driver effects do not belong to Desk.
+bool needsCableRepair(const std::wstring& guid)
+{
+    Key backup(L"SOFTWARE\\LyraDeskAudio\\"+guid);
+    if (!backup.handle) return false;
+    constexpr wchar_t after[] = L"After:{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},7";
+    wchar_t value[64];
+    DWORD size = sizeof value;
+    if (RegGetValueW(backup.handle,nullptr,after,RRF_RT_REG_SZ,nullptr,value,&size)!=ERROR_SUCCESS ||
+        _wcsicmp(value,postMix)) return false;
+    wchar_t before[] = L"Before:{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},0";
+    for (auto slot : {L'1',L'2',L'5',L'6',L'7'}) {
+        before[std::size(before)-2] = slot;
+        if (RegQueryValueExW(backup.handle,before,nullptr,nullptr,nullptr,nullptr)!=ERROR_FILE_NOT_FOUND) return false;
     }
     return true;
 }
@@ -319,6 +475,62 @@ std::vector<Endpoint> endpoints(IMMDeviceEnumerator* devices, EDataFlow flow, bo
     return result;
 }
 
+}
+
+bool AudioDefaults::capture()
+{
+    Apartment com;
+    ComPtr<IMMDeviceEnumerator> devices;
+    if (FAILED(com.hr) || FAILED(enumerate(devices))) return false;
+    for (auto flow : {eRender,eCapture}) {
+        for (auto role : {eConsole,eMultimedia,eCommunications}) {
+            ComPtr<IMMDevice> device;
+            const auto hr = devices->GetDefaultAudioEndpoint(flow,role,&device);
+            if (hr==E_NOTFOUND) continue;
+            if (FAILED(hr)) return false;
+            ids[flow][role] = deviceId(device.Get());
+            if (ids[flow][role].empty()) return false;
+        }
+    }
+    return true;
+}
+
+bool AudioDefaults::restoreAfterCableInstall(const Endpoints& active) const
+{
+    // IPolicyConfig has ten methods after IUnknown before SetDefaultEndpoint.
+    struct __declspec(uuid("F8679F50-850A-41CF-9C72-430F290290C8")) Policy : IUnknown {
+        virtual void STDMETHODCALLTYPE slot03() = 0; virtual void STDMETHODCALLTYPE slot04() = 0;
+        virtual void STDMETHODCALLTYPE slot05() = 0; virtual void STDMETHODCALLTYPE slot06() = 0;
+        virtual void STDMETHODCALLTYPE slot07() = 0; virtual void STDMETHODCALLTYPE slot08() = 0;
+        virtual void STDMETHODCALLTYPE slot09() = 0; virtual void STDMETHODCALLTYPE slot10() = 0;
+        virtual void STDMETHODCALLTYPE slot11() = 0; virtual void STDMETHODCALLTYPE slot12() = 0;
+        virtual HRESULT STDMETHODCALLTYPE SetDefaultEndpoint(LPCWSTR,ERole) = 0;
+    };
+    constexpr CLSID client{0x870af99c,0x171d,0x4f9e,{0xaf,0x0d,0xe6,0x3d,0xf4,0x0c,0x2b,0xc9}};
+    // Read all roles before writing any: Windows can couple console and media.
+    Apartment com;
+    AudioDefaults current;
+    if (FAILED(com.hr) || !current.capture()) return false;
+    ComPtr<Policy> policy;
+    bool restored = true;
+    for (auto flow : {eRender,eCapture}) {
+        const auto& list = flow==eRender ? active.playback : active.inputs;
+        for (auto role : {eConsole,eMultimedia,eCommunications}) {
+            const auto& previous = ids[flow][role];
+            const auto& now = current.ids[flow][role];
+            if (previous.empty() || same(previous,now)) continue;
+            const auto cable = std::find_if(list.begin(),list.end(),[&](const Endpoint& d){ return same(d.id,now); });
+            if (cable==list.end() || (cable->vb!=VbRole::CableInput && cable->vb!=VbRole::Cable16 &&
+                                      cable->vb!=VbRole::CableOutput)) continue;
+            if (std::none_of(list.begin(),list.end(),[&](const Endpoint& d){ return same(d.id,previous); })) {
+                restored = false;
+                continue;
+            }
+            if (!policy && FAILED(CoCreateInstance(client,nullptr,CLSCTX_ALL,IID_PPV_ARGS(&policy)))) return false;
+            if (FAILED(policy->SetDefaultEndpoint(previous.c_str(),role))) restored = false;
+        }
+    }
+    return restored;
 }
 
 Endpoints scanEndpoints()

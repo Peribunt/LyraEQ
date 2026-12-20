@@ -104,6 +104,81 @@ std::string playback(const std::string& config,const Endpoint& output)
     return chain;
 }
 
+bool once(const std::string& text,const char* token)
+{
+    const auto pos = text.find(token);
+    return pos!=std::string::npos && text.rfind(token)==pos;
+}
+
+void checkRouted(Circuit& circuit,const fs::path& dir,const Endpoint& cable,const Endpoint& output,
+                 const Equalizer& eq,SoundRoom room)
+{
+    room.original = true;
+    room.originalDb = -7.5f;
+    room.bypassEq = true;
+    const auto routed = [&](const SoundRoom* active,bool correction = true) {
+        return circuit.buildRouted(dir,cable,output,eq,false,active,correction);
+    };
+    require(circuit.buildRouted(dir,cable,output,eq,true,&room,true).empty(),"Routed bypass leaked filters");
+    const auto config = routed(&room);
+    const auto music = playback(config,cable), physical = playback(config,output);
+    const auto none = std::string::npos;
+    require(once(music,"DynamicConvolution:") && music.find("LyraEQRoom -7.5\r\n")!=none &&
+            music.find("Preamp:")==none && music.find("Fc 1300 Hz")==none && music.find("GraphicEQ:")==none &&
+            music.find("Copy:")==none && music.find("Headphone correction")==none,
+            "Music must mix the original in Room without EQ or correction");
+    require(once(physical,"Preamp: -6") && once(physical,"Fc 1300 Hz") && once(physical,"Preamp: -11") &&
+            physical.find("Fc 1300 Hz")<physical.find("Preamp: -11") && physical.find("DynamicConvolution:")==none,
+            "Shared output must apply EQ then correction exactly once");
+    const auto normal = circuit.build(dir,{output},eq,false,nullptr);
+    require(physical==playback(normal,output) && routed(nullptr)==normal,
+            "Disabling Room changed shared EQ or left processing on Music");
+    room.bypassEq = false;
+    require(routed(&room)==config,"Room EQ bypass changed the downstream mix");
+    auto filter = roomFilter(music);
+    filter->initialize(48000,256,{L"L",L"R"});
+    const auto initial = arrival(*filter);
+    room.listener_x = 6;
+    const auto uncorrected = routed(&room,false);
+    require(playback(uncorrected,cable)==music && arrival(*filter)>initial+150,
+            "Routed Room did not follow the live Music mapping");
+    require(playback(uncorrected,output)==playback(circuit.build(dir,{output},eq,false,nullptr,{},nullptr,nullptr,false),output),
+            "Disabling correction changed shared EQ or retained correction");
+    room.original = false;
+    room.bypassEq = true;
+    room.mix = .5f;
+    const auto mix = routed(&room);
+    float trim;
+    std::ifstream params(dir/L"LyraEQ"/L"room-params-v2.bin",std::ios::binary);
+    require(params.seekg(12).read(reinterpret_cast<char*>(&trim),sizeof trim) &&
+            std::abs(trim-room.preampDb+6.0206f)<.001f &&
+            playback(mix,cable).find("DynamicConvolution: LyraEQRoom -6.0")!=none && playback(mix,output)==physical,
+            "Routed crossfade lost Room trim, dry gain or shared EQ");
+    room.mix = 0;
+    require(routed(&room)==normal,"Zero Room mix did not leave only the shared output chain");
+    room.mix = 1;
+    room.listener_x = 2;
+    room.listener_y = 1;
+    room.speakers[0] = {2,1,1.2f,-3,1};
+    room.autoGain[0] = true;
+    auto publishedGain = [&] {
+        routed(&room);
+        float gain;
+        std::ifstream file(dir/L"LyraEQ"/L"room-params-v2.bin",std::ios::binary);
+        require(bool(file.seekg(64).read(reinterpret_cast<char*>(&gain),sizeof gain)),"Missing speaker gain");
+        return gain;
+    };
+    const float close = publishedGain();
+    require(std::abs(close+19.902f)<.01f,"Coincident speaker did not use the near-field limit");
+    room.speakers[0].z = 2.2f;
+    const float raised = publishedGain();
+    require(std::abs(raised-close-6.0206f)<.001f,"Height did not compensate the doubled distance");
+    room.listener_x = 4;
+    require(publishedGain()>raised+6,"Moving the listener did not recompute speaker gain");
+    room.autoGain[0] = false;
+    require(publishedGain()==-3,"Distance compensation overwrote manual trim");
+}
+
 void checkProfiles(const fs::path& dir,const Endpoint& a,const Endpoint& b,const Endpoint& noFront,
                    const Equalizer& eq,SoundRoom room)
 {
@@ -138,13 +213,10 @@ void checkProfiles(const fs::path& dir,const Endpoint& a,const Endpoint& b,const
     const auto alone = circuit.build(dir,{b},eq,false,&room,b.guid,&mediaEq,&media);
     require(!fs::exists(musicFile) && fs::exists(mediaFile) && alone.find("Fc 1300 Hz")==none &&
             alone.find("Fc 3200 Hz")!=none,"Media alone activated Music");
+    checkRouted(circuit,dir,a,b,eq,room);
     const auto both = [&] { return circuit.build(dir,selected,eq,false,&room,b.guid,&mediaEq,&media,true,false); };
     const auto config = both();
     const auto musicChain = playback(config,a), mediaChain = playback(config,b), plain = playback(config,noFront);
-    const auto once = [](const std::string& text,const char* token) {
-        const auto pos = text.find(token);
-        return pos!=std::string::npos && text.rfind(token)==pos;
-    };
     require(once(musicChain,"Fc 1300 Hz") && once(musicChain,"DynamicConvolution: LyraEQRoom\r\n") &&
             musicChain.find("Fc 3200 Hz")==none && once(musicChain,"Preamp: -11") &&
             musicChain.find("Preamp: -11")>musicChain.find("DynamicConvolution:"),"Music received the wrong chain");
@@ -171,10 +243,68 @@ void checkProfiles(const fs::path& dir,const Endpoint& a,const Endpoint& b,const
     const auto swapped = circuit.build(dir,selected,eq,false,nullptr,b.guid,&mediaEq,&media,false,true);
     require(playback(swapped,a).find("Preamp: -11")==none && playback(swapped,a).find("DynamicConvolution:")==none &&
             once(playback(swapped,b),"Preamp: -11"),"Profile correction toggles were coupled");
+    const auto first = circuit.buildRouted(dir,a,b,eq,false,&room,true);
+    const auto second = circuit.buildRouted(dir,a,noFront,eq,false,&room,true);
+    require(playback(second,b).empty() && playback(second,noFront)==playback(first,b) &&
+            once(playback(second,noFront),"Preamp: -11") && playback(second,a)==playback(first,a),
+            "Switching physical outputs lost the shared correction or changed the Music path");
     live::writeAtomic(dir/L"headphone-correction.json","null");
     circuit.reloadCorrection(dir);
+    const auto off = circuit.buildRouted(dir,a,noFront,eq,false,&room,true);
+    require(off.find("Preamp: -11")==none && once(playback(off,noFront),"Fc 1300 Hz") &&
+            playback(off,a)==playback(second,a),"None must clear only the shared headphone correction");
     require(circuit.build(dir,selected,eq,false,&room,b.guid,&mediaEq,&media).find("Preamp: -11")==none,
             "Cleared correction remained active on a profile");
+}
+
+// Keep one processor running: a listener move must update the existing map,
+// not just change the impulse produced after reloading the filter.
+void checkListenerMotion(Circuit& circuit,const fs::path& data,const Endpoint& output,const Equalizer& eq)
+{
+    SoundRoom room{};
+    lyra_room_defaults(&room);
+    room.order = 0;
+    room.speakerCount = 1;
+    room.speakers[0] = {2,2,1.2f,0,1};
+    room.listener_x = 1;
+    room.listener_y = 2;
+    auto publish = [&] { return circuit.build(data,{output},eq,false,&room); };
+    const auto config = publish();
+    auto filter = roomFilter(config);
+    filter->initialize(48000,256,{L"L",L"R"});
+    auto response = [&] {
+        require(publish()==config,"Listener movement reloaded the filter");
+        std::array<double,2> energy{};
+        std::array<float,256> left{},right{};
+        float* channels[]{left.data(),right.data()};
+        for (int i=-70;i<4;++i) {
+            left.fill(0);
+            right.fill(0);
+            if (!i) left[0] = right[0] = .1f;
+            filter->process(channels,channels,256);
+            if (i>=0) for (int ear=0;ear<2;++ear)
+                for (int k=0;k<256;++k) energy[ear] += channels[ear][k]*channels[ear][k];
+        }
+        return energy;
+    };
+    const auto fromRight = response();
+    room.listener_x = 3;
+    const auto fromLeft = response();
+    require(fromRight[1]>fromRight[0]*1.1 && fromLeft[0]>fromLeft[1]*1.1,
+            "Walking across a fixed speaker did not reverse the louder ear");
+    room.listener_x = 2;
+    room.speakers[0].x = 1;
+    const auto inverse = response();
+    for (int ear=0;ear<2;++ear)
+        require(std::abs(inverse[ear]-fromLeft[ear])<.01*fromLeft[ear],"Equivalent source and listener moves disagree");
+    room.speakers[0].x = 2;
+    room.aim.degrees[0] = 90;
+    room.aim.width_deg[0] = 90;
+    room.listener_x = 3;
+    const auto onAxis = response();
+    room.listener_x = 1;
+    const auto behind = response();
+    require(onAxis[0]>behind[1]*30,"Walking behind a directional speaker did not attenuate the source");
 }
 
 void checkLayout(Circuit& circuit, const fs::path& data, const Endpoint& output, const Equalizer& eq)
@@ -373,6 +503,7 @@ void run()
     require(circuit.build(dir,selected,eq,false,&room)==mix,"Preview geometry changed the dry mix command");
     checkSurfaces(circuit,dir,a,eq);
     checkLayout(circuit,dir,a,eq);
+    checkListenerMotion(circuit,dir,a,eq);
     room.material[LYRA_LEFT] = LYRA_CORK;
     const auto cork = circuit.build(dir,selected,eq,false,&room);
     require(cork.find("DynamicConvolution: LyraEQRoom -6.0 ")!=std::string::npos,"Material lost dry mix");

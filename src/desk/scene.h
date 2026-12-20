@@ -2,6 +2,7 @@
 #pragma once
 #include "canvas.h"
 #include "lyra_engine.h"
+#include <algorithm>
 #include <array>
 
 // Parallelograms retain their own surface coordinates in the axonometric view.
@@ -15,8 +16,10 @@ struct Quad {
 };
 
 struct BeamAxes {
-    Point forward, right, up;
-    Point coordinates(Point offset) const;
+    Point forward, side; // Orthonormal screen basis.
+    float projection;    // Projected length of a unit acoustic axis.
+    Point edge(float half, float sign) const;
+    float width(Point offset) const;
 };
 
 struct RoomCamera {
@@ -38,6 +41,8 @@ struct RoomCamera {
     }
     Point project(float x, float y, float z) const;
     Point floorDelta(Point delta) const;
-    BeamAxes beamAxes(const LyraAim3D& aim, int speaker) const;
+    float listenerDepth() const;
+    BeamAxes beamAxes(float degrees, float pitch) const;
+    float beamSpan() const { return (std::max)(1.45f*scale,64.f); }
     int pick(Point p) const;
 };

@@ -23,10 +23,15 @@ enum Action { Overview, Bands, Paths, Measure, Compute, Click, Noise, Sweep, Sto
 // are applied to the cached impulse when rendering, never baked into it.
 bool sameRoom(const SoundRoom& a,const SoundRoom& b,bool tracking)
 {
+    if (a.speakerCount!=b.speakerCount || a.wooferCount!=b.wooferCount) return false;
+    for (int i=0;i<a.mains();++i) {
+        if (a.aim.width_deg[i]!=b.aim.width_deg[i]) return false;
+        if (a.aim.width_deg[i] && (a.aim.degrees[i]!=b.aim.degrees[i] || a.aim.pitch_deg[i]!=b.aim.pitch_deg[i])) return false;
+    }
     return a.width==b.width && a.depth==b.depth && a.height==b.height && a.temperature_c==b.temperature_c &&
         a.order==b.order && a.max_time_ms==b.max_time_ms && (tracking || a.facing_deg==b.facing_deg) &&
-        a.listener_x==b.listener_x && a.listener_y==b.listener_y && a.speakerCount==b.speakerCount &&
-        a.wooferCount==b.wooferCount && a.wooferLowpassHz==b.wooferLowpassHz &&
+        a.listener_x==b.listener_x && a.listener_y==b.listener_y && a.wooferLowpassHz==b.wooferLowpassHz &&
+        std::equal(a.autoGain.begin(),a.autoGain.begin()+a.speakerCount,b.autoGain.begin()) &&
         std::equal(std::begin(a.material),std::end(a.material),b.material) &&
         std::equal(a.speakers,a.speakers+a.speakerCount,b.speakers,[](const LyraSpeaker& l,const LyraSpeaker& r) {
             return l.x==r.x && l.y==r.y && l.z==r.z && l.gain_db==r.gain_db && l.polarity==r.polarity;
@@ -55,7 +60,7 @@ std::unique_ptr<Metrics> measure(SoundRoom room)
     // can count full-range sources too. Studio always expects two base slots.
     const bool mono = room.speakerCount==1;
     if (mono) {
-        room.speakers[1] = room.speakers[0];
+        room.copySource(1,room,0);
         room.speakerCount = 2;
     }
     room.wooferCount = room.speakerCount-2;
@@ -148,8 +153,8 @@ std::shared_ptr<Response> synthesize(const SoundRoom& room,int source)
         const bool woofer = i>=room.mains();
         single.wooferCount = woofer ? 1 : 0;
         single.speakerCount = 2+single.wooferCount;
-        single.speakers[1] = room.speakers[0];
-        single.speakers[woofer?2:0] = room.speakers[i];
+        single.copySource(1,room,0);
+        single.copySource(woofer?2:0,room,i);
         addImpulse(*ir,single,woofer?2:0,!combine);
     }
     Frame peaks{};
@@ -531,8 +536,10 @@ void Desk::analysisAction(int index)
         // while live tracking continues to move the room's audio listener.
         SoundRoom renderRoom = room;
         renderRoom.facing_deg = state.snapshot.facing_deg;
+        // The default output already applies the shared chain to preview playback.
+        const bool outputFilters = play && routingActive();
         state.job = std::async(std::launch::async,render,index,std::move(renderRoom),state.source,
-            play && !bypass ? eq : Equalizer{},bypass || !correctionEnabled(),std::move(path),state.ir);
+            play && !bypass && !outputFilters ? eq : Equalizer{},bypass || outputFilters,std::move(path),state.ir);
         state.pendingPlay = play;
     } catch (const winrt::hresult_error& e) { notify(e.message().c_str()); }
     catch (const std::exception& e) { notify(winrt::to_hstring(e.what()).c_str()); }
@@ -543,7 +550,7 @@ void Desk::analysisTick()
 {
     if (!analysis.state) return;
     auto& state = *analysis.state;
-    const bool visible = advanced && page==2;
+    const bool visible = advanced && page==2 && visibleDesk();
     if ((!visible && (state.output || state.pendingPlay)) || (state.output && (state.buffer.dwFlags&WHDR_DONE))) {
         state.stop();
         state.status.clear();
@@ -586,7 +593,7 @@ void Desk::analysisPanel()
         canvas.text(number(L"Analysis pose: %+.1f°",state.snapshot.facing_deg),{346,128,end-135,158},13,soft,500,2);
         button(end-120,128,120,Measure,L"Update pose",!busy);
     } else {
-        canvas.text(L"Studio model   ·   Approximate ears, omnidirectional sources and standard material profiles",
+        canvas.text(L"Studio model   ·   Approximate ears, listener-relative levels and standard material profiles",
             {346,128,end,158},12,muted,400,2);
     }
     if (!state.metrics || changedRoom) {
@@ -678,7 +685,7 @@ void Desk::analysisPanel()
     const Mix mix(room);
     const auto routing = std::wstring(L"Preview   ·   ")+(mix.wet>0?number(L"Room %+.1f dB",20*std::log10(mix.wet)):L"Room muted")+
         (mix.dry>0?number(L"   ·   Original %+.1f dB",20*std::log10(mix.dry)):L"   ·   Original off")+
-        (bypass?L"   ·   EQ and correction bypassed":room.bypassEq?L"   ·   EQ on original only":L"   ·   EQ on");
+        (bypass?L"   ·   EQ and correction bypassed":routingActive()?L"   ·   Shared EQ":room.bypassEq?L"   ·   EQ on original only":L"   ·   EQ on");
     canvas.text(routing,box(42,footer+68,w-28,21),12,soft,400);
     const auto hint = bypass ? L"WAV   ·   Stereo float32, uncorrected impulse only" :
         L"WAV   ·   Stereo float32 impulse with active headphone correction, without mix or main EQ";

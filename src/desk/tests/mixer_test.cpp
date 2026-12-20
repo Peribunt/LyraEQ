@@ -25,10 +25,12 @@ void classification()
         L"Deezer.exe",L"Qobuz.exe",L"foobar2000.exe",L"MusicBee.exe",L"AIMP.exe",L"Winamp.exe",L"iTunes.exe",
         L"Audirvana Studio.exe",L"Roon.exe",L"RAATServer.exe",L"Plexamp.exe",L"Dopamine.exe",L"Strawberry.exe",
         L"Clementine.exe",L"Media Center 29.exe",L"JRiver Media Center 32.EXE",L"YouTube Music Desktop App.exe",
-        L"YouTube-Music.exe",L"YTMDesktop.exe",L"SpotifyWebHelper.exe",L"AppleMusicHelper.exe"})
+        L"YouTube-Music.exe",L"YTMDesktop.exe",L"SpotifyWebHelper.exe",L"AppleMusicHelper.exe",
+        L"MediaMonkey.exe",L"Audacious.exe",L"Cider.exe",L"Feishin.exe",L"Music.UI.exe"})
         assert(mixer::automatic(name)==Profile::Music);
     for (auto family : {L"spotifyab.spotifymusic_ZPDNEKDRZREA0",L"AppleInc.AppleMusicWin_nzyj5cx40ttqa",
-                        L"WiMPMusic.27241E05630EA_kn85bz84x7te4",L"Deezer.62021768415AF_q7m17pa7q8kj0"})
+                        L"WiMPMusic.27241E05630EA_kn85bz84x7te4",L"Deezer.62021768415AF_q7m17pa7q8kj0",
+                        L"Microsoft.ZuneMusic_8wekyb3d8bbwe"})
         assert(mixer::automatic(L"audio.exe",family)==Profile::Music);
     for (auto name : {L"",L"Chrome.exe",L"msedge.exe",L"YouTube.exe",L"vlc.exe",L"wmplayer.exe",L"Discord.exe",
         L"unknown.exe",L"NotSpotify.exe",L"Spotify.exe.bak",L"D:/MusicBee.exe/browser.exe",L"Media Center 2x.exe",

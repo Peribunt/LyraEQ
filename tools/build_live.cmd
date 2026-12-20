@@ -19,9 +19,14 @@ if not defined LYRA_CRT (
 rem Embed the exact release processor and its runtime, never a private Desk build.
 set "LYRA_APO=%ROOT%\build\optimized"
 if not exist "%DIST%" mkdir "%DIST%" || exit /b 1
+rem Link the same modal UI into the standalone elevated helper; no external UI DLL.
+set "CRT=/MT"
+if /i "%~2"=="--test" set "CRT=/MD"
+cl /nologo /std:c++17 /EHsc /O1 %CRT% /DUNICODE /D_UNICODE /DNOMINMAX /DWIN32_LEAN_AND_MEAN /c "%ROOT%\src\desk\dialog.cpp" /Fo"%DIST%\live_dialog.obj" || exit /b 1
+set "LIBS=-l user32 -l gdi32 -l comctl32 -l dwmapi"
 if /i "%~2"=="--test" (
-  "%RUSTC%" --edition=2021 --target x86_64-pc-windows-msvc --test "%ROOT%\installer\src\live.rs" -o "%DIST%\live_test.exe" || exit /b 1
+  "%RUSTC%" --edition=2021 --target x86_64-pc-windows-msvc --test %LIBS% -C "link-arg=%DIST%\live_dialog.obj" "%ROOT%\installer\src\live.rs" -o "%DIST%\live_test.exe" || exit /b 1
   exit /b 0
 )
-"%RUSTC%" --edition=2021 --target x86_64-pc-windows-msvc -C opt-level=s -C target-feature=+crt-static -C link-arg=/MANIFEST:EMBED -C link-arg=/MANIFESTUAC:level='requireAdministrator' "%ROOT%\installer\src\live.rs" -o "%DIST%\LyraLive.exe"
+"%RUSTC%" --edition=2021 --target x86_64-pc-windows-msvc %LIBS% -C "link-arg=%DIST%\live_dialog.obj" -C opt-level=s -C target-feature=+crt-static -C link-arg=/MANIFEST:EMBED -C link-arg=/MANIFESTUAC:level='requireAdministrator' "%ROOT%\installer\src\live.rs" -o "%DIST%\LyraLive.exe"
 exit /b %errorlevel%

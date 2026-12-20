@@ -6,6 +6,9 @@
 
 namespace live {
 namespace fs = std::filesystem;
+// WM_CLOSE normally hides Desk. Setup and the tray's Quit command pass
+// this wParam to request a full shutdown (older builds always quit).
+inline constexpr unsigned quitDesk = 1;
 inline fs::path dataOverride, configOverride;
 fs::path dataFolder();
 fs::path configDirectory();

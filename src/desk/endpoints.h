@@ -4,18 +4,38 @@
 #include "beats.h"
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
+
+enum class VbRole { Other, CableInput, CableOutput, Cable16, AuxInput, Virtual };
 
 struct Endpoint {
     std::wstring id, guid, name;
     int rate = 0, channels = 0;
     bool normal = false, attached = false, frontLR = true, effectsOff = false;
+    bool needsNameUpdate = false, needsCableRepair = false;
+    VbRole vb = VbRole::Other; // Only Other is a candidate for physical output.
+    bool physical() const { return vb==VbRole::Other; }
     bool supportsRoom() const { return frontLR && channels>=2 && rate>=8000 && rate<=192000; }
 };
 
 // Active endpoints, with the Windows default first in each list.
 struct Endpoints { std::vector<Endpoint> playback, inputs; };
 Endpoints scanEndpoints();
+
+// VB-CABLE setup can promote its new endpoints for every Windows role.
+class AudioDefaults {
+    std::wstring ids[2][3];
+public:
+    bool capture();
+    bool restoreAfterCableInstall(const Endpoints& active) const;
+};
+
+namespace lyra::detail {
+VbRole vbRole(bool capture, std::wstring_view adapter, std::wstring_view description,
+              std::wstring_view friendly, std::wstring_view pin = {});
+bool legacyLyra(std::wstring_view instance, std::wstring_view product);
+}
 
 class InputMonitor {
 public:
@@ -24,6 +44,7 @@ public:
     void start(const Endpoint& input, const Endpoint& output);
     void stop();
     std::wstring poll();
+    bool running() const;
     static constexpr float defaultGainDb = -12.f;
     float gainDb() const { return gain; }
     void setGainDb(float db);

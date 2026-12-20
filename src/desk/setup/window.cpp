@@ -155,6 +155,7 @@ struct Wizard {
         canvas.text(heading,box(35,105,365,52),34,white,600);
         const auto line1 = removing ? (done ? L"The app and its shortcuts are gone." : L"Desk will close before the app is removed.") :
             done ? L"Open the app now or from the Start menu." :
+            package.installed && !working ? L"Desk will close before the update." :
             engine==live::EngineStatus::Current ? L"Equalizer APO is already up to date." :
             working && progress>=90 ? L"Waiting for audio setup approval…" :
             engine==live::EngineStatus::Update ? L"Update Equalizer APO in place." : L"Check for Equalizer APO and install if missing.";

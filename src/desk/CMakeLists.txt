@@ -1,13 +1,18 @@
 enable_language(RC)
+configure_file("${root}/assets/routing/VBCABLE_Driver_Pack46.zip" "${dist}/VBCABLE_Driver_Pack46.zip" COPYONLY)
 add_subdirectory(../ui ui)
 add_library(DeskCircuit STATIC circuit.cpp live_config.cpp ../engine/room.cpp)
 target_compile_features(DeskCircuit PUBLIC cxx_std_17)
 target_compile_definitions(DeskCircuit PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_include_directories(DeskCircuit PUBLIC "${root}/src/engine" "${apo}")
 target_link_libraries(DeskCircuit PUBLIC Backend ole32 advapi32 shell32 windowsapp bcrypt)
-add_executable(LyraDesk WIN32 main.cpp interaction.cpp dimension.cpp view.cpp room_view.cpp room_state.cpp
-    scene.cpp models.cpp listener.cpp materials.cpp canvas.cpp audio.cpp equalizer.cpp endpoints.cpp input_monitor.cpp session.cpp output_view.cpp
-    advanced.cpp correction.cpp tracking.cpp camera.cpp analysis.cpp mixer.cpp mixer_view.cpp profiles.cpp
+add_library(DeskRouting STATIC endpoints.cpp routing_setup.cpp)
+target_compile_features(DeskRouting PUBLIC cxx_std_17)
+target_compile_definitions(DeskRouting PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(DeskRouting PUBLIC shell32 ole32 advapi32 uuid cfgmgr32 winhttp bcrypt)
+add_executable(LyraDesk WIN32 main.cpp dialog.cpp interaction.cpp dimension.cpp view.cpp room_view.cpp room_state.cpp
+    scene.cpp models.cpp listener.cpp materials.cpp canvas.cpp audio.cpp equalizer.cpp input_monitor.cpp session.cpp output_view.cpp
+    advanced.cpp correction.cpp tracking.cpp camera.cpp analysis.cpp mixer.cpp mixer_view.cpp profiles.cpp app_routing.cpp
     "${apo}/filters/BiQuad.cpp" desk.rc listener.rc)
 set_source_files_properties(desk.rc PROPERTIES OBJECT_DEPENDS "${root}/assets/lyra-eq.ico")
 set_source_files_properties(listener.rc PROPERTIES OBJECT_DEPENDS "${root}/assets/david.mesh")
@@ -15,7 +20,7 @@ set_source_files_properties(listener.rc PROPERTIES OBJECT_DEPENDS "${root}/asset
 set_source_files_properties(session.cpp circuit.cpp advanced.cpp correction.cpp tracking.cpp camera.cpp analysis.cpp
     PROPERTIES COMPILE_OPTIONS "/std:c++20;/Zc:char8_t-")
 target_include_directories(LyraDesk PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${root}/assets")
-target_link_libraries(LyraDesk PRIVATE DeskCircuit Lyra::UI uuid winmm comdlg32 mfplat mf mfuuid runtimeobject)
+target_link_libraries(LyraDesk PRIVATE DeskCircuit DeskRouting Lyra::UI uuid winmm comdlg32 comctl32 mfplat mf mfuuid runtimeobject)
 include(setup/live.cmake)
 if(BUILD_TESTING)
     # The real APO's Common.lib contains MSVC /GL objects, not LLVM bitcode.
@@ -52,6 +57,12 @@ if(BUILD_TESTING)
     target_compile_options(mixer_test PRIVATE /UNDEBUG)
     target_link_libraries(mixer_test PRIVATE DeskCircuit runtimeobject uuid)
     add_test(NAME live_mixer COMMAND mixer_test)
+    foreach(part vb_devices app_routing)
+        add_executable(${part}_test tests/${part}_test.cpp)
+        target_compile_options(${part}_test PRIVATE /UNDEBUG)
+        target_link_libraries(${part}_test PRIVATE DeskRouting)
+        add_test(NAME live_${part} COMMAND ${part}_test)
+    endforeach()
 endif()
 set_target_properties(LyraDesk PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${dist}")
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
-#include <windows.h>
+#include "../dialog.h"
 #include <string>
 
 namespace setup {
@@ -32,7 +32,6 @@ inline std::wstring windowsError(std::wstring action, DWORD code)
 
 inline void showError(HWND owner,const std::wstring& report)
 {
-    const auto text = report + L"\n\nPress Ctrl+C while this dialog is open to copy the report.";
-    MessageBoxW(owner,text.c_str(),L"Lyra Desk setup error",MB_OK|MB_ICONERROR);
+    lyraDialog(owner,L"Setup failed",report.c_str(),nullptr,DialogTone::Error);
 }
 }

@@ -16,6 +16,19 @@ fs::path configPath(const fs::path& dir)
     return configOverride.empty() ? dir/L"config.txt" : configOverride;
 }
 
+// An existing APO or editor may briefly hold the old snapshot without
+// FILE_SHARE_DELETE. Never truncate the active config or discard its backup.
+DWORD replaceFile(const fs::path& source,const fs::path& target)
+{
+    for (DWORD delay=5;;delay*=2) {
+        if (MoveFileExW(source.c_str(),target.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))
+            return ERROR_SUCCESS;
+        const auto error = GetLastError();
+        if ((error!=ERROR_SHARING_VIOLATION && error!=ERROR_ACCESS_DENIED) || delay>160) return error;
+        Sleep(delay);
+    }
+}
+
 bool managed(const fs::path& target)
 {
     if (!fs::exists(target)) return false;
@@ -124,11 +137,13 @@ void writeAtomic(const fs::path& path,const std::string& text)
     const auto handle = CreateFileW(temp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
     if (handle==INVALID_HANDLE_VALUE) throw std::runtime_error("Cannot write to the configuration folder. Check permissions.");
     DWORD written = 0;
-    const bool ok = WriteFile(handle,text.data(),DWORD(text.size()),&written,nullptr) && written==text.size();
+    DWORD error = WriteFile(handle,text.data(),DWORD(text.size()),&written,nullptr) ? ERROR_SUCCESS : GetLastError();
+    if (!error && written!=text.size()) error = ERROR_WRITE_FAULT;
     CloseHandle(handle);
-    if (!ok || !MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) {
+    if (!error) error = replaceFile(temp,path);
+    if (error) {
         DeleteFileW(temp.c_str());
-        throw std::runtime_error("Could not publish the configuration. Check disk space and file access.");
+        throw std::runtime_error("Could not publish the configuration (Windows error "+std::to_string(error)+"). Check disk space and file access.");
     }
 }
 
@@ -174,7 +189,7 @@ void restore(const fs::path& dir)
     const auto target = configPath(dir);
     if (!managed(target)) return;
     const auto responses = configOverride.empty() ? managedImpulses(dir) : std::vector<fs::path>{};
-    if (!MoveFileExW((target.wstring()+L".lyra-desk-original").c_str(),target.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))
+    if (replaceFile(target.wstring()+L".lyra-desk-original",target))
         throw std::runtime_error("Could not restore the previous Equalizer APO config.");
     for (const auto& file : responses) DeleteFileW(file.c_str());
 }

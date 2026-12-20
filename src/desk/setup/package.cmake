@@ -1,9 +1,9 @@
 # The launcher must run even on machines without the VC++ redistributable.
-add_library(DeskSetupUI STATIC live_config.cpp mixer.cpp setup/window.cpp setup/deploy.cpp)
+add_library(DeskSetupUI STATIC live_config.cpp mixer.cpp dialog.cpp setup/window.cpp setup/deploy.cpp)
 target_compile_features(DeskSetupUI PUBLIC cxx_std_17)
 target_compile_definitions(DeskSetupUI PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_include_directories(DeskSetupUI PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}" "${root}/assets")
-target_link_libraries(DeskSetupUI PUBLIC LyraUIStaticCRT shell32 ole32 uuid advapi32 bcrypt runtimeobject)
+target_link_libraries(DeskSetupUI PUBLIC LyraUIStaticCRT shell32 ole32 uuid advapi32 bcrypt runtimeobject comctl32)
 add_executable(Uninstall WIN32 setup/main.cpp desk.rc)
 target_compile_definitions(Uninstall PRIVATE LYRA_REMOVE)
 add_executable(LyraDesk-Setup WIN32 setup/main.cpp desk.rc "${CMAKE_CURRENT_BINARY_DIR}/payload.rc")
@@ -22,7 +22,8 @@ if(NOT crt)
     message(FATAL_ERROR "Missing x64 VC++ runtime. Use tools/build_engine.cmd --setup from Visual Studio C++ tools.")
 endif()
 set(payload "${dist}/LyraDesk.exe" "${dist}/LyraEQBackend.dll" "${dist}/License.txt"
-    "${dist}/LyraLive.exe" "${root}/studio/Models/argus_face_detector.agn" "${root}/studio/Models/argus_face_mesh.agn"
+    "${dist}/LyraLive.exe" "${dist}/VBCABLE_Driver_Pack46.zip"
+    "${root}/studio/Models/argus_face_detector.agn" "${root}/studio/Models/argus_face_mesh.agn"
     "${crt}/msvcp140.dll" "${crt}/msvcp140_2.dll" "${crt}/vcruntime140.dll" "${crt}/vcruntime140_1.dll"
     "${CMAKE_CURRENT_BINARY_DIR}/Uninstall.exe")
 set(index 100)

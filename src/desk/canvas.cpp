@@ -13,6 +13,7 @@ void Canvas::releaseDevice()
     finishes.clear();
     for (auto& view : models) for (auto& model : view) model.image.Reset();
     radiance.Reset();
+    coverage.Reset();
     ui::Canvas::releaseDevice();
 }
 
@@ -52,16 +53,42 @@ bool Canvas::cameraFrame(Rect bounds, const unsigned char* data, UINT w, UINT h,
     return image(preview, bounds, flip);
 }
 
-void Canvas::wave(const std::vector<Point>& points, float opacity)
+void Canvas::wave(const std::vector<Point>& points, Color color, float opacity, float softness)
 {
     if (points.size() < 2) return;
     auto shape = geometry(points, false);
     if (!shape) { frameFailed = true; return; }
     if (opacity>.1f) {
-        context->DrawGeometry(shape.Get(),solid(0xfffbef,(opacity-.1f)*.095f),9,stroke.Get());
-        context->DrawGeometry(shape.Get(),solid(0xfffbef,(opacity-.1f)*.24f),4,stroke.Get());
+        context->DrawGeometry(shape.Get(),solid(color,(opacity-.1f)*.095f),9+6*softness,stroke.Get());
+        context->DrawGeometry(shape.Get(),solid(color,(opacity-.1f)*.24f),4+3*softness,stroke.Get());
     }
-    context->DrawGeometry(shape.Get(),solid(0xfffbef,opacity),std::min(1.45f,.8f+opacity*3),stroke.Get());
+    context->DrawGeometry(shape.Get(),solid(color,opacity*(1-.45f*softness)),
+                          std::min(1.45f,.8f+opacity*3)+1.4f*softness,stroke.Get());
+}
+
+void Canvas::cone(const std::vector<Point>& outline, Point source, float radius, float opacity)
+{
+    if (!coverage) {
+        const D2D1_GRADIENT_STOP stops[] = {
+            {0,D2D1::ColorF(0xe3f4ffu,.42f)}, {.5f,D2D1::ColorF(0xe3f4ffu,.23f)},
+            {1,D2D1::ColorF(0xe3f4ffu,.035f)}
+        };
+        Ptr<ID2D1GradientStopCollection> collection;
+        if (FAILED(context->CreateGradientStopCollection(stops,3,collection.GetAddressOf())) ||
+            FAILED(context->CreateRadialGradientBrush(D2D1::RadialGradientBrushProperties({0,0},{0,0},1,1),
+                collection.Get(),coverage.GetAddressOf()))) {
+            frameFailed = true;
+            return;
+        }
+    }
+    auto shape = geometry(outline,true);
+    if (!shape) { frameFailed = true; return; }
+    coverage->SetCenter(source);
+    coverage->SetRadiusX(radius);
+    coverage->SetRadiusY(radius);
+    coverage->SetOpacity(opacity);
+    context->FillGeometry(shape.Get(),coverage.Get());
+    context->DrawGeometry(shape.Get(),solid(0xe3f4ff,.58f*opacity),1.15f,stroke.Get());
 }
 
 bool Canvas::beginMirror(const std::vector<Point>& pane, float opacity)

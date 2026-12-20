@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "audio.h"
+#include "app_routing.h"
 #include <roapi.h>
 #include "equalizer.h"
 #include "live_config.h"
@@ -18,10 +19,7 @@ struct Update {
     Equalizer eq;
     bool bypass = false;
     std::optional<SoundRoom> room;
-    std::wstring mediaGuid;
-    std::optional<Equalizer> mediaEq;
-    std::optional<SoundRoom> mediaRoom;
-    bool musicCorrection = true, mediaCorrection = true;
+    bool appRouting = false;
     bool claim = false;
     bool reload = false;
 };
@@ -34,7 +32,8 @@ template<class T> bool ready(std::future<T>& job)
 
 bool sameDevice(const Endpoint& a,const Endpoint& b)
 {
-    return a.id==b.id && a.attached==b.attached && a.normal==b.normal && a.name==b.name &&
+    return a.id==b.id && a.vb==b.vb && a.needsNameUpdate==b.needsNameUpdate && a.needsCableRepair==b.needsCableRepair &&
+           a.attached==b.attached && a.normal==b.normal && a.name==b.name &&
            a.rate==b.rate && a.channels==b.channels && a.frontLR==b.frontLR && a.effectsOff==b.effectsOff;
 }
 }
@@ -47,7 +46,7 @@ struct Audio::State {
     std::wstring attaching;
     HANDLE driver = nullptr;
     ULONGLONG nextScan = 0;
-    bool claim = false, routed = false, reload = false;
+    bool claim = false, routed = false, reload = false, appRouting = false;
 
     Result write(const Update& change)
     {
@@ -63,11 +62,10 @@ struct Audio::State {
             for (const auto& d : change.targets) ids.push_back(d.guid);
             const auto data = live::dataFolder();
             if (change.reload) circuit.reloadCorrection(data);
-            const auto body = circuit.build(data,change.targets,change.eq,change.bypass,
-                                            change.room ? &*change.room : nullptr,change.mediaGuid,
-                                            change.mediaEq ? &*change.mediaEq : nullptr,
-                                            change.mediaRoom ? &*change.mediaRoom : nullptr,
-                                            change.musicCorrection,change.mediaCorrection);
+            const auto* room = change.room ? &*change.room : nullptr;
+            const auto body = change.appRouting
+                ? circuit.buildRouted(data,change.targets[0],change.targets[1],change.eq,change.bypass,room,true)
+                : circuit.build(data,change.targets,change.eq,change.bypass,room);
             live::configure(dir,ids,body,change.claim);
             return {true,{}};
         } catch (const std::exception& e) { return {false,std::filesystem::path(e.what()).wstring()}; }
@@ -133,8 +131,9 @@ void Audio::select(int index)
     }
 }
 
-void Audio::setOutputs(std::vector<std::wstring> guids)
+void Audio::setOutputs(std::vector<std::wstring> guids,bool appRouting)
 {
+    state->appRouting = appRouting;
     selected = std::move(guids);
     state->claim = !selected.empty();
     if (selected.empty()) state->routed = true;
@@ -153,6 +152,14 @@ void Audio::setup(int index,bool attach)
     if (!attach && chosen(output)) { message = L"Deselect the output before disconnecting its audio component."; return; }
     runHelper(std::wstring(attach ? L"--attach " : L"--detach ")+output.guid);
     if (installing()) state->attaching = attach ? output.guid : L"";
+}
+
+void Audio::setupRouting(const Endpoint& music,const Endpoint& output)
+{
+    // Attach missing endpoints in one transaction without changing the
+    // user's ordinary selection while Windows Audio restarts.
+    if (installing() || updating()) return;
+    runHelper(L"--route "+music.guid+L" "+output.guid);
 }
 
 void Audio::setupInput(const std::wstring& guid,bool attach)
@@ -188,35 +195,35 @@ void Audio::runHelper(const std::wstring& args)
         return;
     }
     state->driver = run.hProcess;
+    setupExit = 0;
 }
 
 void Audio::reloadCorrection() { state->reload = true; }
 
-void Audio::apply(const Equalizer& eq,bool bypass,const SoundRoom* room,const std::wstring& mediaGuid,
-                  const Equalizer* mediaEq,const SoundRoom* mediaRoom,bool musicCorrection,bool mediaCorrection)
+void Audio::apply(const Equalizer& eq,bool bypass,const SoundRoom* room)
 {
     if (bypass) monitorInput.stop();
     if (noSync) return;
     Update change;
-    bool music = false, media = false;
-    for (const auto& d : devices) if (chosen(d) && d.attached) {
-        change.targets.push_back(d);
-        if (mediaEq && !mediaGuid.empty() && !_wcsicmp(d.guid.c_str(),mediaGuid.c_str())) media = true;
-        else music = true;
+    if (state->appRouting) {
+        if (!current()) return;
+        const lyra::routing::Path path(devices,inputs,current()->id);
+        if (!path.attached() || !chosen(*path.music) || !chosen(*path.output)) return;
+        change.appRouting = true;
+        change.targets.reserve(2);
+        change.targets.push_back(*path.music);
+        change.targets.push_back(*path.output);
+    } else {
+        for (const auto& d : devices) if (d.physical() && chosen(d) && d.attached) change.targets.push_back(d);
+        // On routing shutdown the saved outputs may all have disappeared.
+        // Release the temporary pair even if none of those GUIDs is active.
+        if (change.targets.empty() && (!state->routed || (!selected.empty() && !state->claim))) return;
     }
-    if (change.targets.empty() && (!state->routed || !selected.empty())) return;
     state->routed = !change.targets.empty();
     change.bypass = bypass;
-    if (!bypass && music) {
+    if (!bypass && state->routed) {
         change.eq = eq;
         if (room && !needsRoomUpdate) change.room = *room;
-        change.musicCorrection = musicCorrection;
-    }
-    if (!bypass && media) {
-        change.mediaGuid = mediaGuid;
-        change.mediaEq = *mediaEq;
-        if (mediaRoom && !needsRoomUpdate) change.mediaRoom = *mediaRoom;
-        change.mediaCorrection = mediaCorrection;
     }
     change.claim = std::exchange(state->claim,false) || (state->queued && state->queued->claim);
     change.reload = std::exchange(state->reload,false) || (state->queued && state->queued->reload);
@@ -228,7 +235,7 @@ void Audio::scan()
 {
     if (state->scan.valid() || installing()) return;
     state->scan = std::async(std::launch::async,scanEndpoints);
-    state->nextScan = GetTickCount64()+5000;
+    state->nextScan = GetTickCount64()+(state->appRouting ? 1000 : 5000);
 }
 
 bool Audio::tick(bool trackBeats)
@@ -249,6 +256,7 @@ bool Audio::tick(bool trackBeats)
         if (WaitForSingleObject(state->driver,0)!=WAIT_OBJECT_0) return false;
         DWORD code = 1;
         GetExitCodeProcess(state->driver,&code);
+        setupExit = code;
         CloseHandle(std::exchange(state->driver,nullptr));
         if (code && code!=ERROR_SUCCESS_REBOOT_REQUIRED) {
             state->attaching.clear();
@@ -296,8 +304,9 @@ bool Audio::tick(bool trackBeats)
             state->claim = true;
         } else message = L"Audio component not active. Enable device effects in Windows and refresh Outputs.";
     }
-    auto it = std::find_if(devices.begin(),devices.end(),[&](const auto& d) {return d.guid==previous;});
-    if (it==devices.end()) it = std::find_if(devices.begin(),devices.end(),[&](const auto& d) {return chosen(d);});
-    watch(devices.empty() ? -1 : it==devices.end() ? 0 : int(it-devices.begin()));
+    auto it = std::find_if(devices.begin(),devices.end(),[&](const auto& d) {return d.physical() && d.guid==previous;});
+    if (it==devices.end()) it = std::find_if(devices.begin(),devices.end(),[&](const auto& d) {return d.physical() && chosen(d);});
+    if (it==devices.end()) it = std::find_if(devices.begin(),devices.end(),[](const auto& d) {return d.physical();});
+    watch(it==devices.end() ? -1 : int(it-devices.begin()));
     return true;
 }

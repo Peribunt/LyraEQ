@@ -7,8 +7,7 @@ fn main() {
     let status = match win::live::run() {
         Ok(status) => status,
         Err(error) => {
-            win::message_box("Lyra Desk audio setup error",
-                &format!("{error}\n\nPress Ctrl+C while this dialog is open to copy the report."), true);
+            win::dialog("Audio setup failed", &error, None, win::DialogTone::Error);
             1
         }
     };

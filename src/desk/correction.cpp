@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "studio.h"
 #include "view.h"
+#include "dialog.h"
 #include "live_config.h"
 #include "model_search.h"
 #include <winrt/Windows.Foundation.h>
@@ -626,8 +627,8 @@ void Desk::savedPhoneAction(Hit hit)
     s.error.clear();
     if (!attempt(s.error,[&] {
         if (hit.id==C::DeletePhone) {
-            const auto question=L"Delete this saved correction?\n\n"+profile.name+L"  ·  "+profile.source;
-            if (MessageBoxW(window,question.c_str(),L"Lyra Desk",MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)==IDYES) {
+            const auto question=profile.name+L"  ·  "+profile.source;
+            if (lyraDialog(window,L"Delete saved correction?",question.c_str(),L"Delete correction",DialogTone::Warning)) {
                 const bool previewing=profile.id==s.curves[0].entry.id && profile.target==(s.speaker ? s.curves[1].entry.id : L"");
                 s.storeLibrary(nullptr,hit.index);
                 headphoneName = s.saved.empty() ? L"" : s.saved.front().name;
@@ -647,32 +648,38 @@ void Desk::savedPhonesMenu()
 {
     const auto& s = *correction.state;
     const int count = int(s.saved.size());
-    const int rows = std::min(std::max(1,count),int((height-(s.menuFromPanel ? 336 : 210))/54));
+    const int rows = std::min(std::max(1,count),int((height-(s.menuFromPanel ? 356 : 230))/54));
     scroll = std::clamp(scroll,0,std::max(0,count-rows));
-    const float w=536, h=rows*54+84;
+    const float w=536, h=rows*54+104;
     const float x=s.menuFromPanel ? width-w-124 : (width-w)/2;
     const float y=s.menuFromPanel ? 169 : height-85-h;
     canvas.fill(box(x,y,w,h),panel,10);
     canvas.outline(box(x,y,w,h),border,10);
     canvas.text(L"Saved headphones",box(x+20,y+9,w-175,32),18,white,600);
     action(box(x+w-151,y+10,131,32),C::CorrectionLink,0,L"Find headphones");
-    canvas.text(s.busy() ? s.status : !s.session ? s.error : count>rows ? L"Choose to apply  ·  Scroll for more" :
-                L"Choose to apply  ·  Switch or clear before deleting the active profile.",
-                box(x+20,y+43,w-38,23),13,muted);
-    if (!count) canvas.text(s.busy() ? L"Loading…" : L"Apply a correction to save it here.",box(x,y+70,w,54),14,soft,500,1);
+    const auto none=box(x+10,y+49,w-20,38);
+    if (s.busy() || !s.session) canvas.text(s.busy() ? s.status : s.error,box(x+20,y+49,w-40,38),13,muted);
+    else {
+        const bool off=s.active.id.empty();
+        if (!off && zone(none,C::CorrectionAction,Clear)) canvas.fill(none,raised,6);
+        canvas.text(L"None",box(x+20,y+49,w-136,38),14,off ? accent : white,550);
+        canvas.text(off ? L"Off" : L"Turn off correction",box(x+w-176,y+49,158,38),13,off ? accent : muted,500,2);
+    }
+    canvas.line({x+20,y+89},{x+w-20,y+89},border);
+    if (!count) canvas.text(s.busy() ? L"Loading…" : L"Apply a correction to save it here.",box(x,y+90,w,54),14,soft,500,1);
     for (int i=scroll;i<std::min(count,scroll+rows);++i) {
         const auto& p=s.saved[i];
         const bool active=p.sameModel(s.active);
-        const float top=y+71+(i-scroll)*54;
+        const float top=y+91+(i-scroll)*54;
         const auto r=box(x+10,top,w-100,51);
         if (!active && !s.busy() && zone(r,C::UsePhone,i)) canvas.fill(r,raised,6);
         canvas.text(p.name,box(x+20,top+3,w-119,23),14,active ? accent : white,550);
         canvas.text(p.source+L"  ·  "+p.details,box(x+20,top+25,w-119,20),12,muted);
         const auto end=box(x+w-85,top+7,69,36);
-        if (active) canvas.text(bypass ? L"Bypassed" : correctionEnabled() ? L"Applied" : L"Off",end,13,accent,550,1);
+        if (active) canvas.text(bypass ? L"Bypassed" : L"Applied",end,13,accent,550,1);
         else action(end,C::DeletePhone,i,L"Delete",!s.busy());
     }
-    if (count>rows) canvas.fill(box(x+w-7,y+71+54.f*rows*scroll/count,3,54.f*rows*rows/count),muted,2);
+    if (count>rows) canvas.fill(box(x+w-7,y+91+54.f*rows*scroll/count,3,54.f*rows*rows/count),muted,2);
 }
 
 void Desk::focusSearch(bool focus)

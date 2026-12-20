@@ -52,60 +52,84 @@ fn guid(id: &str) -> bool {
 }
 
 fn confirm(action: &str, change: Change) -> bool {
-    const MB_DEFBUTTON2: u32 = 0x100;
     let engine = match change {
-        Change::Install => "Install Equalizer APO in Program Files, make its configuration editable by local users and turn off protected audio processing (DisableProtectedAudioDG) system-wide. This can affect protected media playback.",
-        Change::Remove => "If no other device or installation uses Desk’s engine, remove it and restore the protected audio setting. Configuration files will be kept.",
-        Change::Update => "Update missing or changed Equalizer APO files and repair registration if needed. Keep your configuration and device choices.",
-        Change::Upgrade => "Back up the existing Equalizer APO installation, then upgrade it to Lyra’s bundled engine. Keep your configuration and device choices.",
-        Change::Restore => "Restore the original Equalizer APO engine from the backup made by Desk. Keep your current configuration.",
-        Change::Keep => "Keep the existing Equalizer APO installation and configuration.",
+        Change::Install => "Install Equalizer APO with locally editable settings. Disabling protected audio system-wide may affect protected media.\n\n",
+        Change::Remove => "Remove the engine if unused and restore protected audio settings. Keep configuration files.\n\n",
+        Change::Update => "Repair Equalizer APO files and registration. Keep device settings.\n\n",
+        Change::Upgrade => "Back up Equalizer APO and upgrade to Lyra’s version. Keep device settings.\n\n",
+        Change::Restore => "Restore the original Equalizer APO engine. Keep current settings.\n\n",
+        Change::Keep => "",
     };
-    let message = wide(&format!("{action}\n\n{engine}\n\nWindows Audio and running services that depend on it will restart. Playback, calls and recording on all devices will be interrupted.\n\nContinue?"));
-    unsafe { MessageBoxW(null_mut(), message.as_ptr(), wide(TITLE).as_ptr(),
-        MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES }
+    let message = format!("{action}\n\n{engine}Restarting Windows Audio and dependent services interrupts playback, calls and recording on all devices.");
+    dialog("Confirm audio changes", &message, Some("Apply changes"), DialogTone::Warning)
+}
+
+fn operation(action: &str, ids: &[String]) -> Option<&'static str> {
+    match (action, ids) {
+        ("--attach", [id]) if guid(id) => Some("Enable playback effects"),
+        ("--route", [a, b]) if guid(a) && guid(b) && !a.eq_ignore_ascii_case(b) => Some("Set up Music and Media outputs"),
+        ("--attach-input", [id]) if guid(id) => Some("Enable recording effects"),
+        ("--detach", [id]) if guid(id) => Some("Remove audio effects"),
+        ("--detach-all", []) => Some("Restore all audio devices"),
+        ("--ensure-engine", []) => Some("Set up Equalizer APO"),
+        _ => None,
+    }
 }
 
 pub(crate) fn run() -> Result<i32, String> {
     let args: Vec<_> = std::env::args_os().skip(1).map(|arg| arg.to_string_lossy().into_owned()).collect();
-    let (operation, selected) = match args.as_slice() {
-        [action, id] if action == "--attach" && guid(id) => ("Enable playback effects", Some(id)),
-        [action, id] if action == "--attach-input" && guid(id) => ("Enable recording effects", Some(id)),
-        [action, id] if action == "--detach" && guid(id) => ("Remove audio effects", Some(id)),
-        [action] if action == "--detach-all" => ("Restore all audio devices", None),
-        [action] if action == "--ensure-engine" => ("Set up Equalizer APO", None),
-        _ => return Ok(87),
-    };
+    let Some((action, ids)) = args.split_first() else { return Ok(87); };
+    let Some(operation) = operation(action, ids) else { return Ok(87); };
     if !is_elevated() { return Ok(740); }
-    configure(&args[0], selected).map_err(|error| match selected {
-        Some(id) => format!("{operation}\nDevice: {id}\n\n{error}"),
-        None => format!("{operation}\n\n{error}"),
+    configure(action, ids).map_err(|error| match ids {
+        [] => format!("{operation}\n\n{error}"),
+        _ => format!("{operation}\nDevice: {}\n\n{error}", ids.join("\nDevice: ")),
     })
 }
 
-fn configure(action: &str, selected: Option<&String>) -> Result<i32, String> {
+enum Setup<'a> {
+    EngineOnly,
+    Attach(&'a AudioDevice),
+    Route { music: &'a AudioDevice, media: &'a AudioDevice },
+}
+
+fn configure(action: &str, ids: &[String]) -> Result<i32, String> {
     let _lock = prepare()?;
     if action == "--ensure-engine" {
         let (engine, plan) = Engine::discover()?;
         if plan == Change::Keep { return Ok(0); }
         let message = format!("Set up Equalizer APO for Lyra Desk?\n{}", engine.directory().display());
         if !confirm(&message, plan) { return Ok(1223); }
-        return engine.enable(None, plan);
+        return engine.enable(Setup::EngineOnly, plan);
     }
-    if action == "--attach" || action == "--attach-input" {
-        let id = selected.unwrap();
+    if matches!(action, "--attach" | "--attach-input" | "--route") {
         let input = action == "--attach-input";
-        let device = enumerate_devices().into_iter()
-            .find(|d| d.input == input && d.id.eq_ignore_ascii_case(id) && !d.disabled && !d.unplugged)
-            .ok_or("The selected audio device is no longer available.")?;
-        if device.installed {
-            return Err("This device already uses Equalizer APO. Nothing was changed.".into());
-        }
+        let devices = enumerate_devices();
+        let select = |id: &String| -> Result<&AudioDevice, String> {
+            let device = devices.iter()
+                .find(|d| d.input == input && d.id.eq_ignore_ascii_case(id) && !d.disabled && !d.unplugged)
+                .ok_or("The selected audio device is no longer available.")?;
+            if action != "--route" && device.installed {
+                return Err("This device already uses Equalizer APO. Nothing was changed.".into());
+            }
+            Ok(device)
+        };
+        let first = select(&ids[0])?;
+        let (setup, message) = if action == "--route" {
+            let media = select(&ids[1])?;
+            if !first.cable_render || media.cable_render {
+                return Err("Select VB-CABLE for Music and a physical playback output for Media.".into());
+            }
+            (Setup::Route { music: first, media }, format!(
+                "{} → Lyra Music\n{}\nPlayback: {}\n{}\n\nEnable missing audio effects and repair VB-CABLE if needed. Only the cable gets a Lyra name. Restore previous output names unless you changed them.",
+                first.name, first.id, media.name, media.id))
+        } else {
+            let kind = if input { "recording" } else { "playback" };
+            (Setup::Attach(first), format!("Enable {kind} effects for {}?\n{}", first.name, first.id))
+        };
         let (engine, plan) = Engine::discover()?;
-        let kind = if input { "recording" } else { "playback" };
-        let message = format!("Enable {kind} effects for {}?\n{}\n{}", device.name, device.id, engine.directory().display());
-        if !confirm(&message, plan) { return Ok(1223); }
-        return engine.enable(Some(&device), plan);
+        if !confirm(&format!("{message}\n{}", engine.directory().display()), plan) { return Ok(1223); }
+        return engine.enable(setup, plan);
     }
 
     // Snapshot the scope of consent, not a live registry transaction. A modal
@@ -113,6 +137,7 @@ fn configure(action: &str, selected: Option<&String>) -> Result<i32, String> {
     let engine = Engine::locate()?;
     let ownership = owned_outputs(&Transaction::begin()?)?;
     let owned = &ownership.devices;
+    let selected = ids.first();
     let last = selected.is_none() || owned.len() == 1;
     let restore = ownership.legacy.as_ref().filter(|_| selected.is_none());
     let plan = if restore.is_some() { Change::Restore }
@@ -123,12 +148,12 @@ fn configure(action: &str, selected: Option<&String>) -> Result<i32, String> {
             .ok_or("Desk does not own this output.")?;
         let name = enumerate_devices().into_iter().find(|d| d.id.eq_ignore_ascii_case(id))
             .map(|d| d.name).unwrap_or_default();
-        if !confirm(&format!("Restore original audio effects for {name}?\n{id}"), plan) { return Ok(1223); }
+        if !confirm(&format!("Restore the name and audio effects changed by Desk for {name}?\n{id}"), plan) { return Ok(1223); }
         std::slice::from_ref(target)
     } else {
         if owned.is_empty() && plan == Change::Keep { return Ok(0); }
         let message = if owned.is_empty() { "Remove Lyra Desk audio integration?".to_string() }
-            else { format!("Restore original audio effects on all {} devices attached by Lyra Desk?", owned.len()) };
+            else { format!("Restore names and audio effects changed by Desk on all {} devices?", owned.len()) };
         if !confirm(&message, plan) { return Ok(1223); }
         owned.as_slice()
     };
