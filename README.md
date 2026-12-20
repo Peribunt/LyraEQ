@@ -8,14 +8,14 @@
 
 This branch runs **Desk** instead of the Rust Studio interface on [main](https://github.com/Peribunt/LyraEQ/tree/main). Desk uses the same Lyra EQ 0.4.0 backend with a customized Equalizer APO 1.4.2 for live EQ and binaural room simulation. It controls Windows playback rather than playing music files itself.
 
-Try **Room → preset menu → Glass room**: a 4 × 4 × 3 m room with four glass walls and acoustic panels on the floor and ceiling. Two front speakers and two rear woofers form a 2.2 system with an 80 Hz low-pass for the woofers. Select **Listener** to try headphones on Michelangelo’s *David*.
+Try **Room → preset menu → Glass room**. Select **Approx.** and turn on **Reflections** to see sound travel through the room without playing music. Open **Materials** and drag a finish onto a glass wall to compare it with the original.
 
-![Glass room with two front speakers, two rear woofers and acoustic floor panels](assets/features/desk-glass.png)
+![Glass room in 3D with reflection paths and the 24 material swatches. Glass is selected for the front wall.](assets/features/desk-glass.png)
 
 ## Quick start
 
 1. **Run portable** with `LyraEQ.exe` or `launch-desk.cmd`, or **install** with this branch’s `LyraEQ-Setup.exe`. Both Studio launch scripts also open Desk.
-2. **Explore before connecting:** select **Room → Approx.** to animate reflections without music. For an isolated session without live routing, use the command below.
+2. **Explore before connecting:** use the command below to try Desk with separate settings and live routing disabled.
 3. **Listen:** open the lower-left device menu. Choose **Select** for an existing APO output or **Set up…** to attach one. Play music through that output, start at low volume, then turn on **Room simulation**. Use headphones for the binaural effect.
 
 ```bat
@@ -155,7 +155,9 @@ Desk follows the Windows **Accessibility → Visual effects → Animation effect
 
 ### Listening rooms
 
-![Mix room with 24 surface material swatches and the 3D reflection preview](assets/features/desk-room.png)
+**Glass room** places two front speakers and two rear woofers in a 4 × 4 × 3 m space with glass walls and acoustic panels on the floor and ceiling. Open **Speakers** and select **WF** to inspect the first woofer. The 80 Hz low-pass setting applies to both woofers.
+
+![Glass room in 3D with the first rear woofer selected and its position, gain and low-pass controls visible](assets/features/desk-room.png)
 
 - Select **Room** and turn on **Room simulation**. Drag the 3D cutaway to orbit, scroll to zoom, or drag the speakers and listener to reposition them. **Shift + drag** a speaker vertically in 3D to adjust its height. Drag the chevron to rotate a main speaker or the listener. **Plan** switches to an overhead view; **3D** resets the camera.
 - **Listener → Headphones** defaults to **Automatic**. Desk looks for the form factor in the applied headphone profile, or the monitored device name if no profile is active. Unknown models use over-ear. Override it with over-ear, open-back, on-ear, in-ear, earbuds or no headphones. This changes the anti-aliased marble head, not the acoustic model or EQ.
@@ -167,7 +169,7 @@ The listener uses a cropped, simplified version of [SMK’s public-domain 3D sca
 - **Room → Speakers**: **+** adds a main, **+ WF** adds a woofer and **−** or **Delete** removes the selected source. Keep at least one main. Combine up to six virtual sources total, including up to four woofers. One main plays mono; multiple mains alternate left/right. Extra mains start at −6 dB. With three or more sources, select one to isolate its **Real** waves or choose **Listener** to see them all.
 - **WF** sources sum left and right, with a shared 40–200 Hz low-pass at 24 dB/octave (80 Hz by default). Set position, height, gain and polarity separately for each. These are simulated sources, not additional Windows outputs.
 
-![Plan showing first-order paths, woofer placement and low-pass controls](assets/features/desk-speakers.png)
+![Glass room in Plan view with the direct and reflected paths from the left rear woofer to the listener](assets/features/desk-speakers.png)
 
 - Choose **Open** or **Directional** to preview speaker coverage. **Aim L / R** and **Aim ↓ / ↑** are offsets from the listener’s ears. Drag either edge of the cone or adjust **Beam width** (30°–160°). Aim and beam width affect the visualization only; the release audio processor uses omnidirectional speakers.
 - Drag a dimension label to resize, or click its value and type. **Enter** applies; **Esc** cancels. Width and depth accept 1.50–50.00 m and height accepts 1.50–25.00 m. Click **m / ft** to switch lengths, temperatures and analysis units.

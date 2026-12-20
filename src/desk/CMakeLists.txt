@@ -9,6 +9,7 @@ add_executable(LyraDesk WIN32 main.cpp interaction.cpp dimension.cpp view.cpp ro
     scene.cpp models.cpp listener.cpp materials.cpp canvas.cpp audio.cpp equalizer.cpp endpoints.cpp input_monitor.cpp session.cpp output_view.cpp
     advanced.cpp correction.cpp tracking.cpp camera.cpp analysis.cpp
     "${apo}/filters/BiQuad.cpp" desk.rc listener.rc)
+set_source_files_properties(desk.rc PROPERTIES OBJECT_DEPENDS "${root}/assets/lyra-eq.ico")
 set_source_files_properties(listener.rc PROPERTIES OBJECT_DEPENDS "${root}/assets/david.mesh")
 # Clang needs standard coroutines for the SDK's Windows.Data.Json projection.
 set_source_files_properties(session.cpp circuit.cpp advanced.cpp correction.cpp tracking.cpp camera.cpp analysis.cpp
