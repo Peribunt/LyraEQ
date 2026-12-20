@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+#include <future>
 #include <memory>
 #include <string>
 #include <vector>
@@ -25,7 +26,8 @@ public:
     Preview& operator=(const Preview&) = delete;
 
     void start(const std::wstring& id);
-    void stop();
+    std::shared_future<void> stop();
+    bool idle() const;
     // Consumes the most recent frame; null until a new one arrives.
     std::shared_ptr<const Frame> latest() const;
     std::wstring error() const;
@@ -33,5 +35,6 @@ public:
 private:
     struct State;
     std::shared_ptr<State> state;
+    std::shared_future<void> worker;
 };
 }

@@ -17,7 +17,7 @@ using Status = Tracking::Status;
 enum Command {
     Toggle, RefreshDevices, FovDown10, FovDown, FovUp, FovUp10,
     GainDown10, GainDown, GainUp, GainUp10, Invert, Recenter, Begin, Capture, Cancel,
-    CopyError, CameraFirst = 100
+    CopyError, FlipPreview, CameraFirst = 100
 };
 
 IJsonValue request(const Tracking& t, const char* method, const char* payload = nullptr)
@@ -36,7 +36,10 @@ std::string settings(const Tracking& t, bool enabled)
     JsonObject config;
     config.SetNamedValue(L"enabled",JsonValue::CreateBooleanValue(enabled));
     config.SetNamedValue(L"cameraIndex",JsonValue::CreateNumberValue(t.camera));
-    if (!enabled) config.SetNamedValue(L"cameraId",JsonValue::CreateStringValue(t.deviceId));
+    if (!enabled) {
+        config.SetNamedValue(L"cameraId",JsonValue::CreateStringValue(t.deviceId));
+        config.SetNamedValue(L"flipPreview",JsonValue::CreateBooleanValue(t.flipPreview));
+    }
     config.SetNamedValue(L"horizontalFovDeg",JsonValue::CreateNumberValue(t.fov));
     config.SetNamedValue(L"yawMultiplier",JsonValue::CreateNumberValue(t.multiplier));
     config.SetNamedValue(L"invertYaw",JsonValue::CreateBooleanValue(t.invert));
@@ -96,7 +99,9 @@ void Tracking::load()
     const std::string text{std::istreambuf_iterator<char>(in),{}};
     const auto config = studio::call(nullptr,"head_tracking.normalize_config",text).GetObject();
     camera = int(config.GetNamedNumber(L"cameraIndex"));
-    deviceId = JsonObject::Parse(winrt::to_hstring(text)).GetNamedString(L"cameraId",L"");
+    const auto saved = JsonObject::Parse(winrt::to_hstring(text));
+    deviceId = saved.GetNamedString(L"cameraId",L"");
+    flipPreview = saved.GetNamedBoolean(L"flipPreview",true);
     fov = config.GetNamedNumber(L"horizontalFovDeg");
     multiplier = config.GetNamedNumber(L"yawMultiplier");
     invert = config.GetNamedBoolean(L"invertYaw");
@@ -117,8 +122,15 @@ bool Tracking::save() const
 
 void Tracking::stop()
 {
-    stopPreview();
-    handle.reset(); // The backend stops and joins its worker on destruction.
+    auto previewDone = stopPreview();
+    if (handle) {
+        // Release the shared reader before Argus closes the same camera.
+        // Joining the backend capture thread must not block the window thread.
+        closing = std::async(std::launch::async,[previewDone,tracker=std::move(handle)]() mutable {
+            if (previewDone.valid()) previewDone.wait();
+            tracker.reset();
+        });
+    }
     status = Status::Off;
     step = 0;
     hasPose = false;
@@ -137,10 +149,10 @@ void Tracking::scanDevices()
     nextScan = GetTickCount64()+5000;
 }
 
-void Tracking::stopPreview()
+std::shared_future<void> Tracking::stopPreview()
 {
-    preview.stop();
     previewing = false;
+    return preview.stop();
 }
 
 void Tracking::sync()
@@ -208,6 +220,8 @@ bool Tracking::capture()
     }
     // HeadCalibration::capture targets 90 degrees on either side of center.
     recenter(capturedCenter);
+    // In the room a left turn decreases facing. Cameras can report either sign.
+    invert = leftTurn>0;
     multiplier = std::clamp(180./(std::abs(leftTurn)+std::abs(delta)),.25,4.);
     summary = L"Calibrated   /   Left "+number(L"%.1f°",std::abs(leftTurn))+L"   /   Right "+
               number(L"%.1f°",std::abs(delta))+L"   /   Yaw "+number(L"%.2f×",multiplier);
@@ -215,11 +229,21 @@ bool Tracking::capture()
     return true;
 }
 
+double Tracking::facing() const
+{
+    const double turn = (yaw-center)*multiplier;
+    return step ? 0. : std::remainder(baseFacing+(invert ? -turn : turn),360.);
+}
+
 void Desk::trackingTick()
 {
     auto& t = tracking;
     const auto now = GetTickCount64();
     const bool visible = advanced && page==1 && !IsIconic(window);
+    if (t.closing.valid() && t.closing.wait_for(std::chrono::seconds(0))==std::future_status::ready) {
+        t.closing.get();
+        if (visible) refresh();
+    }
     if (visible && t.loaded && now>=t.nextScan) t.scanDevices();
     if (t.scan.valid() && t.scan.wait_for(std::chrono::seconds(0))==std::future_status::ready) {
         try {
@@ -247,7 +271,7 @@ void Desk::trackingTick()
         t.stopPreview();
         canvas.clearCamera();
     }
-    if (now<t.nextPoll || now<t.syncAt) return;
+    if (now<t.nextPoll || now<t.syncAt || (t.syncAt && !t.preview.idle())) return;
     if (!visible && t.step) {
         t.step = 0;
         t.error.clear();
@@ -266,11 +290,9 @@ void Desk::trackingTick()
         return;
     }
     if (t.step || t.status==Status::Tracking) {
-        // Match apply_tracking_pose without another JSON round trip per frame.
-        // Desk stores signed angles; Argus positive yaw turns the nose left.
-        const double mapped = t.step ? 0. : t.baseFacing+(t.invert ? 1. : -1.)*t.multiplier*(t.yaw-t.center);
+        const double mapped = t.facing();
         if (std::abs(std::remainder(mapped-room.facing_deg,360.))>.02) {
-            room.facing_deg = float(std::remainder(mapped,360.));
+            room.facing_deg = float(mapped);
             if (room.enabled) apply();
             if (!advanced && roomView) refresh();
         }
@@ -307,7 +329,7 @@ void Desk::trackingAction(int index)
         } else switch (index) {
         case RefreshDevices: t.scanDevices(); return;
         case Toggle:
-            if (!t.available()) return;
+            if (!t.available() || t.closing.valid()) return;
             t.handle.reset(lyra_head_tracker_create());
             if (!t.active()) throw std::runtime_error("Could not create the Argus head tracker.");
             t.sync();
@@ -321,6 +343,7 @@ void Desk::trackingAction(int index)
             t.summary.clear();
             break;
         case Invert: t.invert = !t.invert; break;
+        case FlipPreview: t.flipPreview = !t.flipPreview; break;
         case Cancel:
             t.step = 0;
             t.error.clear();
@@ -402,7 +425,8 @@ void Desk::trackingPanel()
     };
     canvas.fill(box(28,128,settingsWidth,h),panel,12);
     canvas.text(L"Argus  /  Webcam",box(48,146,settingsWidth-194,34),19,white,600);
-    buttonAt(settingsWidth-126,147,134,Toggle,t.active() ? L"Stop camera" : L"Start camera",t.active() || t.available(),t.active());
+    buttonAt(settingsWidth-126,147,134,Toggle,t.closing.valid() ? L"Stopping…" : t.active() ? L"Stop camera" : L"Start camera",
+             !t.closing.valid() && (t.active() || t.available()),t.active());
     canvas.text(t.active() ? L"Tracking stays on when you leave this page." : L"Camera access lasts only for this session.",
                 box(48,186,settingsWidth-40,23),13,soft);
     canvas.line({48,222},{settingsWidth+8,222},border);
@@ -429,8 +453,9 @@ void Desk::trackingPanel()
     adjust(1,L"Horizontal FOV",number(L"%.1f°",t.fov),FovDown,t.fov>10,t.fov<170,L"−10",L"+10");
     adjust(2,L"Yaw multiplier",number(L"%.2f×",t.multiplier),GainDown,t.multiplier>.25,t.multiplier<4,L"−0.5",L"+0.5");
     const float invertY = 222+3.5f*row-16;
-    canvas.text(L"Invert yaw",box(48,invertY,140,32),14,soft,500);
-    buttonAt(settingsWidth-166,invertY,126,Invert,t.invert ? L"Inverted" : L"Normal",edit,t.invert);
+    const float half = (settingsWidth-48)/2;
+    buttonAt(48,invertY,half,Invert,t.invert ? L"Invert yaw: On" : L"Invert yaw: Off",edit,t.invert);
+    buttonAt(56+half,invertY,half,FlipPreview,t.flipPreview ? L"Flip preview: On" : L"Flip preview: Off",true,t.flipPreview);
     canvas.line({48,222+4*row},{settingsWidth+8,222+4*row},border);
     canvas.text(t.devices.size()>16 ? L"Argus supports the first 16 cameras." :
                 L"Cameras detected: "+std::to_wstring(t.devices.size()),box(48,233+4*row,settingsWidth-40,24),13,soft);
@@ -458,7 +483,7 @@ void Desk::trackingPanel()
     const auto frame=t.previewing ? t.preview.latest() : nullptr;
     const auto error=t.previewing ? t.preview.error() : std::wstring{};
     if (!t.previewing || !error.empty() || !canvas.cameraFrame(preview,frame ? frame->pixels.data() : nullptr,
-            frame ? frame->width : 0,frame ? frame->height : 0,frame ? frame->stride : 0)) {
+            frame ? frame->width : 0,frame ? frame->height : 0,frame ? frame->stride : 0,t.flipPreview)) {
         if (!error.empty()) {
             canvas.clearCamera();
             canvas.text(L"Preview unavailable",preview,14,warning,500,1);

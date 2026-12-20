@@ -304,7 +304,7 @@ size_t Canvas::textPosition(std::wstring_view value, float size, float x)
     return hit.textPosition+(trailing ? hit.length : 0);
 }
 
-bool Canvas::cameraFrame(Rect bounds, const unsigned char* data, UINT w, UINT h, UINT stride)
+bool Canvas::cameraFrame(Rect bounds, const unsigned char* data, UINT w, UINT h, UINT stride, bool flip)
 {
     if (data) {
         if (preview && (preview->GetPixelSize().width!=w || preview->GetPixelSize().height!=h)) clearCamera();
@@ -323,7 +323,13 @@ bool Canvas::cameraFrame(Rect bounds, const unsigned char* data, UINT w, UINT h,
     const float x=(bounds.left+bounds.right)/2,y=(bounds.top+bounds.bottom)/2;
     const float dx=size.width*scale/2,dy=size.height*scale/2;
     const Rect dest{x-dx,y-dy,x+dx,y+dy};
+    D2D1::Matrix3x2F previous;
+    if (flip) {
+        context->GetTransform(&previous);
+        context->SetTransform(D2D1::Matrix3x2F(-1,0,0,1,2*x,0)*previous);
+    }
     context->DrawBitmap(preview.Get(),&dest,1,D2D1_INTERPOLATION_MODE_LINEAR);
+    if (flip) context->SetTransform(previous);
     return true;
 }
 

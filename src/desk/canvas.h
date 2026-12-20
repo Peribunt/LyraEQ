@@ -41,7 +41,7 @@ public:
               int weight = 400, int align = 0, float opacity = 1);
     float caretX(std::wstring_view value, float size, size_t position);
     size_t textPosition(std::wstring_view value, float size, float x);
-    bool cameraFrame(Rect bounds, const unsigned char* data, UINT width, UINT height, UINT stride);
+    bool cameraFrame(Rect bounds, const unsigned char* data, UINT width, UINT height, UINT stride, bool flip);
     void clearCamera() { preview.Reset(); }
     void path(const std::vector<Point>& points, Color color, float width = 1, float opacity = 1);
     void wave(const std::vector<Point>& points, float opacity);

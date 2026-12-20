@@ -15,7 +15,6 @@
 #include <cstdint>
 #include <cstring>
 #include <mutex>
-#include <thread>
 #include <utility>
 
 namespace webcam {
@@ -160,12 +159,11 @@ std::vector<Device> enumerate()
     return result;
 }
 
-// One MTA serializes opens and closes. Only the mailbox survives the UI object;
-// no capture operation, cancellation or device teardown runs under its mutex.
+// One MTA serializes opens and closes. Never call the driver under the mailbox mutex.
 struct Preview::State : std::enable_shared_from_this<State> {
     std::mutex mutex;
     std::condition_variable changed;
-    uint64_t generation = 0;
+    uint64_t generation = 0, waiting = 0;
     bool running = false, completed = false;
     std::wstring requested, message;
     std::unique_ptr<Frame> pending, spare;
@@ -196,26 +194,30 @@ struct Preview::State : std::enable_shared_from_this<State> {
         {
             std::lock_guard lock(mutex);
             if (ticket != generation) throw winrt::hresult_canceled();
+            waiting = ticket;
             completed = false;
         }
         auto operation = start();
         operation.Completed([weak=weak_from_this(), ticket](const auto&, auto) {
             if (auto self = weak.lock()) {
                 std::lock_guard lock(self->mutex);
-                if (ticket != self->generation) return;
+                if (ticket != self->waiting) return;
                 self->completed = true;
                 self->changed.notify_one();
             }
         });
         std::unique_lock lock(mutex);
         const bool ready = changed.wait_for(lock, 15s, [&]{ return completed || ticket != generation; });
-        const bool obsolete = ticket != generation;
-        lock.unlock();
-        if (!ready || obsolete) {
+        if (!completed) {
+            // Cancel only requests cancellation. Drain the completion before
+            // closing the reader/capture, even when a newer request is queued.
+            lock.unlock();
             operation.Cancel();
-            if (obsolete) throw winrt::hresult_canceled();
-            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_TIMEOUT), L"Camera preview timed out. Restart tracking.");
+            lock.lock();
+            if (!changed.wait_for(lock, 5s, [&]{ return completed; }) || !ready)
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_TIMEOUT), L"Camera preview timed out. Restart tracking.");
         }
+        lock.unlock();
         return operation.GetResults();
     }
 
@@ -300,9 +302,12 @@ struct Preview::State : std::enable_shared_from_this<State> {
         } catch (const winrt::hresult_error& e) {
             fail(ticket, cameraError(e.code(), e.message().c_str()));
         }
+        failed.revoke();
         if (reader) {
-            reader.StopAsync().get();
+            try { reader.StopAsync().get(); }
+            catch (const winrt::hresult_error& e) { fail(ticket, cameraError(e.code(), e.message().c_str())); }
             reader.Close();
+            reader = nullptr;
         }
         camera.Close();
     }
@@ -328,7 +333,11 @@ struct Preview::State : std::enable_shared_from_this<State> {
 };
 
 Preview::Preview() : state(std::make_shared<State>()) {}
-Preview::~Preview() { stop(); }
+Preview::~Preview()
+{
+    stop();
+    if (worker.valid()) worker.wait();
+}
 
 void Preview::start(const std::wstring& id)
 {
@@ -340,14 +349,20 @@ void Preview::start(const std::wstring& id)
     }
     state->requested = id;
     if (state->running) return;
-    std::thread(&State::run, state).detach();
+    worker = std::async(std::launch::async, &State::run, state).share();
     state->running = true;
 }
 
-void Preview::stop()
+std::shared_future<void> Preview::stop()
 {
     std::lock_guard lock(state->mutex);
     state->reset();
+    return worker;
+}
+
+bool Preview::idle() const
+{
+    return !worker.valid() || worker.wait_for(0s)==std::future_status::ready;
 }
 
 std::shared_ptr<const Frame> Preview::latest() const

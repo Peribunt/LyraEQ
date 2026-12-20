@@ -11,7 +11,8 @@ struct Tracking {
     // A live handle, never a setting on disk, is the user's camera opt-in.
     std::unique_ptr<LyraHeadTracker,decltype(&lyra_head_tracker_destroy)> handle{nullptr,lyra_head_tracker_destroy};
     bool active() const { return bool(handle); }
-    bool loaded = false, invert = false;
+    std::future<void> closing;
+    bool loaded = false, invert = false, flipPreview = true;
     int camera = 0;
     double fov = 60, multiplier = 2, center = 0, baseFacing = 0;
 
@@ -25,7 +26,7 @@ struct Tracking {
     bool previewing = false;
     bool available() const { return size_t(camera)<devices.size() && camera<=15; }
     void scanDevices();
-    void stopPreview();
+    std::shared_future<void> stopPreview();
     uint64_t nextPoll = 0, syncAt = 0;
     bool hasPose = false;
     double yaw = 0, pitch = 0, roll = 0, rms = 0;
@@ -40,4 +41,5 @@ struct Tracking {
     bool poll();
     void recenter(double angle);
     bool capture();
+    double facing() const;
 };

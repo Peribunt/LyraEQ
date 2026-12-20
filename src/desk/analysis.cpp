@@ -21,10 +21,10 @@ enum Action { Overview, Bands, Paths, Measure, Compute, Click, Noise, Sweep, Sto
 
 // Only inputs to Studio synthesis belong in the cache key. Mix, EQ and correction
 // are applied to the cached impulse when rendering, never baked into it.
-bool sameRoom(const SoundRoom& a,const SoundRoom& b)
+bool sameRoom(const SoundRoom& a,const SoundRoom& b,bool tracking)
 {
     return a.width==b.width && a.depth==b.depth && a.height==b.height && a.temperature_c==b.temperature_c &&
-        a.order==b.order && a.max_time_ms==b.max_time_ms && a.facing_deg==b.facing_deg &&
+        a.order==b.order && a.max_time_ms==b.max_time_ms && (tracking || a.facing_deg==b.facing_deg) &&
         a.listener_x==b.listener_x && a.listener_y==b.listener_y && a.speakerCount==b.speakerCount &&
         a.wooferCount==b.wooferCount && a.wooferLowpassHz==b.wooferLowpassHz &&
         std::equal(std::begin(a.material),std::end(a.material),b.material) &&
@@ -534,7 +534,11 @@ void Desk::analysisAction(int index)
         state.status.clear();
         state.command = index;
         const bool play = index>=Click && index<=Sweep;
-        state.job = std::async(std::launch::async,render,index,static_cast<const SoundRoom&>(room),state.source,
+        // Keep measurements, previews and exports at the same listener pose
+        // while live tracking continues to move the room's audio listener.
+        SoundRoom renderRoom = room;
+        renderRoom.facing_deg = state.snapshot.facing_deg;
+        state.job = std::async(std::launch::async,render,index,std::move(renderRoom),state.source,
             play && !bypass ? eq : Equalizer{},bypass,std::move(path),state.ir);
         state.pendingPlay = play;
     } catch (const winrt::hresult_error& e) { notify(e.message().c_str()); }
@@ -556,7 +560,7 @@ void Desk::analysisTick()
     try {
         auto result = state.job.get();
         if (state.command==Export) notify(result.status);
-        if (sameRoom(room,state.snapshot)) {
+        if (sameRoom(room,state.snapshot,tracking.active())) {
             if (result.metrics) state.metrics = std::move(result.metrics);
             if (result.ir) state.ir = std::move(result.ir);
             if (state.pendingPlay) state.play(std::move(result.pcm));
@@ -575,7 +579,7 @@ void Desk::analysisPanel()
     const bool first = !analysis.state;
     if (first) analysis.state = std::make_unique<RoomAnalysis::State>();
     auto& state = *analysis.state;
-    const bool changedRoom = first || !sameRoom(state.snapshot,room);
+    const bool changedRoom = first || !sameRoom(state.snapshot,room,tracking.active());
     if (changedRoom && !state.job.valid()) analysisAction(Measure);
     const bool busy = state.job.valid();
     const float end = width-28, w = end-28, top = 168, footer = height-208, bottom = footer-10;
@@ -585,8 +589,13 @@ void Desk::analysisPanel()
     button(28,128,98,Overview,L"Overview",true,state.tab==Overview);
     button(132,128,90,Bands,L"Bands",true,state.tab==Bands);
     button(228,128,108,Paths,L"Reflections",true,state.tab==Paths);
-    canvas.text(L"Studio model   ·   Approximate ears, omnidirectional sources and standard material profiles",
-        {346,128,end,158},12,muted,400,2);
+    if (tracking.active()) {
+        canvas.text(number(L"Analysis pose: %+.1f°",state.snapshot.facing_deg),{346,128,end-135,158},13,soft,500,2);
+        button(end-120,128,120,Measure,L"Update pose",!busy);
+    } else {
+        canvas.text(L"Studio model   ·   Approximate ears, omnidirectional sources and standard material profiles",
+            {346,128,end,158},12,muted,400,2);
+    }
     if (!state.metrics || changedRoom) {
         canvas.fill({28,top,end,bottom},panel,9);
         canvas.text(busy?L"Analyzing the room…":L"Room analysis unavailable",{28,top,end,bottom},15,soft,500,1);

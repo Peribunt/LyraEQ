@@ -146,11 +146,14 @@ The listener uses a cropped, simplified version of [SMK’s public-domain 3D sca
 ![Headphone correction with a measured response and search results](assets/features/desk-correction.png)
 
 - **Analysis:** inspect the overview, octave bands and reflection counts. Choose **All** or one source, then **Compute** a binaural room impulse response (BRIR). **Save WAV** writes stereo 48 kHz float32 audio with active headphone correction but without main EQ or dry mix. Click, noise and sweep previews play on the default output. **Stop** ends playback.
+  While tracking is on, charts, previews and WAV exports hold one listener angle. Select **Update pose** to measure at your current angle. Live room audio still follows your head.
 - **Model differences:** offline analysis, matching and WAV rendering use Studio’s standard material profiles. The live Desk driver uses the extended materials and scattering. The response is a simulation, not a microphone measurement.
 
 ![Room analysis with ear resonance, octave decay and a computed impulse response](assets/features/desk-analysis.png)
 
 - **Tracking:** choose a camera by name and select **Start camera** for a live preview and Argus yaw tracking (x64 AVX2/FMA). The list refreshes automatically without opening a camera. **Recenter** sets forward. **Calibrate** guides you through three poses; press **Space** to capture each. Tracking stays active across tabs until you stop it or close Desk. Preview runs only while Tracking is visible and requires a shareable camera. Desk does not save video or start the camera automatically.
+
+  **Flip preview** reverses only the picture. **Invert yaw** reverses only the listener’s turn and defaults to off. Calibration learns the direction from your left and right turns. Both settings are saved.
 
   If camera detection, startup or preview fails, select **Copy error** to copy the full message, including any text that does not fit on screen.
 
