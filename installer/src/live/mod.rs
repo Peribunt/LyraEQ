@@ -8,6 +8,7 @@ mod endpoints;
 mod engine;
 mod files;
 mod registry;
+mod vbcable;
 #[cfg(test)]
 mod tests;
 
@@ -151,13 +152,18 @@ fn configure(action: &str, ids: &[String]) -> Result<i32, String> {
         if !confirm(&format!("Restore the name and audio effects changed by Desk for {name}?\n{id}"), plan) { return Ok(1223); }
         std::slice::from_ref(target)
     } else {
-        if owned.is_empty() && plan == Change::Keep { return Ok(0); }
+        if owned.is_empty() && plan == Change::Keep {
+            if action == "--detach-all" {
+                return vbcable::remove().map(|_| 0);
+            }
+            return Ok(0);
+        }
         let message = if owned.is_empty() { "Remove Lyra Desk audio integration?".to_string() }
             else { format!("Restore names and audio effects changed by Desk on all {} devices?", owned.len()) };
         if !confirm(&message, plan) { return Ok(1223); }
         owned.as_slice()
     };
-    engine.disable(restore, |tx| {
+    let result = engine.disable(restore, |tx| {
         if owned_outputs(tx)? != ownership {
             return Err("Desk output ownership changed during setup. Refresh outputs and retry.".into());
         }
@@ -170,7 +176,17 @@ fn configure(action: &str, ids: &[String]) -> Result<i32, String> {
         drop(owner);
         if ownership.legacy.is_none() || restore.is_some() { tx.delete(OWNER)?; }
         Ok(change)
-    })
+    });
+    if action == "--detach-all" {
+        let cable = vbcable::remove();
+        return match (result, cable) {
+            (Ok(status), Ok(())) => Ok(status),
+            (Err(error), Ok(())) => Err(error),
+            (Ok(_), Err(error)) => Err(error),
+            (Err(a), Err(b)) => Err(format!("{a}\n{b}")),
+        };
+    }
+    result
 }
 
 #[derive(Default, PartialEq)]

@@ -110,7 +110,7 @@ LyraEQ.exe --no-sync --no-update --data-dir "%TEMP%\LyraDeskPreview"
 ### Installer and shipping
 
 - Setup checks the system-wide Equalizer APO and its three audio libraries. It installs the bundled engine if missing, backs up a non-Lyra installation before upgrading in place, and replaces only missing or changed DLLs. A matching registered engine is left running; existing EQ settings and device choices are preserved.
-- Install location: `%LOCALAPPDATA%\Programs\Lyra Desk`. Uninstall from Windows Settings → Apps → Installed apps → **Lyra Desk**, or run `%LOCALAPPDATA%\Programs\Lyra Desk\Uninstall.exe`. Presets in `Documents\Lyra EQ` and the session in `%LOCALAPPDATA%\Lyra EQ` are retained.
+- Install location: `%LOCALAPPDATA%\Programs\Lyra Desk`. Uninstall from Windows Settings → Apps → Installed apps → **Lyra Desk**, or run `%LOCALAPPDATA%\Programs\Lyra Desk\Uninstall.exe`. Presets in `Documents\Lyra EQ` and the session in `%LOCALAPPDATA%\Lyra EQ` are retained. Uninstall removes the bundled VB-CABLE driver, its device, service, driver package, endpoints and leftover registry entries.
 - Setup is per-user and does not remove an older system-wide Studio installation or attach devices. Close Studio before switching to Desk and do not let both applications write the same Equalizer APO configuration.
 - See [shipping](docs/shipping.md) for portable and installed layouts.
 

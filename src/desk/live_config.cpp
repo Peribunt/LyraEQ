@@ -37,6 +37,84 @@ bool managed(const fs::path& target)
     char prefix[sizeof marker]{};
     return in.read(prefix,sizeof marker-1) && std::string_view(prefix)==marker;
 }
+
+bool policyStoreHasCable()
+{
+    HKEY root{};
+    constexpr wchar_t store[] = L"Software\\Microsoft\\Internet Explorer\\LowRegistry\\Audio\\PolicyConfig\\PropertyStore";
+    if (RegOpenKeyExW(HKEY_CURRENT_USER,store,0,KEY_READ,&root)!=ERROR_SUCCESS) return false;
+    bool found = false;
+    for (DWORD index=0; !found; ++index) {
+        wchar_t name[256]{};
+        DWORD length = 256;
+        const auto status = RegEnumKeyExW(root,index,name,&length,nullptr,nullptr,nullptr,nullptr);
+        if (status==ERROR_NO_MORE_ITEMS) break;
+        if (status!=ERROR_SUCCESS) break;
+        HKEY key{};
+        if (RegOpenKeyExW(root,name,0,KEY_READ,&key)!=ERROR_SUCCESS) continue;
+        for (DWORD valueIndex=0; !found; ++valueIndex) {
+            wchar_t valueName[512]{};
+            DWORD valueNameLength = 512;
+            DWORD type = 0;
+            DWORD size = 0;
+            const auto valueStatus = RegEnumValueW(key,valueIndex,valueName,&valueNameLength,nullptr,&type,nullptr,&size);
+            if (valueStatus==ERROR_NO_MORE_ITEMS) break;
+            if (valueStatus!=ERROR_SUCCESS && valueStatus!=ERROR_MORE_DATA) break;
+            if (type!=REG_SZ && type!=REG_EXPAND_SZ && type!=REG_MULTI_SZ) continue;
+            std::wstring data(size/2,L'\0');
+            DWORD actual = size;
+            valueNameLength = 512;
+            if (RegEnumValueW(key,valueIndex,valueName,&valueNameLength,nullptr,&type,
+                reinterpret_cast<BYTE*>(data.data()),&actual)!=ERROR_SUCCESS) continue;
+            data.resize(actual/2);
+            if (!data.empty()) CharLowerBuffW(data.data(),static_cast<DWORD>(data.size()));
+            if (data.find(L"vbaudiovacwdm")!=std::wstring::npos || data.find(L"vb-audio")!=std::wstring::npos) found = true;
+        }
+        RegCloseKey(key);
+    }
+    RegCloseKey(root);
+    return found;
+}
+
+bool routingLeftovers()
+{
+    if (policyStoreHasCable()) return true;
+    constexpr const wchar_t* keys[] = {
+        L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\VB:VBCABLE {87459874-1236-4469}",
+        L"SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\VB:VBCABLE {87459874-1236-4469}",
+        L"SYSTEM\\CurrentControlSet\\Services\\VBAudioVACMME",
+        L"SOFTWARE\\VB-Audio\\Cable",
+        L"SOFTWARE\\VB-Audio",
+        L"SOFTWARE\\WOW6432Node\\VB-Audio",
+        L"SYSTEM\\CurrentControlSet\\Control\\MediaCategories\\{B961F7FC-8C2D-4378-9DA3-5A3A89511B74}",
+        L"SYSTEM\\CurrentControlSet\\Control\\MediaCategories\\{B961F7FD-8C2D-4378-9DA3-5A3A89511B74}",
+        L"SYSTEM\\CurrentControlSet\\Control\\MediaCategories\\{B961F7FD-8C2D-4378-9DA3-5A3A89511B75}",
+    };
+    for (const auto* path : keys) {
+        HKEY key{};
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,path,0,KEY_READ,&key)==ERROR_SUCCESS) {
+            RegCloseKey(key);
+            return true;
+        }
+    }
+    for (const auto* variable : {L"ProgramFiles", L"ProgramFiles(x86)"}) {
+        wchar_t base[MAX_PATH]{};
+        const auto length = GetEnvironmentVariableW(variable,base,MAX_PATH);
+        if (length && length<MAX_PATH && fs::is_directory(fs::path(base)/L"VB"/L"CABLE")) return true;
+    }
+    wchar_t windows[MAX_PATH]{};
+    const auto windowsLength = GetEnvironmentVariableW(L"SystemRoot",windows,MAX_PATH);
+    if (windowsLength && windowsLength<MAX_PATH) {
+        std::error_code error;
+        const auto repository = fs::path(windows)/L"System32"/L"DriverStore"/L"FileRepository";
+        for (fs::directory_iterator entry(repository,error), end; !error && entry!=end; entry.increment(error)) {
+            auto name = entry->path().filename().wstring();
+            if (!name.empty()) CharLowerBuffW(name.data(),static_cast<DWORD>(name.size()));
+            if (name.rfind(L"vbmmecable64_win10.inf_",0)==0 || name.rfind(L"vbaudio",0)==0) return true;
+        }
+    }
+    return false;
+}
 }
 
 fs::path configDirectory()
@@ -196,7 +274,7 @@ void restore(const fs::path& dir)
 
 void setupEngine(const fs::path& folder, bool removing)
 {
-    if (removing ? !owned() : engineStatus()==EngineStatus::Current) return;
+    if (removing ? (!owned() && !routingLeftovers()) : engineStatus()==EngineStatus::Current) return;
     const auto exe = folder/L"LyraLive.exe";
     SHELLEXECUTEINFOW request{sizeof request};
     request.fMask = SEE_MASK_NOCLOSEPROCESS|SEE_MASK_NOASYNC;

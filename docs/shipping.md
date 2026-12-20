@@ -34,6 +34,9 @@ see [Desk controls](../README.md#lyra-desk-controls) and the
   are retained. Desk restores the original engine from its legacy backup
   without overwriting your current configuration. A private Desk engine is
   removed only when no other devices or applications have adopted it.
+  Uninstall also removes the bundled VB-CABLE virtual cable driver, its PnP
+  device, service, driver package, audio endpoints, policy-store entries and
+  install files, including leftovers from an earlier vendor uninstall.
 
 ## Updating from Studio
 

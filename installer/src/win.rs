@@ -16,6 +16,7 @@ pub(crate) mod live;
 type Hkey = isize;
 
 const HKEY_LOCAL_MACHINE: Hkey = 0x80000002u32 as i32 as isize;
+const HKEY_CURRENT_USER: Hkey = 0x80000001u32 as i32 as isize;
 const KEY_READ: u32 = 0x20019;
 const KEY_WRITE: u32 = 0x20006;
 const KEY_WOW64_64KEY: u32 = 0x0100;
@@ -87,6 +88,17 @@ extern "system" {
         cbdata: u32,
     ) -> i32;
     fn RegDeleteValueW(hkey: Hkey, lpvaluename: *const u16) -> i32;
+    fn RegDeleteTreeW(hkey: Hkey, lpsubkey: *const u16) -> i32;
+    fn RegEnumValueW(
+        hkey: Hkey,
+        dwindex: u32,
+        lpvaluename: *mut u16,
+        lpcchvaluename: *mut u32,
+        lpreserved: *mut u32,
+        lptype: *mut u32,
+        lpdata: *mut u8,
+        lpcbdata: *mut u32,
+    ) -> i32;
     fn RegEnumKeyExW(
         hkey: Hkey,
         dwindex: u32,
@@ -190,6 +202,19 @@ impl Drop for RegKey {
 impl RegKey {
     fn open(path: &str) -> Option<RegKey> {
         Self::open_with_access(path, KEY_READ | KEY_WOW64_64KEY)
+    }
+
+    fn open_user(path: &str) -> Option<RegKey> {
+        let path_w = wide(path);
+        let mut handle: Hkey = 0;
+        let status = unsafe {
+            RegOpenKeyExW(HKEY_CURRENT_USER, path_w.as_ptr(), 0, KEY_READ, &mut handle)
+        };
+        if status == ERROR_SUCCESS {
+            Some(RegKey(handle))
+        } else {
+            None
+        }
     }
 
     fn open_with_access(path: &str, access: u32) -> Option<RegKey> {
@@ -386,6 +411,66 @@ impl RegKey {
         }
         result
     }
+
+    fn values(&self) -> Vec<(String, u32, Vec<u8>)> {
+        const ERROR_NO_MORE_ITEMS: i32 = 259;
+        let mut result = Vec::new();
+        let mut index = 0u32;
+        loop {
+            let mut name = [0u16; 512];
+            let mut name_length = name.len() as u32;
+            let mut value_type = 0u32;
+            let mut size = 0u32;
+            let status = unsafe {
+                RegEnumValueW(
+                    self.0,
+                    index,
+                    name.as_mut_ptr(),
+                    &mut name_length,
+                    null_mut(),
+                    &mut value_type,
+                    null_mut(),
+                    &mut size,
+                )
+            };
+            if status == ERROR_NO_MORE_ITEMS {
+                break;
+            }
+            if status != ERROR_SUCCESS && status != ERROR_MORE_DATA {
+                break;
+            }
+            let mut data = vec![0u8; size as usize];
+            let mut actual = size;
+            name_length = name.len() as u32;
+            let status = unsafe {
+                RegEnumValueW(
+                    self.0,
+                    index,
+                    name.as_mut_ptr(),
+                    &mut name_length,
+                    null_mut(),
+                    &mut value_type,
+                    if data.is_empty() { null_mut() } else { data.as_mut_ptr() },
+                    &mut actual,
+                )
+            };
+            if status != ERROR_SUCCESS {
+                break;
+            }
+            data.truncate(actual as usize);
+            result.push((
+                String::from_utf16_lossy(&name[..name_length as usize]),
+                value_type,
+                data,
+            ));
+            index += 1;
+        }
+        result
+    }
+}
+
+fn delete_tree(root: Hkey, path: &str) -> i32 {
+    unsafe { RegDeleteTreeW(root, wide(path).as_ptr()) }
 }
 
 fn enable_privilege(privilege_name: &str) -> bool {
