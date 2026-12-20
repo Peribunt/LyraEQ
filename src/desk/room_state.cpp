@@ -76,12 +76,12 @@ fs::path Room::save(const fs::path& folder) const
 std::string Room::presetText() const
 {
     std::ostringstream out;
-    out << "LyraRoom 8\n" << std::setprecision(9) << width << ' ' << depth << ' ' << height << ' ' << temperature_c << '\n';
+    out << "LyraRoom 9\n" << std::setprecision(9) << width << ' ' << depth << ' ' << height << ' ' << temperature_c << '\n';
     for (int id : material) out << id << ' ';
     out << order << ' ' << max_time_ms
         << '\n' << facing_deg << ' ' << listener_x << ' ' << listener_y << ' ' << mix << '\n';
     out << speakerCount << ' ' << wooferCount << ' ' << wooferLowpassHz << ' ' << preampDb << ' ' << bypassEq
-        << ' ' << (autoFace ? 1 : 0) << '\n';
+        << ' ' << (autoFace ? 1 : 0) << ' ' << (mirrorPlacement ? 1 : 0) << '\n';
     for (int i=0;i<speakerCount;++i) {
         const auto& s = speakers[i];
         out << s.x << ' ' << s.y << ' ' << s.z << ' ' << s.gain_db << ' ' << s.polarity << '\n';
@@ -109,7 +109,8 @@ Room Room::parse(std::istream& in,bool* legacy)
     in >> r.width >> r.depth >> r.height >> r.temperature_c;
     for (int& id : r.material) in >> id;
     in >> r.order >> r.max_time_ms >> r.facing_deg >> r.listener_x >> r.listener_y >> r.mix;
-    const bool autoFaceHeader = header=="LyraRoom 8";
+    const bool mirrorHeader = header=="LyraRoom 9";
+    const bool autoFaceHeader = mirrorHeader || header=="LyraRoom 8";
     const bool routing = autoFaceHeader || header=="LyraRoom 7";
     if (legacy) *legacy = !routing;
     const bool layout = header=="LyraRoom 6" || routing;
@@ -122,6 +123,12 @@ Room Room::parse(std::istream& in,bool* legacy)
         if (!(in >> autoFace) || (autoFace != 0 && autoFace != 1))
             throw std::runtime_error("Invalid auto-face setting");
         r.autoFace = autoFace != 0;
+    }
+    if (mirrorHeader) {
+        int mirror = 0;
+        if (!(in >> mirror) || (mirror != 0 && mirror != 1))
+            throw std::runtime_error("Invalid mirror-placement setting");
+        r.mirrorPlacement = mirror != 0;
     }
     for (int i=0;i<r.speakerCount;++i) {
         auto& s = r.speakers[i];
@@ -200,6 +207,35 @@ void Room::faceAllSpeakers()
     for (int i=0;i<speakerCount;++i) {
         aim.degrees[i] = listenerBearing(i);
         aim.pitch_deg[i] = listenerPitch(i);
+    }
+}
+
+int Room::mirrorPartner(int speaker) const
+{
+    if (speaker < 0 || speaker >= speakerCount) return -1;
+    if (woofer(speaker)) {
+        const int index = speaker - mains();
+        if (index % 2 == 0) return index + 1 < wooferCount ? speaker + 1 : -1;
+        return speaker - 1;
+    }
+    if (speaker % 2 == 0) return speaker + 1 < mains() ? speaker + 1 : -1;
+    return speaker - 1;
+}
+
+void Room::mirrorSpeaker(int source)
+{
+    const int partner = mirrorPartner(source);
+    if (partner < 0) return;
+    const float offset = aimOffset(partner);
+    const float pitch = pitchOffset(partner);
+    speakers[partner].x = std::clamp(width - speakers[source].x, 0.f, width);
+    speakers[partner].y = std::clamp(speakers[source].y, 0.f, depth);
+    speakers[partner].z = std::clamp(speakers[source].z, 0.f, height);
+    if (autoFace) {
+        faceAllSpeakers();
+    } else if (aim.width_deg[partner]) {
+        aim.degrees[partner] = std::remainder(listenerBearing(partner)+offset,360.f);
+        setPitchOffset(partner,pitch);
     }
 }
 
@@ -400,8 +436,14 @@ void Desk::setValue(C id, float v)
             for (int i=0;i<room.speakerCount;++i) room.aim.width_deg[i] = v;
         } else room.aim.width_deg[inspector-2] = v;
         break;
-    case C::PosX: place(inspector,{v,location(inspector).y}); break;
-    case C::PosY: place(inspector,{location(inspector).x,v}); break;
+    case C::PosX:
+        place(inspector,{v,location(inspector).y});
+        if (room.mirrorPlacement && inspector>=2) room.mirrorSpeaker(inspector-2);
+        break;
+    case C::PosY:
+        place(inspector,{location(inspector).x,v});
+        if (room.mirrorPlacement && inspector>=2) room.mirrorSpeaker(inspector-2);
+        break;
     case C::Elevation: {
         if (inspector==Room::allTab) {
             float offset[LYRA_MAX_SPEAKERS];
@@ -418,6 +460,7 @@ void Desk::setValue(C id, float v)
         room.speakers[i].z = v;
         if (room.aim.width_deg[i]) room.setPitchOffset(i,offset);
         if (room.autoFace) room.faceAllSpeakers();
+        if (room.mirrorPlacement && inspector>=2) room.mirrorSpeaker(i);
         break;
     }
     case C::SpeakerGain:

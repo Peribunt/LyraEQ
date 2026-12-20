@@ -110,6 +110,7 @@ void Desk::roomPanel()
                           hover.id==C::Pitch ? L"− below ears  /  + above ears" :
                           hover.id==C::AutoFace ? L"Keep all speakers aimed at the listener" :
                           hover.id==C::ResetPlacement ? L"Place all speakers in a symmetric ideal layout" :
+                          hover.id==C::MirrorPlacement ? L"Mirror the dragged speaker across the room center" :
                           hover.id==C::Facing && inspector!=1 ? (room.autoFace ? L"Auto-face is on (Speakers → All)" : L"0° faces the listener") :
                           hover.id==C::Orbit ? L"Drag to orbit" : L"";
         canvas.text(hint,box(294,76,cut-585,32),12,muted);

@@ -30,7 +30,7 @@ enum class Control {
     Outputs, Device, Monitor, Detach, UpdateRoomDriver, Refresh, Restore, Mode, Scale, Channel, Flatten,
     CopyCurve, PasteCurve, Hold, Split, Library, LoadSaved, SetChannel, SaveAs,
     EqView, RoomView, RoomPower, RoomPoint, Inspector, AddSpeaker, RemoveSpeaker, Surface, Material, Polarity,
-    Face, Orbit, Dimension, Readout, Projection, Reflections, SelectSurface, Aim, BeamEdge, Radiation, WaveMode
+    Face, Orbit, Dimension, Readout, Projection, Reflections, MirrorPlacement, SelectSurface, Aim, BeamEdge, Radiation, WaveMode
 };
 
 inline bool parameter(Control id) { return id >= Control::Frequency && id <= Control::InputGain; }
@@ -45,7 +45,7 @@ struct Range {
 
 inline constexpr const char* channelNames[] = {"","L","R","C","SUB","RL","RR","SL","SR"};
 struct Room : SoundRoom {
-    bool enabled = false, edited = false, autoFace = false;
+    bool enabled = false, edited = false, autoFace = false, mirrorPlacement = false;
     static constexpr int soundTab = LYRA_MAX_SPEAKERS+2;
     static constexpr int allTab = LYRA_MAX_SPEAKERS+3;
     float lastWidth[LYRA_MAX_SPEAKERS]{80,80,80,80,80,80};
@@ -67,6 +67,8 @@ struct Room : SoundRoom {
     void setPitchOffset(int speaker, float degrees);
     void faceAllSpeakers();
     void resetPlacement();
+    int mirrorPartner(int speaker) const;
+    void mirrorSpeaker(int source);
     static Room preset(int index);
     static Room load(const fs::path& path);
     std::string presetText() const;

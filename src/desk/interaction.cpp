@@ -287,6 +287,11 @@ void Desk::activate(Hit hit)
         room.resetPlacement();
         commit(true);
         break;
+    case C::MirrorPlacement:
+        remember();
+        room.mirrorPlacement = !room.mirrorPlacement;
+        commit(true);
+        break;
     case C::RoomPower:
         room.enabled = !room.enabled;
         modified = true;
@@ -573,7 +578,10 @@ void Desk::move(Point p)
         if (inspector>=2 && !camera.topDown() && (GetKeyState(VK_SHIFT)<0)) {
             const auto& source = undo.back().room.speakers[inspector-2];
             setValue(C::Elevation,source.z-dy/camera.axis[2].y);
-        } else place(inspector,{dragOffset.x+delta.x,dragOffset.y+delta.y});
+        } else {
+            place(inspector,{dragOffset.x+delta.x,dragOffset.y+delta.y});
+            if (room.mirrorPlacement && inspector>=2) room.mirrorSpeaker(inspector-2);
+        }
         commit(true);
         return;
     }
