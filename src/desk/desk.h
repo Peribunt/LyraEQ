@@ -3,6 +3,7 @@
 #include "style.h"
 #include <ui/window.h>
 #include "equalizer.h"
+#include "effects.h"
 #include "audio.h"
 #include "mixer.h"
 #include "routing_setup.h"
@@ -33,13 +34,14 @@ enum class Control {
     HeadsetMenu, SetHeadset,
     Outputs, Device, Monitor, Detach, UpdateRoomDriver, Refresh, Restore, Mode, Scale, Channel, Flatten,
     CopyCurve, PasteCurve, Hold, Split, Library, LoadSaved, SetChannel, SaveAs,
-    EqView, RoomView, RoomPower, RoomPoint, Inspector, AddSpeaker, RemoveSpeaker, Surface, Material, Polarity,
+    EqView, EffectsView, RoomView, RoomPower, RoomPoint, Inspector, AddSpeaker, RemoveSpeaker, Surface, Material, Polarity,
     Face, Orbit, Dimension, Readout, Projection, Reflections, MirrorPlacement, SelectSurface, Aim, BeamEdge, Radiation, WaveMode,
     MixerView, Routing, AppRoute, AppAuto, AppVolume,
-    AppMute, WindowsMixer
+    AppMute, WindowsMixer,
+    EffectsOrder, ReverseChannels, CrossfeedFilter, Crossfeed
 };
 
-inline bool parameter(Control id) { return id >= Control::Frequency && id <= Control::InputGain; }
+inline bool parameter(Control id) { return (id >= Control::Frequency && id <= Control::InputGain) || id == Control::Crossfeed; }
 
 struct Range {
     float low, high, step;
@@ -96,6 +98,7 @@ struct Room : SoundRoom {
 struct Snapshot {
     Equalizer eq;
     Room room;
+    Effects effects;
     bool togglePower = false;
 };
 
@@ -114,6 +117,7 @@ private:
     view::Tween powerKnob, roomKnob, outputArrow, correctionArrow, routingKnob;
     Audio audio;
     Equalizer eq = Equalizer::preset(0);
+    Effects effects;
     Room room = Room::preset(0);
     std::deque<Snapshot> undo, redo;
     // Preserve previously saved Media settings in desk.state, never in the shared editor.
@@ -149,6 +153,7 @@ private:
     bool followingHead() const { return room.enabled && tracking.active(); }
     void followPose(float angle);
     bool roomView = false;
+    bool effectsView = false;
     bool advanced = false, imperial = false;
     int page = 0, theme = 0;
     Correction correction;
@@ -219,6 +224,8 @@ private:
     bool copyText(std::wstring_view text);
     void outputBar(Rect bounds);
     void outputMenu();
+    void effectsPanel();
+    void commitEffects();
     std::vector<Equalizer> savedEq;
     std::vector<Room> savedRooms;
     ULONGLONG updateAt = 0, toastUntil = 0, wheelAt = 0;

@@ -48,7 +48,7 @@ void Desk::remember()
 {
     modified = true;
     if (undo.size() >= 80) undo.pop_front();
-    undo.push_back({eq,room});
+    undo.push_back({eq,room,effects});
     redo.clear();
     lastWheel = {};
 }
@@ -57,7 +57,7 @@ void Desk::apply()
 {
     pending = false;
     dirty = true;
-    audio.apply(eq,bypass,room.active());
+    audio.apply(eq,bypass,room.active(),effects);
 }
 
 void Desk::commit(bool acoustic)
@@ -72,12 +72,20 @@ void Desk::commit(bool acoustic)
     refresh();
 }
 
+void Desk::commitEffects()
+{
+    modified = true;
+    if (!pending) updateAt = GetTickCount64() + 40;
+    pending = true;
+    refresh();
+}
+
 void Desk::switchEq(Equalizer next)
 {
     next.limit(maxHz());
     remember();
     eq = std::move(next);
-    roomView = advanced = mixerView = false;
+    roomView = advanced = mixerView = effectsView = false;
     apply();
     refresh();
 }
@@ -255,10 +263,35 @@ void Desk::activate(Hit hit)
     case C::Library: readLibrary(); menu = C::Library; scroll = 0; break;
     case C::LoadSaved: loadSaved(hit.index); break;
     case C::DeleteSaved: deleteSaved(hit.index); break;
-    case C::EqView: case C::RoomView: advanced = mixerView = false; roomView = hit.id==C::RoomView; break;
-    case C::MixerView: advanced = false; mixerView = true; break;
-    case C::Advanced: mixerView = false; advanced = true; break;
-    case C::CorrectionLink: mixerView = false; advanced = true; page = 0; break;
+    case C::EqView: case C::RoomView:
+        advanced = mixerView = effectsView = false;
+        roomView = hit.id==C::RoomView;
+        break;
+    case C::EffectsView:
+        advanced = mixerView = roomView = false;
+        effectsView = true;
+        break;
+    case C::MixerView: advanced = effectsView = false; mixerView = true; break;
+    case C::Advanced: mixerView = effectsView = false; advanced = true; break;
+    case C::CorrectionLink: mixerView = effectsView = false; advanced = true; page = 0; break;
+    case C::EffectsOrder:
+        if (hit.index<0 || hit.index>1 || effects.order==EffectOrder(hit.index)) break;
+        remember();
+        effects.order = EffectOrder(hit.index);
+        commitEffects();
+        break;
+    case C::ReverseChannels:
+        if (hit.index<0 || hit.index>2 || effects.reverse==ReverseChannels(hit.index)) break;
+        remember();
+        effects.reverse = ReverseChannels(hit.index);
+        commitEffects();
+        break;
+    case C::CrossfeedFilter:
+        if (hit.index<0 || hit.index>2 || effects.crossfeed==CrossfeedFilter(hit.index)) break;
+        remember();
+        effects.crossfeed = CrossfeedFilter(hit.index);
+        commitEffects();
+        break;
     case C::SavedPhones: case C::UsePhone: case C::DeletePhone: savedPhoneAction(hit); break;
     case C::Page: page = hit.index; break;
     case C::SearchField: focusSearch(true); break;
@@ -447,10 +480,11 @@ void Desk::activate(Hit hit)
         auto next = from.back();
         next.eq.limit(maxHz());
         next.room.enabled = room.enabled;
-        to.push_back({std::move(eq),std::move(room),next.togglePower});
+        to.push_back({std::move(eq),std::move(room),effects,next.togglePower});
         if (next.togglePower) bypass = !bypass;
         eq = std::move(next.eq);
         room = std::move(next.room);
+        effects = next.effects;
         if (inspector!=Room::soundTab && inspector!=Room::allTab) inspector = std::min(inspector,room.speakerCount+1);
         from.pop_back();
         lastWheel = {};
@@ -640,7 +674,8 @@ void Desk::slide()
     if (id==C::InputGain) {
         modified = true;
         refresh();
-    } else commit(id >= C::Width);
+    } else if (id==C::Crossfeed) commitEffects();
+    else commit(id >= C::Width);
 }
 
 void Desk::up()
@@ -714,5 +749,6 @@ void Desk::adjust(Hit target, float steps)
     const float current = value(target.id);
     const float step = node ? .1f : range(target.id).step;
     setValue(target.id,current+steps*step);
-    commit(target.id >= C::Width);
+    if (target.id==C::Crossfeed) commitEffects();
+    else commit(target.id >= C::Width);
 }

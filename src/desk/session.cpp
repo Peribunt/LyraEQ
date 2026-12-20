@@ -148,6 +148,14 @@ void Desk::loadSession()
 {
     try {
         const auto root = dataFolder();
+        try {
+            if (std::ifstream effectsIn{root/L"desk-effects.txt",std::ios::binary}) {
+                effects = Effects::parse(std::string(std::istreambuf_iterator<char>(effectsIn),{}));
+            }
+        } catch (const std::exception&) {
+            effects = {};
+            notify(L"Could not read the saved effects settings.");
+        }
         std::ifstream in(root/L"desk.state",std::ios::binary);
         if (in) {
             std::string header,eqName,roomName,ids;
@@ -254,6 +262,7 @@ void Desk::saveSession()
         if (!pinned.empty()) out << " routingOutput " << fs::path(pinned).u8string();
         out << '\n' << room.presetText() << eq.presetText();
         live::writeAtomic(root/L"desk.state",out.str());
+        live::writeAtomic(root/L"desk-effects.txt",effects.presetText());
         modified = false;
     } catch (const std::exception&) { notify(L"Could not save the Desk session to Local AppData."); }
 }

@@ -144,6 +144,13 @@ build\ui\LyraUIGallery.exe
 
 See [ui.h](src/ui/include/ui/ui.h) and the [interactive gallery](src/ui/examples/gallery.cpp) for embedding instructions.
 
+### Effects controls reference
+
+- **Effect order:** **Before EQ** or **After EQ** places the crossfeed stage relative to the main equalizer.
+- **Reverse channels:** **Off**, **Before EQ** or **After EQ** swaps left and right with Equalizer APO `Copy` routing.
+- **Crossfeed filter:** **Off**, **Chu Moy** (700 Hz, −6 dB feed, 0.26 ms delay) or **Jan Meier** (650 Hz, −9.5 dB feed, 0.32 ms delay). Crossfeed uses filtered, delayed copies of the opposite channel with preamp headroom compensation.
+- **Crossfeed channels:** drag from **Mono** (maximum crossfeed) to **Stereo** (channels separate). The setting is saved with the Desk session.
+
 ### Room controls reference
 
 - **Room → Speakers:** **+** adds a main, **+ WF** adds a woofer and **−** or **Delete** removes the selected source. Keep at least one main; combine up to six virtual sources including up to four woofers. One main plays mono; multiple mains alternate left/right. Extra mains start at −6 dB.

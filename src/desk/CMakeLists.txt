@@ -1,7 +1,7 @@
 enable_language(RC)
 configure_file("${root}/assets/routing/VBCABLE_Driver_Pack46.zip" "${dist}/VBCABLE_Driver_Pack46.zip" COPYONLY)
 add_subdirectory(../ui ui)
-add_library(DeskCircuit STATIC circuit.cpp live_config.cpp ../engine/room.cpp)
+add_library(DeskCircuit STATIC circuit.cpp effects.cpp live_config.cpp ../engine/room.cpp)
 target_compile_features(DeskCircuit PUBLIC cxx_std_17)
 target_compile_definitions(DeskCircuit PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_include_directories(DeskCircuit PUBLIC "${root}/src/engine" "${apo}")
@@ -10,7 +10,7 @@ add_library(DeskRouting STATIC endpoints.cpp routing_setup.cpp cable.cpp)
 target_compile_features(DeskRouting PUBLIC cxx_std_17)
 target_compile_definitions(DeskRouting PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_link_libraries(DeskRouting PUBLIC shell32 ole32 advapi32 uuid cfgmgr32 winhttp bcrypt)
-add_executable(LyraDesk WIN32 main.cpp dialog.cpp interaction.cpp dimension.cpp view.cpp room_view.cpp room_state.cpp
+add_executable(LyraDesk WIN32 main.cpp dialog.cpp interaction.cpp dimension.cpp view.cpp effects_view.cpp room_view.cpp room_state.cpp
     scene.cpp models.cpp listener.cpp materials.cpp canvas.cpp audio.cpp equalizer.cpp input_monitor.cpp session.cpp output_view.cpp
     advanced.cpp correction.cpp tracking.cpp camera.cpp analysis.cpp mixer.cpp mixer_view.cpp profiles.cpp app_routing.cpp
     "${apo}/filters/BiQuad.cpp" desk.rc listener.rc)

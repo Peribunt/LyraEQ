@@ -6,6 +6,7 @@
 #include <memory>
 
 struct Equalizer;
+struct Effects;
 
 struct SoundRoom : LyraRoom {
     LyraAim3D aim{{162,-162},{},{}};
@@ -58,7 +59,7 @@ class Audio : public Meter {
 public:
     Audio();
     ~Audio();
-    void apply(const Equalizer& eq, bool bypass, const SoundRoom* room);
+    void apply(const Equalizer& eq, bool bypass, const SoundRoom* room, const Effects& effects);
     void setOutputs(std::vector<std::wstring> guids, bool appRouting = false);
     void scan();
     void watch(int index);

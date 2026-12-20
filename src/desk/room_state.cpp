@@ -207,7 +207,7 @@ void Desk::switchRoom(Room next)
     if (room.autoFace) room.faceAllSpeakers();
     if (room.enabled) apply();
     roomView = true;
-    advanced = mixerView = false;
+    advanced = mixerView = effectsView = false;
     inspector = 0;
     pending = false;
     refresh();
@@ -363,6 +363,7 @@ Range Desk::range(C id) const
     case C::PosX: return {0,room.width,.01f,L"%.2f m"};
     case C::PosY: return {0,room.depth,.01f,L"%.2f m"};
     case C::Elevation: return {0,room.height,.01f,L"%.2f m"};
+    case C::Crossfeed: return {0,100,1,L"%.0f%%"};
     default: return {-24,24,.1f,L"%+.1f dB"};
     }
 }
@@ -374,6 +375,7 @@ float Desk::value(C id) const
     case C::Quality: return eq.bands[eq.selected].q;
     case C::Gain: return eq.bands[eq.selected].db;
     case C::Output: return eq.output;
+    case C::Crossfeed: return effects.crossfeedChannels;
     case C::InputGain: return audio.monitorInput.gainDb();
     case C::Width: return room.width;
     case C::Depth: return room.depth;
@@ -437,6 +439,7 @@ void Desk::setValue(C id, float v)
     case C::Lowpass: room.wooferLowpassHz = v; break;
     case C::Quality: eq.current()->q = v; break;
     case C::Output: eq.output = v; break;
+    case C::Crossfeed: effects.crossfeedChannels = v; break;
     case C::InputGain: audio.monitorInput.setGainDb(v); break;
     case C::Width: case C::Depth: {
         const float w = id == C::Width ? v : room.width, d = id == C::Depth ? v : room.depth;

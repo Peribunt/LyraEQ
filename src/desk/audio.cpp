@@ -3,6 +3,7 @@
 #include "app_routing.h"
 #include <roapi.h>
 #include "equalizer.h"
+#include "effects.h"
 #include "live_config.h"
 #include "circuit.h"
 #include "setup/diagnostics.h"
@@ -17,6 +18,7 @@ namespace {
 struct Update {
     std::vector<Endpoint> targets;
     Equalizer eq;
+    Effects effects;
     bool bypass = false;
     std::optional<SoundRoom> room;
     bool appRouting = false;
@@ -67,8 +69,8 @@ struct Audio::State {
             if (change.reload) circuit.reloadCorrection(data);
             const auto* room = change.room ? &*change.room : nullptr;
             const auto body = change.appRouting
-                ? circuit.buildRouted(data,change.targets[0],change.targets[1],change.eq,change.bypass,room,true)
-                : circuit.build(data,change.targets,change.eq,change.bypass,room);
+                ? circuit.buildRouted(data,change.targets[0],change.targets[1],change.eq,change.bypass,room,true,change.effects)
+                : circuit.build(data,change.targets,change.eq,change.bypass,room,{},nullptr,nullptr,true,true,change.effects);
             publisher.configure(dir,ids,body,change.claim);
             return {true,{}};
         } catch (const std::exception& e) { return {false,std::filesystem::path(e.what()).wstring()}; }
@@ -203,7 +205,7 @@ void Audio::runHelper(const std::wstring& args)
 
 void Audio::reloadCorrection() { state->reload = true; }
 
-void Audio::apply(const Equalizer& eq,bool bypass,const SoundRoom* room)
+void Audio::apply(const Equalizer& eq,bool bypass,const SoundRoom* room,const Effects& effects)
 {
     if (bypass) monitorInput.stop();
     // A fresh scan after setup will apply the latest controls to the new
@@ -226,6 +228,7 @@ void Audio::apply(const Equalizer& eq,bool bypass,const SoundRoom* room)
     }
     state->routed = !change.targets.empty();
     change.bypass = bypass;
+    change.effects = effects;
     if (!bypass && state->routed) {
         change.eq = eq;
         if (room && !needsRoomUpdate) change.room = *room;

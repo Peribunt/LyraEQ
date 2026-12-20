@@ -202,7 +202,7 @@ LRESULT Desk::message(UINT msg, WPARAM wp, LPARAM lp)
             refresh();
         }
         else if (wp==VK_ESCAPE) {
-            if (menu==C::None) advanced = mixerView = false;
+            if (menu==C::None) advanced = mixerView = effectsView = false;
             menu = C::None; toast.clear(); refresh();
         }
         else if (menu==C::None && advanced && page==1 && tracking.step && wp==VK_SPACE && !(lp & (1LL<<30))) trackingSpace();
@@ -226,7 +226,7 @@ LRESULT Desk::message(UINT msg, WPARAM wp, LPARAM lp)
             adjust(focus,wp==VK_LEFT?-1.f:1.f);
         } else if (const auto command=ui::shortcut(shortcuts,ui::Chord::current(wp))) {
             activate(command);
-        } else if (wp==VK_DELETE && !advanced && !mixerView && menu==C::None && GetKeyState(VK_CONTROL)>=0) {
+        } else if (wp==VK_DELETE && !advanced && !mixerView && !effectsView && menu==C::None && GetKeyState(VK_CONTROL)>=0) {
             if (!roomView) activate(C::Remove);
             else if (inspector>=2 && inspector<=room.speakerCount+1) activate(C::RemoveSpeaker);
         }

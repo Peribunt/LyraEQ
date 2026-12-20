@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 #include "LyraEQBackend.h"
+#include "effects.h"
 
 struct Endpoint;
 struct SoundRoom;
@@ -21,9 +22,11 @@ public:
     std::string build(const std::filesystem::path& data, const std::vector<Endpoint>& selected,
                       const Equalizer& eq, bool bypass, const SoundRoom* room,
                       const std::wstring& mediaGuid = {}, const Equalizer* mediaEq = nullptr,
-                      const SoundRoom* mediaRoom = nullptr, bool musicCorrection = true, bool mediaCorrection = true);
+                      const SoundRoom* mediaRoom = nullptr, bool musicCorrection = true, bool mediaCorrection = true,
+                      const Effects& effects = {});
     std::string buildRouted(const std::filesystem::path& data, const Endpoint& music, const Endpoint& output,
-                            const Equalizer& eq, bool bypass, const SoundRoom* room, bool correctionEnabled);
+                            const Equalizer& eq, bool bypass, const SoundRoom* room, bool correctionEnabled,
+                            const Effects& effects = {});
     void reloadCorrection(const std::filesystem::path& data);
     void disconnect() noexcept;
 private:

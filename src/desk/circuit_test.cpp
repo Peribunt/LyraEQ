@@ -463,6 +463,66 @@ void checkReconnect(const fs::path& dir,const Endpoint& music,const Endpoint& ou
     }
 }
 
+void checkEffects(Circuit& circuit,const fs::path& dir,const Endpoint& output,const Equalizer& eq)
+{
+    const auto chain = [&](const Effects& effects) {
+        return playback(circuit.build(dir,{output},eq,false,nullptr,{},nullptr,nullptr,true,true,effects),output);
+    };
+    const auto plain = chain({});
+    require(plain.find("Copy: L=R R=L")==std::string::npos && plain.find("Copy: L2=")==std::string::npos,
+            "Default effects changed the playback chain");
+
+    Effects effects;
+    effects.reverse = ReverseChannels::Before;
+    auto text = chain(effects);
+    const auto copy = text.find("Copy: L=R R=L\r\n");
+    const auto eqPosition = text.find("Fc 1300 Hz");
+    require(copy!=std::string::npos && eqPosition!=std::string::npos && copy<eqPosition,
+            "Reverse channels before EQ was not applied before the equalizer");
+    effects.reverse = ReverseChannels::After;
+    text = chain(effects);
+    require(text.find("Copy: L=R R=L\r\n")>text.find("Fc 1300 Hz"),
+            "Reverse channels after EQ was not applied after the equalizer");
+
+    effects = {};
+    effects.crossfeed = CrossfeedFilter::ChuMoy;
+    effects.crossfeedChannels = 0;
+    text = chain(effects);
+    const auto crossStart = text.find("Channel: L R\r\n");
+    require(crossStart!=std::string::npos &&
+            text.find("Copy: L2=-6dB*L R2=-6dB*R\r\n")!=std::string::npos &&
+            text.find("Filter: ON LP Fc 700 Hz\r\n")!=std::string::npos &&
+            text.find("Delay: 0.26 ms\r\n")!=std::string::npos &&
+            text.find("Copy: L=L+R2 R=R+L2\r\n")!=std::string::npos &&
+            crossStart<text.find("Fc 1300 Hz"), "Chu Moy crossfeed before EQ was not generated");
+
+    effects.order = EffectOrder::After;
+    effects.crossfeed = CrossfeedFilter::JanMeier;
+    text = chain(effects);
+    require(text.find("Copy: L2=-9.5dB*L R2=-9.5dB*R\r\n")!=std::string::npos &&
+            text.find("Filter: ON LP Fc 650 Hz\r\n")!=std::string::npos &&
+            text.find("Delay: 0.32 ms\r\n")!=std::string::npos &&
+            text.find("Copy: L2=")>text.find("Fc 1300 Hz"), "Jan Meier crossfeed after EQ was not generated");
+
+    effects.crossfeedChannels = 100;
+    require(chain(effects).find("Copy: L2=")==std::string::npos,
+            "Stereo crossfeed channels still generated a crossfeed path");
+    effects.crossfeed = CrossfeedFilter::Off;
+    effects.crossfeedChannels = 0;
+    require(chain(effects).find("Copy: L2=")==std::string::npos,
+            "Disabled crossfeed still generated a crossfeed path");
+
+    Effects saved;
+    saved.order = EffectOrder::After;
+    saved.reverse = ReverseChannels::Before;
+    saved.crossfeed = CrossfeedFilter::JanMeier;
+    saved.crossfeedChannels = 37;
+    const auto parsed = Effects::parse(saved.presetText());
+    require(parsed.order==saved.order && parsed.reverse==saved.reverse &&
+            parsed.crossfeed==saved.crossfeed && std::abs(parsed.crossfeedChannels-saved.crossfeedChannels)<.001f,
+            "Effects settings did not round-trip");
+}
+
 void run()
 {
     const Folder folder;
@@ -499,6 +559,7 @@ void run()
     };
     checkReconnect(dir,a,b,eq,room);
     Circuit circuit;
+    checkEffects(circuit,dir,a,eq);
     const auto text = circuit.build(dir,selected,eq,false,&room);
     require(text.find("Preamp: -6")!=std::string::npos &&
             text.find("ON PK Fc 1300 Hz Gain -3 dB Q 1.2")!=std::string::npos &&

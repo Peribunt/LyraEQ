@@ -37,11 +37,13 @@ void Desk::header()
     const bool compact = width<1110;
     const float x = width - 298;
     const float end = compact ? x+82 : x-4;
-    const float pageWidth = compact ? 294 : 336;
+    const float pageWidth = compact ? 340 : 400;
     const float start = std::max(440.f,(width-pageWidth)*.5f);
-    const float tabs = std::min(start,end-pageWidth);
+    const float tabs = std::min(start,(compact ? end : x-12)-pageWidth);
     if (mixerView) {
         canvas.text(L"Application mixer",box(184,12,tabs-195,36),15,soft,550);
+    } else if (effectsView) {
+        canvas.text(L"Effects",box(184,12,tabs-195,36),15,soft,550);
     } else {
         const float right = std::min(365.f,tabs-68);
         const auto preset = box(184,13,right-184,36);
@@ -52,14 +54,16 @@ void Desk::header()
         button(box(right+1,14,31,34),C::Undo,L"",!undo.empty());
         button(box(right+33,14,31,34),C::Redo,L"",!redo.empty());
     }
-    constexpr C pages[] = {C::EqView,C::RoomView,C::MixerView,C::Advanced};
-    constexpr const wchar_t* titles[] = {L"Equalizer",L"Room",L"Mixer",L"Advanced"};
-    const auto selected = mixerView ? C::MixerView : advanced ? C::Advanced : roomView ? C::RoomView : C::EqView;
-    for (int i=0;i<4;++i) {
-        const auto r = ui::cell(box(tabs,9,pageWidth,44),i,4);
+    constexpr C pages[] = {C::EqView,C::EffectsView,C::RoomView,C::MixerView,C::Advanced};
+    constexpr const wchar_t* titles[] = {L"Equalizer",L"Effects",L"Room",L"Mixer",L"Advanced"};
+    const auto selected = mixerView ? C::MixerView : advanced ? C::Advanced :
+                          roomView ? C::RoomView : effectsView ? C::EffectsView : C::EqView;
+    for (int i=0;i<5;++i) {
+        const auto r = ui::cell(box(tabs,9,pageWidth,44),i,5);
         tab(r,{pages[i]},titles[i],selected==pages[i],59,navigation);
-        if ((i==1 && room.enabled) || (i==2 && routingActive()) || (i==3 && tracking.active() && !compact))
-            canvas.circle({r.right-7,30},3,bypass && i==1 ? faint : accent);
+        const bool dot = (i==1 && effects.active()) || (i==2 && room.enabled) ||
+                         (i==3 && routingActive()) || (i==4 && tracking.active() && !compact);
+        if (dot) canvas.circle({r.right-7,30},3,bypass && (i==1 || i==2) ? faint : accent);
     }
     const bool hot = toggle(compact ? box(x+86,11,57,40) : box(x-5,11,148,40),{C::Power},{x+95,20},powerKnob,!bypass);
     if (!compact) canvas.text(bypass ? L"Bypassed" : audio.connected ? L"Processing" : L"EQ on",box(x,11,82,40),14,hot ? white : soft,500,2);
@@ -378,6 +382,7 @@ void Desk::compose()
     header();
     if (mixerView) mixerPanel();
     else if (advanced) advancedPanel();
+    else if (effectsView) effectsPanel();
     else {
         const auto parameters=page.bottom(116);
         if (roomView) roomPanel();

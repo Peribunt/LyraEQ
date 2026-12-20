@@ -9,7 +9,11 @@
 #include "equalizer.h"
 #include "managed_impulses.h"
 #include <algorithm>
+#include <cmath>
+#include <iomanip>
+#include <locale>
 #include <memory>
+#include <sstream>
 #include <stdexcept>
 #include <utility>
 
@@ -206,6 +210,60 @@ std::string eqConfig(const Equalizer& eq)
     return winrt::to_string(studio::call(nullptr,"eq.generate_config",studio::eqState(eq)).GetString());
 }
 
+std::string effectNumber(double value)
+{
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out << std::setprecision(6) << value;
+    return out.str();
+}
+
+std::string reverseConfig(const Effects& effects,bool before)
+{
+    const bool active = before ? effects.reverse==ReverseChannels::Before : effects.reverse==ReverseChannels::After;
+    return active ? "Copy: L=R R=L\r\n" : std::string{};
+}
+
+std::string crossfeedConfig(const Effects& effects)
+{
+    if (effects.crossfeed==CrossfeedFilter::Off || effects.crossfeedChannels>=99.999f) return {};
+    double cutoff, feedDb, delayMs;
+    if (effects.crossfeed==CrossfeedFilter::ChuMoy) {
+        cutoff = 700; feedDb = 6; delayMs = .26;
+    } else {
+        cutoff = 650; feedDb = 9.5; delayMs = .32;
+    }
+    const float amount = std::clamp((100.f-effects.crossfeedChannels)/100.f,0.f,1.f);
+    if (amount<=.0001f) return {};
+    const double feedLinear = std::pow(10.,-feedDb/20.);
+    const double gainDb = -feedDb+20.*std::log10(amount);
+    const double preampDb = -20.*std::log10(1.+amount*feedLinear);
+    std::string out = "Channel: L R\r\n";
+    out += "Preamp: "+effectNumber(preampDb)+" dB\r\n";
+    out += "Copy: L2="+effectNumber(gainDb)+"dB*L R2="+effectNumber(gainDb)+"dB*R\r\n";
+    out += "Channel: L2 R2\r\n";
+    out += "Filter: ON LP Fc "+effectNumber(cutoff)+" Hz\r\n";
+    out += "Delay: "+effectNumber(delayMs)+" ms\r\n";
+    out += "Copy: L=L+R2 R=R+L2\r\n";
+    out += "Channel: L R\r\n";
+    out += "Channel: all\r\n";
+    return out;
+}
+
+std::string effectsBefore(const Effects& effects)
+{
+    std::string out = reverseConfig(effects,true);
+    if (effects.order==EffectOrder::Before) out += crossfeedConfig(effects);
+    return out;
+}
+
+std::string effectsAfter(const Effects& effects)
+{
+    std::string out = reverseConfig(effects,false);
+    if (effects.order==EffectOrder::After) out += crossfeedConfig(effects);
+    return out;
+}
+
 void route(std::string& result,const std::string& ids,const std::string& config)
 {
     result += "Device: ";
@@ -248,7 +306,7 @@ std::string publishRoom(LyraStudio* session,const SoundRoom& room,double dryGain
 }
 
 void compose(std::string& result,const Outputs& outputs,const Equalizer& eq,const SoundRoom* room,
-             LyraStudio* session,bool media,const std::string* correction)
+             LyraStudio* session,bool media,const std::string* correction,const Effects& effects)
 {
     // room.set_applied flushes the entire global configuration. Compose the
     // same dry/room split inside this profile's playback scope instead.
@@ -256,6 +314,9 @@ void compose(std::string& result,const Outputs& outputs,const Equalizer& eq,cons
     const double dryGain = room ? originalGain(*room) : 0;
     std::string filters;
     if (!bypassEq || dryGain || !outputs.eqOnly.empty()) filters = eqConfig(eq);
+    const std::string before = effectsBefore(effects);
+    const std::string after = effectsAfter(effects);
+    if (!before.empty()) route(result,outputs.devices,before);
     if (!bypassEq) route(result,outputs.devices,filters);
     if (room) {
         auto snippet = publishRoom(session,*room,dryGain,media,bypassEq);
@@ -271,6 +332,7 @@ void compose(std::string& result,const Outputs& outputs,const Equalizer& eq,cons
         route(result,outputs.stereo,snippet);
         if (bypassEq && !outputs.eqOnly.empty()) route(result,outputs.eqOnly,filters);
     }
+    if (!after.empty()) route(result,outputs.devices,after);
     if (correction && !correction->empty()) route(result,outputs.devices,*correction);
 }
 }
@@ -284,7 +346,8 @@ void Circuit::reloadCorrection(const std::filesystem::path& data)
 
 std::string Circuit::build(const std::filesystem::path& data,const std::vector<Endpoint>& selected,
                            const Equalizer& eq,bool bypass,const SoundRoom* room,const std::wstring& mediaGuid,
-                           const Equalizer* mediaEq,const SoundRoom* mediaRoom,bool musicCorrection,bool mediaCorrection)
+                           const Equalizer* mediaEq,const SoundRoom* mediaRoom,bool musicCorrection,bool mediaCorrection,
+                           const Effects& effects)
 {
     if (bypass || selected.empty()) return {};
     Outputs musicOutputs, mediaOutputs;
@@ -302,16 +365,17 @@ std::string Circuit::build(const std::filesystem::path& data,const std::vector<E
         if (mediaRoom && !media) media = studio::live(data,studio::Mapping::Media);
         std::string result;
         if (!musicOutputs.devices.empty())
-            compose(result,musicOutputs,eq,room,music,false,musicCorrection ? &*correction : nullptr);
+            compose(result,musicOutputs,eq,room,music,false,musicCorrection ? &*correction : nullptr,effects);
         if (!mediaOutputs.devices.empty())
-            compose(result,mediaOutputs,*mediaEq,mediaRoom,media,true,mediaCorrection ? &*correction : nullptr);
+            compose(result,mediaOutputs,*mediaEq,mediaRoom,media,true,mediaCorrection ? &*correction : nullptr,effects);
         result += "Device: all\r\n";
         return result;
     } catch (const winrt::hresult_error& e) { throw std::runtime_error(winrt::to_string(e.message())); }
 }
 
 std::string Circuit::buildRouted(const std::filesystem::path& data,const Endpoint& cable,const Endpoint& output,
-                                 const Equalizer& eq,bool bypass,const SoundRoom* room,bool correctionEnabled)
+                                 const Equalizer& eq,bool bypass,const SoundRoom* room,bool correctionEnabled,
+                                 const Effects& effects)
 {
     if (bypass) return {};
     validateGuid(cable);
@@ -326,7 +390,11 @@ std::string Circuit::buildRouted(const std::filesystem::path& data,const Endpoin
             route(result,{cable.guid.begin(),cable.guid.end()},publishRoom(music,*room,originalGain(*room),false));
         }
         const std::string id(output.guid.begin(),output.guid.end());
+        const std::string before = effectsBefore(effects);
+        const std::string after = effectsAfter(effects);
+        if (!before.empty()) route(result,id,before);
         route(result,id,eqConfig(eq));
+        if (!after.empty()) route(result,id,after);
         if (correctionEnabled && !correction->empty()) route(result,id,*correction);
         result += "Device: all\r\n";
         return result;

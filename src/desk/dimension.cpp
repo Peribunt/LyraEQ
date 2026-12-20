@@ -31,6 +31,12 @@ float Desk::physical(C id,float v) const
 
 std::wstring Desk::reading(C id) const
 {
+    if (id==C::Crossfeed) {
+        const float channels = value(id);
+        if (channels<=.5f) return L"Mono";
+        if (channels>=99.5f) return L"Stereo";
+        return number(L"%.0f%%",channels);
+    }
     const auto format = imperial && lengthField(id) ? L"%.2f ft" :
         imperial && id==C::Temperature ? L"%.1f °F" : range(id).format;
     return number(format,display(id,value(id)));
@@ -74,7 +80,8 @@ void Desk::finishSize(bool accept, bool keepInvalid)
             if (std::abs(value(id)-entered)>.0001f) {
                 remember();
                 setValue(id,entered);
-                commit(id>=C::Width);
+                if (id==C::Crossfeed) commitEffects();
+                else commit(id>=C::Width);
                 apply();
             }
         } else if (keepInvalid) {
