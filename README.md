@@ -6,7 +6,7 @@
 
 **`experimental-beta` · Windows x64 · DirectX 11**
 
-This branch runs **Desk** instead of the Rust Studio interface on [main](https://github.com/Peribunt/LyraEQ/tree/main). Desk uses the same Lyra EQ 0.4.0 backend with a customized Equalizer APO 1.4.2 for live EQ and binaural room simulation. It controls Windows playback rather than playing music files itself.
+This branch runs **Desk** instead of the Rust Studio interface on [main](https://github.com/Peribunt/LyraEQ/tree/main). Desk uses the same Lyra EQ 1.0.0b backend with a customized Equalizer APO 1.4.2 for live EQ and binaural room simulation. It controls Windows playback rather than playing music files itself.
 
 Try **Room → preset menu → Glass room**. Select **Approx.** and turn on **Reflections** to see sound travel through the room without playing music. Open **Materials** and drag a finish onto a glass wall to compare it with the original.
 

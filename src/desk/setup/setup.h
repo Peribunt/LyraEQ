@@ -9,7 +9,7 @@
 namespace setup {
 namespace fs = std::filesystem;
 inline constexpr wchar_t title[] = L"Lyra Desk";
-inline constexpr wchar_t version[] = L"0.4.0";
+inline constexpr wchar_t version[] = L"1.0.0b";
 
 struct Failure : std::exception {
     std::wstring reason;
