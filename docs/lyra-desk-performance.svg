@@ -1,0 +1,228 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="1160" viewBox="0 0 1100 1160" role="img" aria-labelledby="perf-title perf-desc">
+  <title id="perf-title">Lyra EQ measured performance improvements</title>
+  <desc id="perf-desc">Equalizer APO SIMD CPU-load speedups for 15 workloads, room simulation synthesis latency improvements, and verification results. Peak CPU speedup 7.78x on 3 second 8 channel convolution; 4-rate BRIR synthesis 657 ms to 218 ms (3.0x); preview convolution 52.5 ms to 12.3 ms (4.3x); 17 of 17 float null tests passed.</desc>
+  <defs>
+    <linearGradient id="bar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#989894"/>
+      <stop offset="100%" stop-color="#f7f6f2"/>
+    </linearGradient>
+    <linearGradient id="barWarm" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#61615e"/>
+      <stop offset="100%" stop-color="#f7f6f2"/>
+    </linearGradient>
+    <linearGradient id="card" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#20201f"/>
+      <stop offset="100%" stop-color="#151514"/>
+    </linearGradient>
+    <linearGradient id="panel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#20201f"/>
+      <stop offset="100%" stop-color="#151514"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="1098" height="1158" rx="18" fill="url(#card)" stroke="#333331"/>
+
+  <text x="32" y="46" fill="#f7f6f2" font-family="Segoe UI, Arial, sans-serif" font-size="28" font-weight="700">Measured performance</text>
+  <text x="32" y="72" fill="#c5c4c0" font-family="Segoe UI, Arial, sans-serif" font-size="13">Equalizer APO SIMD · 48 kHz · median of 3 runs · baseline vs optimized · speedups are higher-is-better</text>
+
+  <!-- Headline metric cards -->
+  <g font-family="Segoe UI, Arial, sans-serif">
+    <rect x="32" y="96" width="248" height="88" rx="10" fill="url(#panel)" stroke="#333331"/>
+    <text x="48" y="132" fill="#f7f6f2" font-size="28" font-weight="700">7.78×</text>
+    <text x="48" y="154" fill="#f7f6f2" font-size="13" font-weight="600">peak CPU-load speedup</text>
+    <text x="48" y="171" fill="#989894" font-size="11">3 s convolution · 8 ch · 480 frames</text>
+
+    <rect x="296" y="96" width="248" height="88" rx="10" fill="url(#panel)" stroke="#333331"/>
+    <text x="312" y="132" fill="#f7f6f2" font-size="24" font-weight="700">6.30% → 0.81%</text>
+    <text x="312" y="154" fill="#f7f6f2" font-size="13" font-weight="600">CPU load · 3 s 8-ch convolution</text>
+    <text x="312" y="171" fill="#989894" font-size="11">7.78× less one-core load</text>
+
+    <rect x="560" y="96" width="248" height="88" rx="10" fill="url(#panel)" stroke="#333331"/>
+    <text x="576" y="132" fill="#f7f6f2" font-size="24" font-weight="700">657 → 218 ms</text>
+    <text x="576" y="154" fill="#f7f6f2" font-size="13" font-weight="600">4-rate BRIR synthesis</text>
+    <text x="576" y="171" fill="#989894" font-size="11">3.0× faster · room SIMD</text>
+
+    <rect x="824" y="96" width="244" height="88" rx="10" fill="url(#panel)" stroke="#333331"/>
+    <text x="840" y="132" fill="#f7f6f2" font-size="24" font-weight="700">52.5 → 12.3 ms</text>
+    <text x="840" y="154" fill="#f7f6f2" font-size="13" font-weight="600">preview convolution pair</text>
+    <text x="840" y="171" fill="#989894" font-size="11">4.3× faster · room SIMD</text>
+  </g>
+
+  <!-- Panel A: Equalizer APO SIMD workloads -->
+  <rect x="24" y="202" width="1052" height="512" rx="12" fill="url(#panel)" stroke="#333331"/>
+  <text x="44" y="232" fill="#f7f6f2" font-family="Segoe UI, Arial, sans-serif" font-size="18" font-weight="700">Equalizer APO SIMD CPU-load speedup</text>
+  <text x="44" y="252" fill="#989894" font-family="Segoe UI, Arial, sans-serif" font-size="12">All 15 measured workloads · CPU % baseline → optimized · speedup ×</text>
+  <text x="320" y="273" fill="#f7f6f2" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700">Speedup (×)</text>
+  <text x="1052" y="273" text-anchor="end" fill="#989894" font-family="Segoe UI, Arial, sans-serif" font-size="11">Baseline → optimized CPU</text>
+
+  <!-- Grid -->
+  <g font-family="Segoe UI, Arial, sans-serif" font-size="11" fill="#989894">
+    <line x1="320" y1="276" x2="320" y2="670" stroke="#989894" stroke-width="1"/>
+    <line x1="445" y1="276" x2="445" y2="670" stroke="#333331" stroke-width="1" stroke-dasharray="4 5"/>
+    <text x="445" y="687" text-anchor="middle">2×</text>
+    <line x1="570" y1="276" x2="570" y2="670" stroke="#333331" stroke-width="1" stroke-dasharray="4 5"/>
+    <text x="570" y="687" text-anchor="middle">4×</text>
+    <line x1="695" y1="276" x2="695" y2="670" stroke="#333331" stroke-width="1" stroke-dasharray="4 5"/>
+    <text x="695" y="687" text-anchor="middle">6×</text>
+    <line x1="820" y1="276" x2="820" y2="670" stroke="#333331" stroke-width="1" stroke-dasharray="4 5"/>
+    <text x="820" y="687" text-anchor="middle">8×</text>
+    <text x="320" y="687" text-anchor="middle">0×</text>
+  </g>
+
+  <!-- Workload bars -->
+  <g font-family="Segoe UI, Arial, sans-serif" font-size="12">
+    <!-- 3 s conv 8ch 480 -->
+    <text x="292" y="292.5" text-anchor="end" fill="#c5c4c0">3 s conv · 8 ch · 480</text>
+    <rect x="320" y="280" width="486.3" height="16" rx="4" fill="url(#bar)"/>
+    <text x="814.3" y="292.5" fill="#f7f6f2" font-size="11.5" font-weight="700">7.78×</text>
+    <text x="1052" y="292.5" text-anchor="end" fill="#c5c4c0" font-size="11">6.30% → 0.81%</text>
+
+    <!-- 5 s conv stereo 480 -->
+    <text x="292" y="319" text-anchor="end" fill="#c5c4c0">5 s conv · stereo · 480</text>
+    <rect x="320" y="306.5" width="482.5" height="16" rx="4" fill="url(#bar)"/>
+    <text x="810.5" y="319" fill="#f7f6f2" font-size="11.5" font-weight="700">7.72×</text>
+    <text x="1052" y="319" text-anchor="end" fill="#c5c4c0" font-size="11">1.39% → 0.18%</text>
+
+    <!-- 3 s conv stereo 480 -->
+    <text x="292" y="345.5" text-anchor="end" fill="#c5c4c0">3 s conv · stereo · 480</text>
+    <rect x="320" y="333" width="397.5" height="16" rx="4" fill="url(#bar)"/>
+    <text x="725.5" y="345.5" fill="#f7f6f2" font-size="11.5" font-weight="700">6.36×</text>
+    <text x="1052" y="345.5" text-anchor="end" fill="#c5c4c0" font-size="11">0.89% → 0.14%</text>
+
+    <!-- 5 s conv stereo 960 -->
+    <text x="292" y="372" text-anchor="end" fill="#c5c4c0">5 s conv · stereo · 960</text>
+    <rect x="320" y="359.5" width="312.5" height="16" rx="4" fill="url(#bar)"/>
+    <text x="640.5" y="372" fill="#f7f6f2" font-size="11.5" font-weight="700">5.00×</text>
+    <text x="1052" y="372" text-anchor="end" fill="#c5c4c0" font-size="11">0.80% → 0.16%</text>
+
+    <!-- 3 s conv stereo 960 -->
+    <text x="292" y="398.5" text-anchor="end" fill="#c5c4c0">3 s conv · stereo · 960</text>
+    <rect x="320" y="386" width="245" height="16" rx="4" fill="url(#bar)"/>
+    <text x="573" y="398.5" fill="#f7f6f2" font-size="11.5" font-weight="700">3.92×</text>
+    <text x="1052" y="398.5" text-anchor="end" fill="#c5c4c0" font-size="11">0.51% → 0.13%</text>
+
+    <!-- IIR 8ch 480 -->
+    <text x="292" y="425" text-anchor="end" fill="#c5c4c0">IIR cascade · 8 ch · 480</text>
+    <rect x="320" y="412.5" width="182.5" height="16" rx="4" fill="url(#bar)"/>
+    <text x="510.5" y="425" fill="#f7f6f2" font-size="11.5" font-weight="700">2.92×</text>
+    <text x="1052" y="425" text-anchor="end" fill="#c5c4c0" font-size="11">0.35% → 0.12%</text>
+
+    <!-- 10 PK 8ch 480 -->
+    <text x="292" y="451.5" text-anchor="end" fill="#c5c4c0">10 PK · 8 ch · 480</text>
+    <rect x="320" y="439" width="175.6" height="16" rx="4" fill="url(#bar)"/>
+    <text x="503.6" y="451.5" fill="#f7f6f2" font-size="11.5" font-weight="700">2.81×</text>
+    <text x="1052" y="451.5" text-anchor="end" fill="#c5c4c0" font-size="11">0.45% → 0.16%</text>
+
+    <!-- IIR stereo 480 -->
+    <text x="292" y="478" text-anchor="end" fill="#c5c4c0">IIR cascade · stereo · 480</text>
+    <rect x="320" y="465.5" width="140.6" height="16" rx="4" fill="url(#bar)"/>
+    <text x="468.6" y="478" fill="#f7f6f2" font-size="11.5" font-weight="700">2.25×</text>
+    <text x="1052" y="478" text-anchor="end" fill="#c5c4c0" font-size="11">0.09% → 0.04%</text>
+
+    <!-- Graphic EQ 64 -->
+    <text x="292" y="504.5" text-anchor="end" fill="#c5c4c0">Graphic EQ 64 · stereo · 480</text>
+    <rect x="320" y="492" width="125" height="16" rx="4" fill="url(#bar)"/>
+    <text x="453" y="504.5" fill="#f7f6f2" font-size="11.5" font-weight="700">2.00×</text>
+    <text x="1052" y="504.5" text-anchor="end" fill="#c5c4c0" font-size="11">0.14% → 0.07%</text>
+
+    <!-- 0.25 s conv -->
+    <text x="292" y="531" text-anchor="end" fill="#c5c4c0">0.25 s conv · stereo · 480</text>
+    <rect x="320" y="518.5" width="125" height="16" rx="4" fill="url(#bar)"/>
+    <text x="453" y="531" fill="#f7f6f2" font-size="11.5" font-weight="700">2.00×</text>
+    <text x="1052" y="531" text-anchor="end" fill="#c5c4c0" font-size="11">0.12% → 0.06%</text>
+
+    <!-- 100 PK stereo -->
+    <text x="292" y="557.5" text-anchor="end" fill="#c5c4c0">100 PK · stereo · 480</text>
+    <rect x="320" y="545" width="121.9" height="16" rx="4" fill="url(#bar)"/>
+    <text x="449.9" y="557.5" fill="#f7f6f2" font-size="11.5" font-weight="700">1.95×</text>
+    <text x="1052" y="557.5" text-anchor="end" fill="#c5c4c0" font-size="11">1.15% → 0.59%</text>
+
+    <!-- Mixed chain -->
+    <text x="292" y="584" text-anchor="end" fill="#c5c4c0">Mixed chain · stereo · 480</text>
+    <rect x="320" y="571.5" width="119.4" height="16" rx="4" fill="url(#bar)"/>
+    <text x="447.4" y="584" fill="#f7f6f2" font-size="11.5" font-weight="700">1.91×</text>
+    <text x="1052" y="584" text-anchor="end" fill="#c5c4c0" font-size="11">0.21% → 0.11%</text>
+
+    <!-- 1000 PK stereo -->
+    <text x="292" y="610.5" text-anchor="end" fill="#c5c4c0">1000 PK · stereo · 480</text>
+    <rect x="320" y="598" width="115.6" height="16" rx="4" fill="url(#bar)"/>
+    <text x="443.6" y="610.5" fill="#f7f6f2" font-size="11.5" font-weight="700">1.85×</text>
+    <text x="1052" y="610.5" text-anchor="end" fill="#c5c4c0" font-size="11">10.84% → 5.86%</text>
+
+    <!-- 10 PK stereo -->
+    <text x="292" y="637" text-anchor="end" fill="#c5c4c0">10 PK · stereo · 480</text>
+    <rect x="320" y="624.5" width="114.4" height="16" rx="4" fill="url(#bar)"/>
+    <text x="442.4" y="637" fill="#f7f6f2" font-size="11.5" font-weight="700">1.83×</text>
+    <text x="1052" y="637" text-anchor="end" fill="#c5c4c0" font-size="11">0.11% → 0.06%</text>
+
+    <!-- Default config -->
+    <text x="292" y="663.5" text-anchor="end" fill="#c5c4c0">Default config · stereo · 480</text>
+    <rect x="320" y="651" width="111.3" height="16" rx="4" fill="url(#bar)"/>
+    <text x="439.3" y="663.5" fill="#f7f6f2" font-size="11.5" font-weight="700">1.78×</text>
+    <text x="1052" y="663.5" text-anchor="end" fill="#c5c4c0" font-size="11">0.16% → 0.09%</text>
+  </g>
+
+  <!-- Panel B: Room simulation & interactive latency -->
+  <rect x="24" y="730" width="1052" height="220" rx="12" fill="url(#panel)" stroke="#333331"/>
+  <text x="44" y="760" fill="#f7f6f2" font-family="Segoe UI, Arial, sans-serif" font-size="18" font-weight="700">Room simulation &amp; interactive latency</text>
+  <text x="44" y="781" fill="#989894" font-family="Segoe UI, Arial, sans-serif" font-size="12">Measured before → after optimization · milliseconds (lower is better)</text>
+  <text x="380" y="802" fill="#f7f6f2" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700">Speedup (×)</text>
+  <text x="1052" y="802" text-anchor="end" fill="#989894" font-family="Segoe UI, Arial, sans-serif" font-size="11">Baseline → optimized latency</text>
+  <g font-family="Segoe UI, Arial, sans-serif" font-size="12">
+    <text x="360" y="824.5" text-anchor="end" fill="#c5c4c0">4-rate BRIR synthesis</text>
+    <rect x="380" y="812" width="266.7" height="18" rx="4" fill="url(#barWarm)"/>
+    <text x="654.7" y="825.5" fill="#f7f6f2" font-size="11.5" font-weight="700">3.0×</text>
+    <text x="1052" y="825.5" text-anchor="end" fill="#c5c4c0" font-size="11">657 → 218 ms</text>
+
+    <text x="360" y="858.5" text-anchor="end" fill="#c5c4c0">Preview convolution pair</text>
+    <rect x="380" y="846" width="382.2" height="18" rx="4" fill="url(#barWarm)"/>
+    <text x="770.2" y="859.5" fill="#f7f6f2" font-size="11.5" font-weight="700">4.3×</text>
+    <text x="1052" y="859.5" text-anchor="end" fill="#c5c4c0" font-size="11">52.5 → 12.3 ms</text>
+
+    <text x="360" y="892.5" text-anchor="end" fill="#c5c4c0">1000-band config load</text>
+    <rect x="380" y="880" width="132.4" height="18" rx="4" fill="url(#barWarm)"/>
+    <text x="520.4" y="893.5" fill="#f7f6f2" font-size="11.5" font-weight="700">1.49×</text>
+    <text x="1052" y="893.5" text-anchor="end" fill="#c5c4c0" font-size="11">30.9 → 20.8 ms</text>
+  </g>
+  <g font-family="Segoe UI, Arial, sans-serif" font-size="11" fill="#989894">
+    <line x1="380" y1="806" x2="380" y2="900" stroke="#989894" stroke-width="1"/>
+    <line x1="468.9" y1="806" x2="468.9" y2="900" stroke="#333331" stroke-width="1" stroke-dasharray="4 5"/>
+    <text x="468.9" y="914" text-anchor="middle">1×</text>
+    <line x1="557.8" y1="806" x2="557.8" y2="900" stroke="#333331" stroke-width="1" stroke-dasharray="4 5"/>
+    <text x="557.8" y="914" text-anchor="middle">2×</text>
+    <line x1="646.7" y1="806" x2="646.7" y2="900" stroke="#333331" stroke-width="1" stroke-dasharray="4 5"/>
+    <text x="646.7" y="914" text-anchor="middle">3×</text>
+    <line x1="735.6" y1="806" x2="735.6" y2="900" stroke="#333331" stroke-width="1" stroke-dasharray="4 5"/>
+    <text x="735.6" y="914" text-anchor="middle">4×</text>
+    <text x="380" y="914" text-anchor="middle">0×</text>
+  </g>
+  <text x="44" y="940" fill="#989894" font-family="Segoe UI, Arial, sans-serif" font-size="11">UI 1000-band preview: 600 response points in ~21 ms · room BRIR max difference 7.3e-12 (bit-exact at 48 kHz)</text>
+
+  <!-- Panel C: Accuracy & verification -->
+  <rect x="24" y="966" width="1052" height="140" rx="12" fill="url(#panel)" stroke="#333331"/>
+  <text x="44" y="996" fill="#f7f6f2" font-family="Segoe UI, Arial, sans-serif" font-size="18" font-weight="700">Accuracy &amp; verification</text>
+  <g font-family="Segoe UI, Arial, sans-serif">
+    <rect x="44" y="1010" width="190" height="72" rx="8" fill="#151514" stroke="#333331"/>
+    <text x="60" y="1040" fill="#f7f6f2" font-size="22" font-weight="700">17 / 17</text>
+    <text x="60" y="1062" fill="#c5c4c0" font-size="11">float null tests passed</text>
+
+    <rect x="250" y="1010" width="190" height="72" rx="8" fill="#151514" stroke="#333331"/>
+    <text x="266" y="1040" fill="#f7f6f2" font-size="22" font-weight="700">12 / 12</text>
+    <text x="266" y="1062" fill="#c5c4c0" font-size="11">forced-ISA checks passed</text>
+
+    <rect x="456" y="1010" width="190" height="72" rx="8" fill="#151514" stroke="#333331"/>
+    <text x="472" y="1040" fill="#f7f6f2" font-size="22" font-weight="700">4.47e-8</text>
+    <text x="472" y="1062" fill="#c5c4c0" font-size="11">max absolute sample diff</text>
+
+    <rect x="662" y="1010" width="190" height="72" rx="8" fill="#151514" stroke="#333331"/>
+    <text x="678" y="1040" fill="#f7f6f2" font-size="22" font-weight="700">−129.6 dB</text>
+    <text x="678" y="1062" fill="#c5c4c0" font-size="11">worst null residual</text>
+
+    <rect x="868" y="1010" width="190" height="72" rx="8" fill="#151514" stroke="#333331"/>
+    <text x="884" y="1040" fill="#f7f6f2" font-size="22" font-weight="700">7.3e-12</text>
+    <text x="884" y="1062" fill="#c5c4c0" font-size="11">room BRIR max diff</text>
+  </g>
+
+  <line x1="32" y1="1124" x2="1068" y2="1124" stroke="#333331"/>
+  <text x="32" y="1142" fill="#989894" font-family="Segoe UI, Arial, sans-serif" font-size="11">Sources: docs/measurements.md · docs/simd-implementation.md · runtime SIMD with AVX-512F / AVX2+FMA / SSE2 / scalar fallback</text>
+  <text x="32" y="1156" fill="#989894" font-family="Segoe UI, Arial, sans-serif" font-size="11">Benchmark baseline: Equalizer APO 1.4.2 · optimized: Lyra EQ release build · 48 kHz, median of 3 runs</text>
+</svg>
