@@ -40,6 +40,45 @@ vector<IFilter*> DynamicConvolutionFilterFactory::createFilter(const wstring& co
 		while (!value.empty() && iswspace(value.back()))
 			value.pop_back();
 
+		// A missing suffix leaves all six surfaces under shared-memory control.
+		acoustics::SurfaceOverrides surfaces{};
+		constexpr wchar_t prefix[] = L" surfaces=";
+		const size_t suffix = value.find(prefix);
+		if (suffix != wstring::npos)
+		{
+			const wchar_t* next = value.c_str() + suffix + std::size(prefix) - 1;
+			for (int face = 0; face < LYRA_SURFACES; ++face)
+			{
+				wchar_t* end;
+				const long id = wcstol(next, &end, 10);
+				if (end == next || (id != 0 && (id < LYRA_BRICK || id >= LYRA_MATERIAL_COUNT))
+					|| *end != (face + 1 == LYRA_SURFACES ? L'\0' : L','))
+				{
+					LogF(L"Invalid room surfaces: %s", parameters.c_str());
+					return {};
+				}
+				surfaces[face] = id;
+				next = end + 1;
+			}
+			value.resize(suffix);
+		}
+
+		int fullRange = 2; // No layout suffix: Studio's stereo pair plus low-passed woofers.
+		constexpr wchar_t layout[] = L" speakers=";
+		const size_t pos = value.find(layout);
+		if (pos != wstring::npos)
+		{
+			wchar_t* end;
+			const long count = wcstol(value.c_str() + pos + std::size(layout) - 1, &end, 10);
+			if (*end || count < 1 || count > LYRA_MAX_SPEAKERS)
+			{
+				LogF(L"Invalid room speaker count: %s", parameters.c_str());
+				return {};
+			}
+			fullRange = count;
+			value.resize(pos);
+		}
+
 		float dryGainLinear = 0.0f;
 		if (!value.empty())
 		{
@@ -72,7 +111,7 @@ vector<IFilter*> DynamicConvolutionFilterFactory::createFilter(const wstring& co
 		void* mem = MemoryHelper::alloc(sizeof(DynamicConvolutionFilter));
 		if (mem != NULL)
 		{
-			DynamicConvolutionFilter* filter = new(mem) DynamicConvolutionFilter(dryGainLinear);
+			DynamicConvolutionFilter* filter = new(mem) DynamicConvolutionFilter(dryGainLinear, surfaces, fullRange);
 			return vector<IFilter*>(1, filter);
 		}
 	}

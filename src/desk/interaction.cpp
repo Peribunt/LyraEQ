@@ -2,6 +2,7 @@
 #include "desk.h"
 #include "live_config.h"
 #include <shlobj.h>
+#include <shellapi.h>
 #include <shobjidl.h>
 #include <utility>
 
@@ -54,7 +55,7 @@ void Desk::remember()
 {
     modified = true;
     if (undo.size() >= 80) undo.pop_front();
-    undo.push_back({eq,room});
+    undo.push_back({eq,room,bypass});
     redo.clear();
     lastWheel = {};
 }
@@ -84,6 +85,7 @@ void Desk::switchEq(Equalizer next)
     remember();
     eq = std::move(next);
     roomView = false;
+    advanced = false;
     apply();
     refresh();
 }
@@ -203,11 +205,13 @@ void Desk::activate(Hit hit)
         if (hit.index>=int(audio.devices.size()) || audio.installing()) break;
         if (hit.id==C::Monitor) {
             audio.watch(hit.index);
+            updateHeadset();
             waves.clear();
             dirty = true;
         } else if (hit.id==C::Detach) audio.setup(hit.index,false);
         else {
             audio.select(hit.index);
+            updateHeadset();
             modified = true;
             if (!audio.installing()) {
                 apply();
@@ -220,6 +224,16 @@ void Desk::activate(Hit hit)
     case C::Hold: audio.reset(); break;
     case C::Split: split = !split; modified = true; break;
     case C::Mode: remember(); eq.clamped = !eq.clamped; commit(); break;
+    case C::QMode:
+        remember();
+        eq.qMode = eq.qMode=="constant" ? "proportional" : eq.qMode=="proportional" ? "asymmetric" : "constant";
+        commit();
+        break;
+    case C::BandList:
+        menu = C::BandList;
+        scroll = std::max(0,eq.selected-int((height-165)/68));
+        break;
+    case C::SelectBand: eq.selected = hit.index; dirty = true; break;
     case C::Scale: remember(); eq.range = eq.range==48?12:eq.range*2; dirty = true; break;
     case C::Flatten:
         remember();
@@ -233,7 +247,42 @@ void Desk::activate(Hit hit)
     case C::CopyCurve: case C::PasteCurve: clipboard(hit.id==C::PasteCurve); break;
     case C::Library: readLibrary(); menu = C::Library; scroll = 0; break;
     case C::LoadSaved: loadSaved(hit.index); break;
-    case C::EqView: case C::RoomView: roomView = hit.id == C::RoomView; break;
+    case C::DeleteSaved: deleteSaved(hit.index); break;
+    case C::EqView: case C::RoomView: advanced = false; roomView = hit.id==C::RoomView; break;
+    case C::Advanced: advanced = true; break;
+    case C::CorrectionLink: advanced = true; page = 0; break;
+    case C::SavedPhones: case C::UsePhone: case C::DeletePhone: savedPhoneAction(hit); break;
+    case C::Page: page = hit.index; break;
+    case C::SearchField: focusSearch(true); break;
+    case C::CameraMenu: menu = C::CameraMenu; scroll = std::max(0,tracking.camera-2); break;
+    case C::SetCamera: trackingAction(hit.index); break;
+    case C::CorrectionAction: correctionAction(hit.index); break;
+    case C::TrackingAction: trackingAction(hit.index); break;
+    case C::AnalysisAction: analysisAction(hit.index); break;
+    case C::Units: imperial = hit.index!=0; preferences(true); break;
+    case C::Theme: theme = hit.index; preferences(true); break;
+    case C::CheckUpdate: checkUpdate(hit.index!=0); break;
+    case C::Releases: ShellExecuteW(window,L"open",L"https://github.com/Peribunt/LyraEQ/releases",nullptr,nullptr,SW_SHOWNORMAL); break;
+    case C::Inputs: menu = C::Inputs; scroll = 0; audio.scan(); break;
+    case C::ResetInputGain:
+        setValue(C::InputGain,InputMonitor::defaultGainDb);
+        modified = true;
+        menu = C::Inputs;
+        break;
+    case C::Listen:
+        if (!audio.monitorInput.source().empty()) audio.monitorInput.stop();
+        else if (!bypass && audio.canListen() && size_t(hit.index)<audio.inputs.size()) {
+            audio.monitorInput.start(audio.inputs[hit.index],*audio.current());
+        }
+        if (hit.index>=0) menu = C::Inputs;
+        break;
+    case C::CaptureDevice:
+        if (size_t(hit.index)<audio.inputs.size()) {
+            const auto& guid = audio.inputs[hit.index].guid;
+            audio.setupInput(guid,!live::owned(guid));
+        }
+        break;
+    case C::BypassEq: remember(); room.bypassEq = !room.bypassEq; commit(true); break;
     case C::RoomPower:
         room.enabled = !room.enabled;
         modified = true;
@@ -245,12 +294,37 @@ void Desk::activate(Hit hit)
         commit(true);
         break;
     case C::Inspector: inspector = hit.index; break;
+    case C::HeadsetMenu: menu = C::HeadsetMenu; break;
+    case C::SetHeadset:
+        headsetChoice = Headphones(hit.index);
+        updateHeadset();
+        preferences(true);
+        break;
+    case C::AddSpeaker: case C::AddWoofer:
+        if (room.speakerCount==LYRA_MAX_SPEAKERS || (hit.id==C::AddWoofer && room.wooferCount==4)) break;
+        remember();
+        room.addSpeaker(hit.id==C::AddWoofer);
+        inspector = 1+(hit.id==C::AddWoofer ? room.speakerCount : room.mains());
+        commit(true);
+        break;
+    case C::RemoveSpeaker:
+        if (inspector<2 || inspector>room.speakerCount+1 || (room.mains()==1 && inspector==2)) break;
+        remember();
+        room.removeSpeaker(inspector-2);
+        inspector = std::min(inspector,room.speakerCount+1);
+        commit(true);
+        break;
     case C::Surface: menu = C::Surface; break;
     case C::Face: case C::SelectSurface:
         surface = hit.index;
         if (hit.id == C::Face) inspector = 0;
         break;
     case C::Material: assign(surface,hit.index); break;
+    case C::AllWalls:
+        remember();
+        std::fill_n(room.material,4,room.material[surface]);
+        commit(true);
+        break;
     case C::Reflections: reflections = !reflections; waves.clear(); modified = true; break;
     case C::WaveMode: approximate = hit.index!=0; waves.clear(); modified = true; break;
     case C::Readout: case C::Dimension: editSize(hit); break;
@@ -278,8 +352,8 @@ void Desk::activate(Hit hit)
         else switchEq(Equalizer::preset(hit.id == C::Reset ? 4 : hit.index));
         break;
     case C::Power:
+        remember();
         bypass = !bypass;
-        modified = true;
         apply();
         break;
     case C::Previous: case C::Next:
@@ -316,9 +390,11 @@ void Desk::activate(Hit hit)
         auto next = from.back();
         next.eq.limit(maxHz());
         next.room.enabled = room.enabled;
-        to.push_back({std::move(eq),std::move(room)});
+        to.push_back({std::move(eq),std::move(room),bypass});
+        bypass = next.bypass;
         eq = std::move(next.eq);
         room = std::move(next.room);
+        if (inspector!=Room::soundTab) inspector = std::min(inspector,room.speakerCount+1);
         from.pop_back();
         lastWheel = {};
         modified = true;
@@ -354,7 +430,8 @@ void Desk::down(bool twice)
     if (editing.id!=C::None) finishSize(true);
     lastWheel = {};
     hover = hitAt(mouse);
-    if (menu != C::None) {
+    if (advanced && page==0 && hover.id!=C::SearchField) focusSearch(false);
+    if (menu != C::None && hover.id!=C::InputGain) {
         menu = C::None;
         const Hit action = hover;
         hover = {};
@@ -399,7 +476,7 @@ void Desk::down(bool twice)
     }
     if (parameter(pressed.id) && !pressed.index) {
         dragTrack = std::find_if(zones.begin(),zones.end(),[&](const Zone& z){return z.hit==pressed;})->rect;
-        remember();
+        if (pressed.id!=C::InputGain) remember();
         slide();
     }
     SetCapture(window);
@@ -410,7 +487,7 @@ void Desk::move(Point p)
 {
     mouse = p;
     const Hit next = hitAt(mouse);
-    if (!(next == hover) || next.id == C::Plot) refresh();
+    if (!(next == hover) || next.id == C::Plot || (advanced && page==0 && menu==C::None)) refresh();
     hover = next;
     if (parameter(pressed.id) && !pressed.index) { slide(); return; }
     const float dx = mouse.x-origin.x, dy = origin.y-mouse.y;
@@ -467,7 +544,10 @@ void Desk::move(Point p)
     }
     if (pressed.id == C::RoomPoint) {
         const auto delta = camera.floorDelta({dx,-dy});
-        place(inspector,{dragOffset.x+delta.x,dragOffset.y+delta.y});
+        if (inspector>=2 && !camera.topDown() && (GetKeyState(VK_SHIFT)<0)) {
+            const auto& source = undo.back().room.speakers[inspector-2];
+            setValue(C::Elevation,source.z-dy/camera.axis[2].y);
+        } else place(inspector,{dragOffset.x+delta.x,dragOffset.y+delta.y});
         commit(true);
         return;
     }
@@ -481,7 +561,10 @@ void Desk::slide()
     const float t = std::clamp((mouse.x-dragTrack.left)/(dragTrack.right-dragTrack.left),0.f,1.f);
     const C id = pressed.id;
     setValue(id,range(id).at(t));
-    commit(id >= C::Width);
+    if (id==C::InputGain) {
+        modified = true;
+        refresh();
+    } else commit(id >= C::Width);
 }
 
 void Desk::up()
@@ -505,13 +588,21 @@ void Desk::up()
 
 void Desk::wheel(float delta)
 {
-    if (menu==C::Outputs || menu==C::Library) {
+    if (menu==C::Inputs && pressed.id==C::None && hitAt(mouse).id==C::InputGain) {
+        adjust({C::InputGain},delta);
+        return;
+    }
+    if (menu==C::Outputs || menu==C::Inputs || menu==C::CameraMenu || menu==C::SavedPhones || menu==C::Library || menu==C::BandList) {
         scroll = std::max(0,scroll-int(std::copysign(1.f,delta)));
         hover = {};
         refresh();
         return;
     }
     if (pressed.id != C::None || menu != C::None) return;
+    if (advanced) {
+        if (page==0) scrollCorrection(-int(std::copysign(3.f,delta)));
+        return;
+    }
     finishSize(true);
     const auto target = hitAt(mouse);
     if (target.id==C::Orbit || target.id==C::Face || target.id==C::RoomPoint || target.id==C::Dimension) {
@@ -529,6 +620,12 @@ void Desk::adjust(Hit target, float steps)
         target.id = C::Quality;
     }
     if (!parameter(target.id)) return;
+    if (target.id==C::InputGain) {
+        setValue(target.id,value(target.id)+steps*range(target.id).step);
+        modified = true;
+        refresh();
+        return;
+    }
     target.index = target.id >= C::Width ? inspector : eq.selected;
     const auto now = GetTickCount64();
     if (!(target == lastWheel) || now-wheelAt > 450) remember();

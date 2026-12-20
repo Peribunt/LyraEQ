@@ -19,9 +19,8 @@ public:
     ~Circuit();
     std::string build(const std::filesystem::path& data, const std::vector<Endpoint>& selected,
                       const Equalizer& eq, bool bypass, const SoundRoom* room);
+    void reloadCorrection(const std::filesystem::path& data);
     void disconnect() noexcept;
 private:
     LyraStudio* studio = nullptr;
-    double roomPreamp = 0;
-    bool roomBypass = false;
 };

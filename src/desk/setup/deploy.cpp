@@ -133,6 +133,37 @@ void extract(const File& file, const fs::path& path)
                                     L" of "+std::to_wstring(size)+L" bytes. Check available disk space.");
 }
 
+// Portable and preview instances share the same window class. Only close
+// windows owned by the installed executable, and wait for its DLLs to unload.
+void closeInstalledDesk(const fs::path& app)
+{
+    HWND window = nullptr;
+    while ((window = FindWindowExW(nullptr,window,L"LyraDesk",nullptr))) {
+        DWORD pid = 0;
+        if (!GetWindowThreadProcessId(window,&pid)) continue;
+        HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,pid);
+        if (!process) continue;
+        struct Close { HANDLE h; ~Close(){ CloseHandle(h); } } close{process};
+        wchar_t image[32768];
+        DWORD size = DWORD(std::size(image));
+        if (!QueryFullProcessImageNameW(process,0,image,&size) ||
+            CompareStringOrdinal(image,int(size),app.c_str(),-1,TRUE)!=CSTR_EQUAL) continue;
+
+        // Use Desk's normal save/close path. It can refuse during audio setup.
+        DWORD owner = 0;
+        if (GetWindowThreadProcessId(window,&owner) && owner==pid && !PostMessageW(window,WM_CLOSE,0,0)) {
+            const auto code = GetLastError();
+            if (code!=ERROR_INVALID_WINDOW_HANDLE)
+                throw Failure(windowsError(L"Could not close Lyra Desk. Close it manually and retry.",code));
+        }
+        const auto wait = WaitForSingleObject(process,15000);
+        if (wait==WAIT_TIMEOUT)
+            throw Failure(L"Lyra Desk is still running. Finish any audio setup, close Desk, then retry.");
+        if (wait==WAIT_FAILED) throw Failure(windowsError(L"Wait for Lyra Desk to close",GetLastError()));
+        window = nullptr; // The previous window is gone. Check for other instances.
+    }
+}
+
 // Windows keeps the running image mapped until the confirmation window exits.
 // Let an OS process wait for that exact PID. Only a generated GUID and a number
 // enter the command; profile paths are resolved by Windows, never interpolated.
@@ -218,7 +249,11 @@ void Package::deploy(bool removing, bool createDesktop, std::atomic<unsigned>& p
         if (!fs::exists(path)) continue;
         if (!installed || !fs::is_regular_file(path) || (GetFileAttributesW(path.c_str())&FILE_ATTRIBUTE_REPARSE_POINT))
             throw Failure(L"An unrecognized file occupies the installation path. Setup left it unchanged.\n"+path.native());
-        if (path.filename()==L"Uninstall.exe") continue;
+    }
+    if (removing) closeInstalledDesk(directory/L"LyraDesk.exe");
+    for (const auto& file : files) {
+        const auto path = directory/file.name;
+        if (path.filename()==L"Uninstall.exe" || !fs::exists(path)) continue;
         HANDLE h = CreateFileW(path.c_str(),GENERIC_WRITE,0,nullptr,OPEN_EXISTING,0,nullptr);
         if (h==INVALID_HANDLE_VALUE) fileFailure(GetLastError(),L"Could not open the installed file for writing.",path);
         CloseHandle(h);

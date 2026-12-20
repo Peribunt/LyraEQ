@@ -90,6 +90,9 @@ bool Canvas::bindTarget(float dpi)
 
 void Canvas::releaseDevice()
 {
+    screen.Reset();
+    scene.Reset();
+    clearCamera();
     gradients.clear();
     finishes.clear();
     for (auto& view : models) for (auto& model : view) model.image.Reset();
@@ -161,6 +164,36 @@ bool Canvas::begin(HWND window, float dpi)
     context->SetDpi(dpi, dpi);
     context->BeginDraw();
     return true;
+}
+
+// Supersample only the 3D viewport. At 200% scaling the display already
+// supplies two physical pixels per DIP. Leave text and the rest of Desk native.
+void Canvas::beginScene(float right,float bottom)
+{
+    float dpiY;
+    context->GetDpi(&screenDpi,&dpiY);
+    const auto w=UINT(std::ceil(right*screenDpi/96)), h=UINT(std::ceil(bottom*dpiY/96));
+    if (screenDpi>=192 || uint64_t(w)*h>4000000) { scene.Reset(); return; }
+    if (!scene || scene->GetPixelSize().width!=2*w || scene->GetPixelSize().height!=2*h) {
+        scene.Reset();
+        const auto props=D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED),2*screenDpi,2*dpiY);
+        if (FAILED(context->CreateBitmap({2*w,2*h},nullptr,0,props,scene.GetAddressOf()))) return;
+    }
+    context->GetTarget(screen.GetAddressOf());
+    context->SetTarget(scene.Get());
+    context->SetDpi(2*screenDpi,2*dpiY);
+    context->Clear(D2D1::ColorF(0u,0.f));
+}
+
+void Canvas::endScene()
+{
+    if (!screen) return;
+    context->SetTarget(screen.Get());
+    screen.Reset();
+    context->SetDpi(screenDpi,screenDpi);
+    // Each destination pixel samples the centre of its 2x2 source footprint.
+    context->DrawBitmap(scene.Get(),nullptr,1,D2D1_INTERPOLATION_MODE_LINEAR);
 }
 
 bool Canvas::end()
@@ -247,6 +280,51 @@ void Canvas::text(std::wstring_view value, Rect bounds, float size, Color color,
     }
     context->DrawText(value.data(), static_cast<UINT32>(value.size()), format, bounds,
                       solid(color, opacity), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+}
+
+float Canvas::caretX(std::wstring_view value, float size, size_t position)
+{
+    Ptr<IDWriteTextLayout> layout;
+    if (!position || FAILED(writer->CreateTextLayout(value.data(),UINT32(value.size()),textFormat(size,400,0),
+                                                      4096,32,&layout))) return 0;
+    float x=0,y=0;
+    DWRITE_HIT_TEST_METRICS hit{};
+    layout->HitTestTextPosition(UINT32(position-1),TRUE,&x,&y,&hit);
+    return x;
+}
+
+size_t Canvas::textPosition(std::wstring_view value, float size, float x)
+{
+    Ptr<IDWriteTextLayout> layout;
+    if (value.empty() || FAILED(writer->CreateTextLayout(value.data(),UINT32(value.size()),textFormat(size,400,0),
+                                                         4096,32,&layout))) return 0;
+    BOOL trailing=FALSE,inside=FALSE;
+    DWRITE_HIT_TEST_METRICS hit{};
+    layout->HitTestPoint(x,16,&trailing,&inside,&hit);
+    return hit.textPosition+(trailing ? hit.length : 0);
+}
+
+bool Canvas::cameraFrame(Rect bounds, const unsigned char* data, UINT w, UINT h, UINT stride)
+{
+    if (data) {
+        if (preview && (preview->GetPixelSize().width!=w || preview->GetPixelSize().height!=h)) clearCamera();
+        if (!preview) {
+            const auto props=D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
+                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_IGNORE),96,96);
+            if (FAILED(context->CreateBitmap({w,h},data,stride,props,&preview))) return false;
+        } else if (FAILED(preview->CopyFromMemory(nullptr,data,stride))) {
+            clearCamera();
+            return false;
+        }
+    }
+    if (!preview) return false;
+    const auto size=preview->GetSize();
+    const float scale=std::min((bounds.right-bounds.left)/size.width,(bounds.bottom-bounds.top)/size.height);
+    const float x=(bounds.left+bounds.right)/2,y=(bounds.top+bounds.bottom)/2;
+    const float dx=size.width*scale/2,dy=size.height*scale/2;
+    const Rect dest{x-dx,y-dy,x+dx,y+dy};
+    context->DrawBitmap(preview.Get(),&dest,1,D2D1_INTERPOLATION_MODE_LINEAR);
+    return true;
 }
 
 Canvas::Ptr<ID2D1PathGeometry> Canvas::geometry(const std::vector<Point>& points, bool closed)

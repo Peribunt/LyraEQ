@@ -6,6 +6,7 @@
 
 namespace live {
 namespace fs = std::filesystem;
+inline fs::path dataOverride, configOverride;
 fs::path dataFolder();
 fs::path configDirectory();
 bool roomCapable(const fs::path& driver);

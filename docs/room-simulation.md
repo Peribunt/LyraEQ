@@ -2,6 +2,11 @@
 
 For the DirectX 11 app, see [Desk controls](../README.md#lyra-desk-controls).
 Desk uses `src/desk/room_view.cpp`, `src/desk/scene.cpp` and `src/engine/room.cpp`.
+Desk has 12 layouts and 24 finishes. Its live processor uses the extra finishes’ own
+absorption curves and spreads scattered reflections across time and ears. Only
+absorbed energy shortens the estimated decay; an all-diffuser room shows infinite
+RT60, though playback still uses a bounded tail. These additions are specific to
+Desk and its matching audio driver, not the standalone Studio preview or WAV export.
 
 This document describes the shared Rust backend (`backend/src/room_*.rs`)
 and its original Studio controls.

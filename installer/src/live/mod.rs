@@ -56,7 +56,7 @@ fn confirm(action: &str, change: Change) -> bool {
         Change::Update => "Replace only Desk’s EqualizerAPO.dll. Keep devices, audio settings and the original configuration backup.",
         Change::Keep => "Keep the existing Equalizer APO installation and configuration.",
     };
-    let message = wide(&format!("{action}\n\n{engine}\n\nWindows Audio will restart. Playback, calls and recording on all devices will be interrupted.\n\nContinue?"));
+    let message = wide(&format!("{action}\n\n{engine}\n\nWindows Audio and running services that depend on it will restart. Playback, calls and recording on all devices will be interrupted.\n\nContinue?"));
     unsafe { MessageBoxW(null_mut(), message.as_ptr(), wide(TITLE).as_ptr(),
         MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES }
 }
@@ -65,14 +65,15 @@ pub(crate) fn run() -> Result<i32, String> {
     let args: Vec<_> = std::env::args_os().skip(1).map(|arg| arg.to_string_lossy().into_owned()).collect();
     let (operation, selected) = match args.as_slice() {
         [action, id] if action == "--attach" && guid(id) => ("Enable playback effects", Some(id)),
-        [action, id] if action == "--detach" && guid(id) => ("Remove playback effects", Some(id)),
-        [action] if action == "--detach-all" => ("Restore all playback outputs", None),
+        [action, id] if action == "--attach-input" && guid(id) => ("Enable recording effects", Some(id)),
+        [action, id] if action == "--detach" && guid(id) => ("Remove audio effects", Some(id)),
+        [action] if action == "--detach-all" => ("Restore all audio devices", None),
         [action] if action == "--update-room" => ("Update the room simulation driver", None),
         _ => return Ok(87),
     };
     if !is_elevated() { return Ok(740); }
     configure(&args[0], selected).map_err(|error| match selected {
-        Some(id) => format!("{operation}\nOutput: {id}\n\n{error}"),
+        Some(id) => format!("{operation}\nDevice: {id}\n\n{error}"),
         None => format!("{operation}\n\n{error}"),
     })
 }
@@ -87,16 +88,18 @@ fn configure(action: &str, selected: Option<&String>) -> Result<i32, String> {
         }
         return engine.update_room();
     }
-    if action == "--attach" {
+    if action == "--attach" || action == "--attach-input" {
         let id = selected.unwrap();
+        let input = action == "--attach-input";
         let device = enumerate_devices().into_iter()
-            .find(|d| !d.input && d.id.eq_ignore_ascii_case(id))
-            .ok_or("The selected playback device is no longer available.")?;
+            .find(|d| d.input == input && d.id.eq_ignore_ascii_case(id) && !d.disabled && !d.unplugged)
+            .ok_or("The selected audio device is no longer available.")?;
         if device.installed {
-            return Err("This playback device already uses Equalizer APO. Nothing was changed.".into());
+            return Err("This device already uses Equalizer APO. Nothing was changed.".into());
         }
         let plan = if engine::registered_dll()?.is_none() { Change::Install } else { Change::Keep };
-        let message = format!("Enable audio effects for {}?\n{}", device.name, device.id);
+        let kind = if input { "recording" } else { "playback" };
+        let message = format!("Enable {kind} effects for {}?\n{}", device.name, device.id);
         if !confirm(&message, plan) { return Ok(1223); }
         return engine.enable(&device, plan);
     }
@@ -109,13 +112,13 @@ fn configure(action: &str, selected: Option<&String>) -> Result<i32, String> {
     let targets = if let Some(id) = selected {
         let target = owned.iter().find(|saved| saved.eq_ignore_ascii_case(id))
             .ok_or("Desk does not own this output.")?;
-        let name = enumerate_devices().into_iter().find(|d| !d.input && d.id.eq_ignore_ascii_case(id))
+        let name = enumerate_devices().into_iter().find(|d| d.id.eq_ignore_ascii_case(id))
             .map(|d| d.name).unwrap_or_default();
         if !confirm(&format!("Restore original audio effects for {name}?\n{id}"), plan) { return Ok(1223); }
         std::slice::from_ref(target)
     } else {
         if owned.is_empty() { return Ok(0); }
-        let message = format!("Restore original audio effects on all {} outputs attached by Lyra Desk?", owned.len());
+        let message = format!("Restore original audio effects on all {} devices attached by Lyra Desk?", owned.len());
         if !confirm(&message, plan) { return Ok(1223); }
         owned.as_slice()
     };

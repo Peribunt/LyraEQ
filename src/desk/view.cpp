@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "view.h"
+#include "room_presets.h"
 
 using C = Control;
 using namespace view;
@@ -56,15 +57,37 @@ void Desk::icon(Control id, Point p, Color color)
     }
 }
 
+float Desk::highlight(Hit hit) const
+{
+    if (hit==currentHover) return hoverProgress;
+    return hit==previousHover ? previousAmount*(1-hoverProgress) : 0.f;
+}
+
+void Desk::chevron(Point p, Tween& turn, bool open)
+{
+    const float offset=motion.sample(turn,open ? -2.f : 2.f);
+    canvas.line({p.x-4,p.y-offset},{p.x,p.y+offset},soft,1.55f);
+    canvas.line({p.x,p.y+offset},{p.x+4,p.y-offset},soft,1.55f);
+}
+
 void Desk::button(Rect r, Control id, std::wstring_view label, bool enabled)
 {
     const bool hot = enabled && zone(r, id);
-    if (hot) canvas.fill(r, raised, 6);
+    if (enabled) {
+        if (const float amount=highlight({id})) canvas.fill(r,raised,6,amount);
+    }
     const Color color = !enabled ? faint : hot ? white : soft;
     const float y = (r.top + r.bottom) / 2;
     const bool symbol = label.empty() || id==C::Add || id==C::Reset;
     if (symbol) icon(id, {label.empty() ? (r.left+r.right)/2 : r.left+16,y}, color);
     if (!label.empty()) canvas.text(label, {r.left+(symbol?30:0),r.top,r.right,r.bottom}, 13, color, 550,symbol?0:1);
+}
+
+void Desk::tab(Rect r, Hit hit, std::wstring_view label, bool selected, float lineY, Indicator& line)
+{
+    const bool hot = zone(r,hit.id,hit.index);
+    canvas.text(label,r,14,selected ? accent : hot ? white : muted,selected ? 600 : 450,1);
+    if (selected) motion.underline(canvas,line,r.left+14,r.right-14,lineY);
 }
 
 void Desk::header()
@@ -78,19 +101,17 @@ void Desk::header()
     button(box(368,14,34,34), C::Undo, L"", !undo.empty());
     button(box(404,14,34,34), C::Redo, L"", !redo.empty());
     const float center = (438+width-298)/2;
-    for (int i=0; i<2; ++i) {
-        const auto tab = box(center-86+i*86,9,86,44);
-        const bool selected = roomView == (i==1);
-        const bool over = zone(tab,i ? C::RoomView : C::EqView);
-        canvas.text(i ? L"Room" : L"Equalizer",tab,14,selected || over ? white : muted,selected ? 600 : 450,1);
-        if (selected) canvas.fill(box(tab.left+14,59,58,2.5f),white,1);
-        if (i && room.enabled) canvas.circle({tab.right-12,30},3,bypass ? faint : white);
+    constexpr C pages[] = {C::EqView,C::RoomView,C::Advanced};
+    constexpr const wchar_t* titles[] = {L"Equalizer",L"Room",L"Advanced"};
+    for (int i=0; i<3; ++i) {
+        const auto r = box(center-129+i*86,9,86,44);
+        tab(r,{pages[i]},titles[i],(advanced ? 2 : int(roomView))==i,59,navigation);
+        if ((i==1 && room.enabled) || (i==2 && tracking.active())) canvas.circle({r.right-8,30},3,bypass && i==1 ? faint : accent);
     }
     const float x = width - 298;
     const bool hot = zone(box(x-5,11,148,40), C::Power);
     canvas.text(bypass ? L"Bypassed" : audio.connected ? L"Processing" : L"EQ on", box(x,11,82,40), 14, hot ? white : soft, 500, 2);
-    canvas.fill(box(x+95,20,40,22), bypass ? faint : white, 11);
-    canvas.circle({x+(bypass ? 106 : 124),31},8, bypass ? white : background);
+    motion.toggle(canvas,powerKnob,{x+95,20},!bypass,hot);
     canvas.line({width-144,20},{width-144,42},border);
     button(box(width-137,12,40,38), C::Minimize);
     button(box(width-94,12,40,38), C::Maximize);
@@ -140,21 +161,17 @@ void Desk::calculateTraces()
 void Desk::graph()
 {
     canvas.text(L"Frequency response", box(28,74,204,34), 19, white, 550);
-    canvas.text(std::to_wstring(eq.bands.size()) + (eq.bands.size()==1 ? L" band" : L" bands"), box(222,76,80,34),13,muted);
+    button(box(217,75,79,32),C::BandList,std::to_wstring(eq.bands.size())+(eq.bands.size()==1?L" band":L" bands"),!eq.bands.empty());
     button(box(297,75,120,32),C::Mode,eq.clamped?L"Graphic EQ":L"Parametric");
     button(box(419,75,82,32),C::Scale,L"±"+std::to_wstring(eq.range)+L" dB");
     if (const auto* b=eq.current(); b && !eq.clamped)
         button(box(505,75,90,32),C::Channel,b->channel.empty()?L"All channels":L"Ch. "+std::wstring(b->channel.begin(),b->channel.end()));
+    if (!eq.clamped) button(box(597,75,std::min(115.f,width-915),32),C::QMode,
+        eq.qMode=="constant"?L"Constant Q":eq.qMode=="asymmetric"?L"Asymmetric Q":L"Proportional Q");
     button(box(width-318,75,82,32), C::Flatten,L"Flatten");
     button(box(width-224,75,102,32), C::Add,L"Add band");
     button(box(width-109,75,82,32), C::Reset,L"Reset");
     plot = {66,135,width-44,height-247};
-    // Match Desk's 20 Hz scale unless an imported Studio band needs the extra range.
-    if (pressed.id!=C::Node) {
-        const bool subsonic = std::any_of(eq.bands.begin(),eq.bands.end(),[](const Band& b){ return b.hz<20; });
-        const float start = subsonic ? 1.f : 20.f;
-        if (plotMinHz!=start) { plotMinHz = start; dirty = true; }
-    }
     zone({plot.left-8,plot.top-8,plot.right+8,plot.bottom+8}, C::Plot);
     const float zero = yAt(0);
     for (int db = -eq.range; db <= eq.range; db += eq.range/4) {
@@ -193,10 +210,8 @@ void Desk::graph()
                     positive ? alpha : .02f, positive ? .02f : alpha);
         canvas.path(line,color,1.1f,selected ? .54f : .22f);
     }
-    if (!bypass) {
-        canvas.path(traces.back(),white,7,.06f);
-        canvas.path(traces.back(),white,2.25f);
-    } else canvas.line({plot.left,zero},{plot.right,zero},soft,2);
+    if (!bypass) canvas.path(traces.back(),accent,2.25f);
+    else canvas.line({plot.left,zero},{plot.right,zero},soft,2);
     canvas.unclip();
     const bool cross = hover.id == C::Plot && pressed.id == C::None && menu == C::None;
     if (cross) {
@@ -211,7 +226,7 @@ void Desk::graph()
         const Point p{std::clamp(xAt(b.hz),plot.left,plot.right),std::clamp(yAt(eq.clamped?b.db:b.gain()),plot.top,plot.bottom)};
         const bool hot = zone(around(p,15),C::Node,j);
         const bool selected = j == eq.selected;
-        const Color color = bypass || !b.on ? muted : selected || hot ? white : soft;
+        const Color color = bypass || !b.on ? muted : selected ? accent : hot ? white : soft;
         if (b.on && !bypass) {
             const auto& sum = traces.back();
             const auto index = std::min(sum.size()-1,static_cast<size_t>(std::round(p.x-plot.left)));
@@ -221,10 +236,8 @@ void Desk::graph()
                 canvas.circle({p.x,curveY},2.8f,color);
             }
         }
-        if (selected || hot) {
-            canvas.circle(p,21,color,.1f);
-            canvas.ring(p,16,color,1.1f,.68f);
-        }
+        const float focus = selected ? 1.f : highlight({C::Node,j});
+        if (focus) canvas.ring(p,12+4*focus,color,1.1f,.68f*focus);
         const bool solid = (hot || selected) && b.on;
         canvas.circle(p,11,solid ? color : background);
         canvas.ring(p,10.5f,color,1.8f);
@@ -236,22 +249,24 @@ void Desk::graph()
         if (!cross && node >= static_cast<int>(eq.bands.size())) return;
         const float hz = cross ? freqAt(mouse.x) : eq.bands[node].hz;
         const float db = cross ? gainAt(mouse.y) : eq.clamped ? eq.bands[node].db : eq.bands[node].gain();
-        const float x = std::clamp(xAt(hz)-74,plot.left,plot.right-148);
+        const float x = std::clamp(xAt(hz)-90,plot.left,plot.right-180);
         const float y = std::clamp(yAt(db),plot.top,plot.bottom) + (yAt(db) < plot.top+50 ? 24 : -56);
-        const Rect tip = box(x,y,148,31);
+        const Rect tip = box(x,y,180,31);
         canvas.fill(tip,raised,6);
-        canvas.text(number(L"%.0f Hz   /   ",hz)+number(L"%+.1f dB",db),tip,13,white,550,1);
+        canvas.text(number(L"%.0f Hz   /   ",hz)+number(L"%+.3f dB",db),tip,13,white,550,1);
     }
 }
 
 void Desk::slider(float x, float y, float w, Control id, std::wstring_view label, bool enabled)
 {
-    const auto text = enabled ? number(range(id).format,value(id)) : L"—";
+    const auto text = enabled ? reading(id) : L"—";
     canvas.text(label,box(x+4,y-36,w-8,27),13,enabled ? soft : faint,450);
     const Rect readout = box(x+w-75,y-37,74,28);
     if (enabled && zone(readout,C::Readout,int(id))) canvas.fill(readout,raised,5);
     if (editing==Hit{C::Readout,int(id)}) drawSize(readout);
-    else canvas.text(text,box(x+4,y-38,w-8,30),w<167?15.f:17.f,enabled ? white : muted,600,2);
+    else canvas.text(text,box(x+4,y-38,w-8,30),w<160?13.f:w<185?15.f:17.f,enabled ? white : muted,600,2);
+    if (enabled && id==C::Quality && eq.qMode!="constant")
+        canvas.text(number(L"Effective Q   %.3f",eq.effectiveQ(*eq.current())),box(x,y+32,w,18),12,muted,450,1);
     track(x,y+17,w,id,enabled,id==C::Gain || id==C::Output ? .5f : 0);
 }
 
@@ -259,7 +274,7 @@ void Desk::track(float x, float cy, float w, C id, bool enabled, float neutral)
 {
     const float t = enabled ? range(id).fraction(value(id)) : 0;
     const float left = x+29, right = x+w-29;
-    const bool hot = enabled && (zone({left,cy-19,right,cy+19},id) || pressed.id==id);
+    if (enabled) zone({left,cy-19,right,cy+19},id);
     const float thumb = left+(right-left)*t, zero = left+(right-left)*neutral;
     canvas.fill(box(left,cy-1.5f,right-left,3),enabled ? faint : border,1.5f);
     if (!enabled) return;
@@ -270,9 +285,9 @@ void Desk::track(float x, float cy, float w, C id, bool enabled, float neutral)
             canvas.line({tick,cy+12},{tick,cy+(i%2 ? 15 : 18)},i==6?soft:faint,1);
         }
     }
-    canvas.line({zero,cy},{thumb,cy},white,3);
-    if (hot) canvas.circle({thumb,cy},13,white,.12f);
-    canvas.circle({thumb,cy},hot?8.f:6.5f,white);
+    canvas.line({zero,cy},{thumb,cy},accent,3);
+    const float focus = pressed.id==id ? 1.f : highlight({id});
+    canvas.circle({thumb,cy},6.5f+1.5f*focus,white);
     for (int side : {-1,1}) {
         const float cx = side<0 ? x+10 : x+w-10;
         const bool over = zone(box(cx-15,cy-18,30,36),id,side);
@@ -344,16 +359,46 @@ void Desk::controls()
         auto level = [](float p){return 1 + std::log10(std::max(.001f,p))/3;};
         const float lit = level(peak)*17;
         for (int j=0;j<17;++j) canvas.fill(box(x,y+24-j*4.f,w,3),lit>j ? white : border,.8f);
-        if (clip) canvas.fill(box(x-1,y-46,w+2,4),white,1);
+        if (clip) canvas.fill(box(x-1,y-46,w+2,4),0xff6859,1);
         if (mark>.001f) canvas.fill(box(x,y+24-64*std::min(1.f,level(mark)),w,2),white);
         canvas.text(split?(i ? L"R" : L"L"):L"Peak",box(x-4,y+31,w+8,14),10,muted,550,1);
+    }
+    if (hover.id==C::Hold) {
+        auto db = [](float p) { return p>0 ? number(L"%.2f",20*std::log10(p)) : std::wstring(L"−∞"); };
+        const auto r = box(width-374,top-44,350,36);
+        canvas.fill(r,raised,6);
+        canvas.text(L"L / R   "+db(audio.left)+L" / "+db(audio.right)+L"    Hold   "+db(audio.holdL)+L" / "+db(audio.holdR)+L" dBFS",
+                    r,13,white,500,1);
     }
 }
 
 void Desk::popup()
 {
     if (menu == C::Surface) { surfaceMenu(); return; }
-    if (menu == C::Outputs) { outputMenu(); return; }
+    if (menu == C::WallMenu) { wallMenu(); return; }
+    if (menu == C::HeadsetMenu) { headphoneMenu(); return; }
+    if (menu == C::BandList) {
+        popupStart = zones.size();
+        const int rows = std::min(int(eq.bands.size()),int((height-165)/34));
+        scroll = std::min(scroll,int(eq.bands.size())-rows);
+        canvas.fill(box(211,107,396,rows*34+16),panel,9);
+        canvas.outline(box(211,107,396,rows*34+16),border,9);
+        for (int i=scroll;i<scroll+rows;++i) {
+            const auto& b = eq.bands[i];
+            const auto r = box(218,115+(i-scroll)*34.f,382,34);
+            if (zone(r,C::SelectBand,i) || i==eq.selected) canvas.fill(r,raised,5);
+            const auto color = !b.on ? muted : i==eq.selected ? accent : soft;
+            canvas.text(std::to_wstring(i+1),box(228,r.top,33,34),13,color);
+            canvas.text(!b.on?L"Off":eq.clamped?L"Graphic":shapes[b.shape].label,box(263,r.top,94,34),13,color);
+            canvas.text(number(L"%.0f Hz",b.hz),box(355,r.top,68,34),13,color,450,2);
+            canvas.text(number(L"%+.3f dB",b.db),box(426,r.top,88,34),13,color,450,2);
+            if (!eq.clamped) canvas.text(number(L"Q %.2f",eq.effectiveQ(b)),box(515,r.top,75,34),13,color,450,2);
+        }
+        return;
+    }
+    if (menu == C::Outputs || menu == C::Inputs) { outputMenu(); return; }
+    if (menu == C::CameraMenu) { cameraMenu(); return; }
+    if (menu == C::SavedPhones) { savedPhonesMenu(); return; }
     if (menu == C::Library) { library(); return; }
     if (menu == C::Channel) {
         popupStart = zones.size();
@@ -368,11 +413,10 @@ void Desk::popup()
         return;
     }
     const bool types = menu == C::ShapeMenu;
-    const int count = types ? int(std::size(shapes)) : roomView ? int(std::size(rooms)) : int(std::size(presets));
+    const int count = types ? int(std::size(shapes)) : roomView ? int(std::size(acoustics::rooms)) : int(std::size(presets));
     const int n = count+(types ? 0 : roomView?4:6);
     const float step = std::min(35.f,(height-88)/n);
     const float h = 14.f+n*step+(types ? 0 : 12), x = types ? 23.f : 180.f, y = types ? height-147-h : 54;
-    canvas.fill(box(x-4,y,230,h+9),0,12,.18f);
     canvas.fill(box(x,y,222,h),panel,10);
     canvas.outline(box(x,y,222,h),border,10);
     popupStart = zones.size();
@@ -385,15 +429,14 @@ void Desk::popup()
         const Rect rect = box(x+6,row,210,step);
         const bool hot = zone(rect,id,i);
         if (hot) canvas.fill(rect,raised,6);
-        const auto* names = roomView ? rooms : presets;
-        const bool selected = types ? (eq.current() && eq.current()->shape == i) :
-            (!file && (roomView ? !room.edited && room.name == names[i] : !eq.edited && eq.name == names[i]));
-        if (selected) canvas.circle({x+199,row+18},3.5f,white);
-        const wchar_t* label = types ? shapes[i].label : !file ? names[i] :
+        const wchar_t* label = types ? shapes[i].label : !file ? (roomView ? acoustics::rooms[i].name : presets[i]) :
             id==C::OpenEq ? (roomView?L"Open room…":L"Import APO / Peace…") :
             id==C::SaveEq ? (roomView?L"Save room":L"Save EQ preset") :
             id==C::SaveAs ? L"Save as…" : id==C::Library ? L"Saved presets…" : id==C::CopyCurve ? L"Copy EQ config" : L"Paste curve";
-        canvas.text(label,box(x+18,row,171,35),14, selected || hot ? white : soft,500);
+        const bool selected = types ? (eq.current() && eq.current()->shape == i) :
+            (!file && (roomView ? !room.edited && room.name == label : !eq.edited && eq.name == label));
+        if (selected) canvas.circle({x+199,row+step/2},3.5f,white);
+        canvas.text(label,box(x+18,row,171,step),14, selected || hot ? white : soft,500);
     }
 }
 
@@ -403,15 +446,30 @@ bool Desk::paint()
     GetClientRect(window,&client);
     const float w = client.right*96.f/dpi, h = client.bottom*96.f/dpi;
     if (w < 560 || h < 430) return true;
-    if (w!=width || h!=height) dirty = true;
+    if (w!=width || h!=height) {
+        dirty = true;
+        navigation = settingsTabs = inspectorTabs = measurementTabs = deviceTabs = {};
+    }
     width = w;
     height = h;
     if (!canvas.begin(window,dpi)) return false;
+    motion.begin();
+    if (!(currentHover==hover)) {
+        previousHover = currentHover;
+        previousAmount = hoverProgress;
+        currentHover = hover;
+        hoverAt = motion.now;
+    }
+    hoverProgress = motion.enabled ? std::min(1.f,float(motion.now-hoverAt)/100.f) : 1.f;
+    if (hoverProgress<1) motion.active = true;
     zones.clear();
     header();
-    if (roomView) roomPanel();
-    else graph();
-    controls();
+    if (advanced) advancedPanel();
+    else {
+        if (roomView) roomPanel();
+        else graph();
+        controls();
+    }
     outputBar();
     if (!toast.empty()) {
         const float wToast = std::min({width-58,660.f,88+toast.size()*7.5f});

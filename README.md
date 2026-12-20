@@ -2,16 +2,40 @@
   <img src="assets/lyra-eq.png" alt="Lyra EQ logo" width="128" height="128">
 </p>
 
-# LyraEQ
+# Lyra EQ — Experimental Desk
 
-Lyra Desk is the DirectX 11 interface for Lyra EQ on Windows x64. It uses the original Lyra EQ backend and customized Equalizer APO 1.4.2 for live equalization and binaural room simulation.
+**`experimental-beta` · Windows x64 · DirectX 11**
+
+This branch runs **Desk** instead of the Rust Studio interface on [main](https://github.com/Peribunt/LyraEQ/tree/main). Desk uses the same Lyra EQ 0.4.0 backend with a customized Equalizer APO 1.4.2 for live EQ and binaural room simulation. It controls Windows playback rather than playing music files itself.
+
+Try **Room → preset menu → Glass room**: four glass walls reflect the speakers, while foam on the ceiling and floor absorbs sound. Select **Listener** to try headphones on Michelangelo’s *David*.
+
+![Glass room with the 3D cutaway, foam floor, mirrored glass walls and listener controls](assets/features/desk-glass.png)
 
 ## Quick start
 
-- **Run:** open `LyraEQ.exe` or `launch-desk.cmd`. Both Studio launch scripts now open Desk.
-- **Install:** run `LyraEQ-Setup.exe`, then choose a playback device at the bottom left of Desk.
-- **Build the app and installer:** `tools\build_installer.cmd` refreshes the portable app, runtime files and installer in the repository root.
-- **Rebuild the audio backend:** see [backend build and API](backend/README.md). Place `LyraEQBackend.dll` at the repository root before packaging.
+1. **Run portable** with `LyraEQ.exe` or `launch-desk.cmd`, or **install** with this branch’s `LyraEQ-Setup.exe`. Both Studio launch scripts also open Desk.
+2. **Explore before connecting:** select **Room → Approx.** to animate reflections without music. For an isolated session without live routing, use the command below.
+3. **Listen:** open the lower-left device menu. Choose **Select** for an existing APO output or **Set up…** to attach one. Play music through that output, start at low volume, then turn on **Room simulation**. Use headphones for the binaural effect.
+
+```bat
+LyraEQ.exe --no-sync --no-update --data-dir "%TEMP%\LyraDeskPreview"
+```
+
+`--data-dir` chooses the settings and measurement cache. `--no-sync` disables live routing and device setup, not session saves or manually requested previews. `--no-update` skips the installed build’s startup update check. `--config "D:\Audio\config.txt"` changes the APO text target only; it does **not** isolate live room parameters. Use `--no-sync` for that.
+
+> **Device setup interrupts audio.** Attaching, updating or removing the driver requires administrator approval and restarts Windows Audio and running services that depend on it. Finish calls and recordings first. Installing the Desk app alone does not attach devices.
+
+## Build this branch
+
+Use Visual Studio 2022 C++ x64 tools, LLVM clang-cl, CMake/Ninja, the Windows SDK shader compiler and Rust with the `x86_64-pc-windows-msvc` target. From the repository root:
+
+```bat
+tools\build_engine.cmd --desk
+tools\build_installer.cmd
+```
+
+The first command builds and tests Desk. The second also packages the installer. Both use the root `LyraEQBackend.dll` and the driver in `build\optimized`. For DSP changes, rebuild the [standalone APO](#standalone-equalizer-apo-build) first. For Rust changes, follow the [backend build instructions](backend/README.md) and replace the root DLL before packaging.
 
 ## Repository layout
 
@@ -47,7 +71,7 @@ Dispatch can be capped for testing with `EAPO_SIMD_LEVEL=scalar|sse2|avx2|avx512
 
 Run `LyraEQ-Setup.exe` to install for your account. Setup includes the original backend, models and required x64 runtime DLLs. It adds Lyra Desk to Start and offers a desktop shortcut. Installing the application does not change your playback devices. See [shipping](docs/shipping.md) for the portable and installed layouts.
 
-Close Desk and run setup again to update. To remove it, choose **Lyra Desk → Uninstall** in Windows Settings → Apps → Installed apps, or run `%LOCALAPPDATA%\Programs\Lyra Desk\Uninstall.exe`. Presets in `Documents\Lyra EQ` and your audio files are kept.
+Close Desk and run setup again to update. To remove it, choose **Lyra Desk → Uninstall** in Windows Settings → Apps → Installed apps, or run `%LOCALAPPDATA%\Programs\Lyra Desk\Uninstall.exe`. Confirming **Uninstall** closes the installed app automatically. Portable copies stay open. Presets in `Documents\Lyra EQ` and your audio files are kept.
 
 If setup fails, press **Ctrl+C** in the error dialog to copy the report. In the installer, **View error details** reopens it. Review profile paths and device IDs before sharing the report.
 
@@ -61,25 +85,78 @@ cmd.exe /c tools\build_x64.cmd
 
 ## Lyra Desk controls
 
-Run `launch-desk.cmd` to open Desk, or `tools\build_engine.cmd --desk` to rebuild `LyraEQ.exe`. Building Desk needs Visual Studio 2022 C++ tools, LLVM clang-cl, CMake/Ninja, the Windows SDK shader compiler and Rust with the `x86_64-pc-windows-msvc` target for the audio setup helper. Desk is a live controller, not a file player.
+Desk follows the Windows **Accessibility → Visual effects → Animation effects** setting for control and tab transitions. Room lighting and shadows stay inside the simulation.
 
-- The white line is the combined EQ response. Individual parametric bands are shaded in gray. Drag a numbered handle to edit it.
-- If Desk shows **Room needs a driver update**, choose **Update audio…**. Older Desk drivers can apply EQ but cannot run the live room filter. The update keeps your outputs and settings, requires administrator approval and restarts Windows Audio.
+### Devices and levels
+
+- If Desk shows **Room needs a driver update**, choose **Update audio…**. Older Desk drivers can apply EQ but cannot run the current room filter. The update keeps your outputs and settings, requires administrator approval and restarts Windows Audio.
 
 - Click the device name at the bottom left and **Select** one or more Windows playback devices. **Set up…** attaches Equalizer APO where needed. It requires administrator approval and interrupts playback, calls and recording while Windows Audio restarts. A fresh APO install changes the machine-wide protected audio setting and makes the APO configuration editable by local users. This may affect protected media. The uninstaller offers to restore Desk-owned attachments; shared APO installations are retained.
 - Processing is in the Windows audio service and continues when Desk closes. Applications must play to the selected outputs with audio enhancements enabled. Desk does not duplicate streams or change the Windows default. Exclusive or raw streams can bypass system effects. Selecting the name of an output only monitors it. Click **L / R peaks** to combine meters, or the bars to clear clipping. Post-APO peaks are preferred; loopback is a meter fallback, not a processing path.
 - Selected outputs share one EQ and room. Other devices keep their previous APO config. Bypass passes selected outputs through; **Restore previous APO config** removes Desk routing and restores the saved file. Deselect before **Detach**. Do not edit the same config with another controller while Desk is connected.
+- Hover over the meter for current and held levels in dBFS. Red warns at −1 dBFS. Leave headroom for boosts and summed sources.
+- Click anywhere on the **Headphones** selector beside the playback device to switch saved corrections. Choose **Find headphones** to open **Advanced → Correction**. With no saved profiles, the selector opens setup directly. **Clear** leaves the last profile visible, marked **Off**.
+- **Playback → Inputs** lists recording devices. To hear your microphone through the same filters as your music, select and monitor a playback output with EQ on, then choose **Inputs → Listen**. Use headphones to avoid feedback. Listening stops on **Stop input**, bypass, changing the monitored output, disconnection or exit. It never starts automatically. **Set up…** attaches the APO for recording apps separately and is not needed for listening.
+- **Input gain** adjusts only the monitored input, not music or Windows recording volume. Drag the slider or use the wheel or **− / +** before or during listening. Desk remembers the level across inputs and restarts. **Reset** restores −12 dB. The range is −60 to +12 dB; start low, as boosting can cause clipping or feedback.
+
+### Equalizer
+
+![Parametric EQ with proportional Q and editable band gain](assets/features/desk-equalizer.png)
+
+- The accent line shows the combined response. Select the band count to jump to a band in the list. The graph spans 1 Hz–20 kHz.
+- Cycle **Constant Q**, **Proportional Q** or **Asymmetric Q**. Proportional Q scales with gain magnitude; asymmetric Q scales cuts only. The editor shows the effective Q and exports it to APO while retaining the entered Q for editing.
 - Double-click the graph to add a band. Drag a point to tune it, scroll over it to change Q, or double-click it to reset its gain. Click or drag a slider to set frequency, gain, Q or output. Scroll or click **− / +** for fine steps (1 Hz, 0.1 dB or 0.01 Q). The controls on the left select, mute, reshape or remove a band.
 - Click **Parametric** to switch to **Graphic EQ**. Click the graph range to cycle ±12/24/48 dB. In parametric mode select the channel for each band. Click a slider value to enter a precise number. Preamp and band gain support ±60 dB; start at a low listening volume.
 - Click the preset name to import APO / Peace curves, paste or copy a configuration, save numbered presets or **Save as…** with a name. **Saved presets** lists presets in `Documents\Lyra EQ` and the old Lyra EQ library. Desk reads the last Studio EQ and room on first use and stores its session separately in `ui\data` (repository) or `%LOCALAPPDATA%\Lyra EQ` (installed). EQ import reads curve parameters, not arbitrary APO commands or plugins.
-- Select **Room** and turn on **Room simulation**. Drag the 3D cutaway to orbit, scroll to zoom, or drag L, R and the listener to reposition them. Select an object and drag its chevron to rotate it. **Plan** switches to an overhead view; **3D** resets the camera.
-- Under **Left** or **Right**, choose **Open** or **Directional** to preview speaker coverage. **Aim L / R** and **Aim ↓ / ↑** are offsets from the listener’s ears. Drag either edge of the cone or adjust **Beam width** (30°–160°). Aim and beam width affect the visualization only; the release audio processor uses omnidirectional speakers.
-- Drag a dimension label to resize, or click the label or its slider value and type metres to two decimal places. **Enter** applies the size; **Esc** cancels. Width and depth accept 1.50–20.00 m and height accepts 1.50–6.00 m.
-- Click a wall or the floor and choose a material, or drag one of 12 swatches onto the surface. In 3D, the ceiling and two hidden walls appear at the upper right. Click a sample or drop a swatch onto it. The wall labels follow the camera. For playback, brick, cork and curtain use the processor’s concrete, wood and acoustic panel profiles respectively.
-- For **Real** reflections, turn on Room and monitor a selected, processed stereo or front L/R output. Strong rises in output level trigger a single stereo pulse, not a continuous stream of rings. It travels roughly one room diagonal in 1.45 seconds. The 3D view highlights the direct wave and first wall returns. **Approx.** runs a continuous preview without playback. These display settings do not change audible reflection order or timing.
+- The trash icon in **Saved presets** deletes a Desk preset file after confirmation. Imported Studio library entries stay read-only.
+
+### Listening rooms
+
+![Mix room with 24 surface material swatches and the 3D reflection preview](assets/features/desk-room.png)
+
+- Select **Room** and turn on **Room simulation**. Drag the 3D cutaway to orbit, scroll to zoom, or drag the speakers and listener to reposition them. **Shift + drag** a speaker vertically in 3D to adjust its height. Drag the chevron to rotate a main speaker or the listener. **Plan** switches to an overhead view; **3D** resets the camera.
+- **Listener → Headphones** defaults to **Automatic**. Desk looks for the form factor in the applied headphone profile, or the monitored device name if no profile is active. Unknown models use over-ear. Override it with over-ear, open-back, on-ear, in-ear, earbuds or no headphones. This changes the anti-aliased marble head, not the acoustic model or EQ.
+
+![Listener options: over-ear, open-back, on-ear, in-ear, earbuds and no headphones](assets/features/desk-listeners.png)
+
+The listener uses a cropped, simplified version of [SMK’s public-domain 3D scan of the head of *David*](https://commons.wikimedia.org/wiki/File:Michelangelo_Buonarroti,_Hoved_fra_statuen_af_David,_,_KAS2232,_Statens_Museum_for_Kunst,_3D_model.stl) (Statens Museum for Kunst, KAS2232).
+
+- **Room → Speakers**: **+** adds a main, **+ WF** adds a woofer and **−** or **Delete** removes the selected source. Keep at least one main. Combine up to six virtual sources total, including up to four woofers. One main plays mono; multiple mains alternate left/right. Extra mains start at −6 dB. With three or more sources, select one to isolate its **Real** waves or choose **Listener** to see them all.
+- **WF** sources sum left and right, with a shared 40–200 Hz low-pass at 24 dB/octave (80 Hz by default). Set position, height, gain and polarity separately for each. These are simulated sources, not additional Windows outputs.
+
+![Plan showing first-order paths, woofer placement and low-pass controls](assets/features/desk-speakers.png)
+
+- Choose **Open** or **Directional** to preview speaker coverage. **Aim L / R** and **Aim ↓ / ↑** are offsets from the listener’s ears. Drag either edge of the cone or adjust **Beam width** (30°–160°). Aim and beam width affect the visualization only; the release audio processor uses omnidirectional speakers.
+- Drag a dimension label to resize, or click its value and type. **Enter** applies; **Esc** cancels. Width and depth accept 1.50–50.00 m and height accepts 1.50–25.00 m. Click **m / ft** to switch lengths, temperatures and analysis units.
+- Right-click a wall or its edge in Plan to change its finish. **Apply current finish to all walls** leaves the ceiling and floor alone.
+- Click a surface or drag one of 24 material swatches onto it. In 3D, the ceiling and two hidden walls appear at the upper right. Try **Brick loft → Ceiling** for rounded corrugated steel (**Metal roof**), or **Mix room → Back wall** for a **Diffuser**.
+- Hover over a swatch to see the estimated shares of incoming sound absorbed and scattered at 1 kHz. The rest reflects in the mirror direction. The ideal **Diffuser** absorbs nothing: 20% returns in the first reflection and 80% spreads into later arrivals. **Slats**, **Bookshelf**, **Slate** and **Metal roof** both absorb and scatter. In **Plan**, select a scattering surface to see the spread. The model approximates scattering with short, different delays at each ear, not individual rays from each ridge.
+- **Real** reflections follow the monitored output, even with simulation off. Pulse brightness follows the level relative to its rolling average. Desk estimates BPM from repeated attacks, favoring bass over rapid treble hits. Above about 150 BPM the animation uses every other beat. If loopback is unavailable, Desk can follow post-APO peaks without bass separation. **Approx.** runs a continuous preview without playback. Neither mode changes playback volume or audible reflection timing.
 - **Plan** traces direct and first-order paths to the listener. **Sound** sets order, early limit and temperature and shows the selected surface’s first-arrival delay and level relative to direct sound. RT60 is the estimated time for a 60 dB decay at 1 kHz, not a measurement.
-- **Room mix** blends dry EQ (0%) and binaural room sound (100%). Use headphones for the spatial effect. Switching views keeps both stages active. The room preset menu offers four starting layouts and **Save room** / **Open room** for `.lyraroom` files in `Documents\Lyra EQ`, independent of EQ presets and the on/off switch.
+- **Room mix** blends dry EQ (0%) and binaural room sound (100%). Switching views keeps both stages active. The room menu offers 13 layouts and **Save room** / **Open room** for `.lyraroom` files in `Documents\Lyra EQ`, independent of EQ presets and the on/off switch.
+- **Sound → Room trim** attenuates only the simulated output (−60 to 0 dB). **Bypass EQ for room only** sends the unfiltered signal to the room while keeping main EQ on the original channels. Headphone correction follows the mix. The header power switch bypasses all three stages.
 - **Sound → Mix original channels** keeps the room at 100% and adds the original post-EQ channels at −60 to +6 dB. Room convolution uses the front L/R pair at 8–192 kHz. Other channels and unsupported layouts receive EQ only.
+
+### Advanced
+
+- **Correction** automatically loads the AutoEq catalog and puts likely matches for the monitored Windows output first. If Windows only reports a DAC or a generic name, type the headphone model. Spaces and hyphens are optional. Search by source too, use **↑ / ↓** and **Enter** to preview, or click a result. **Apply AutoEq** changes the sound; **Clear** switches correction off. Catalogs and measurements are cached locally.
+- **Saved** lists applied corrections, most recent first. Select one to restore its filters without downloading anything. Applying the same headphone and target updates its saved entry. **Clear** turns correction off without deleting it. To remove an old entry, choose **Delete** and confirm. Switch to another profile or clear the active one before deleting it.
+- **Spinorama + room** also uses a measured speaker pair, listener position and room woofers. The WF buttons and crossover edit the room; WF trim adjusts just the correction target. Reapply after changing the room.
+
+![Headphone correction with a measured response and search results](assets/features/desk-correction.png)
+
+- **Analysis:** inspect the overview, octave bands and reflection counts. Choose **All** or one source, then **Compute** a binaural room impulse response (BRIR). **Save WAV** writes stereo 48 kHz float32 audio with active headphone correction but without main EQ or dry mix. Click, noise and sweep previews play on the default output. **Stop** ends playback.
+- **Model differences:** offline analysis, matching and WAV rendering use Studio’s standard material profiles. The live Desk driver uses the extended materials and scattering. The response is a simulation, not a microphone measurement.
+
+![Room analysis with ear resonance, octave decay and a computed impulse response](assets/features/desk-analysis.png)
+
+- **Tracking:** choose a camera by name and select **Start camera** for a live preview and Argus yaw tracking (x64 AVX2/FMA). The list refreshes automatically without opening a camera. **Recenter** sets forward. **Calibrate** guides you through three poses; press **Space** to capture each. Tracking stays active across tabs until you stop it or close Desk. Preview runs only while Tracking is visible and requires a shareable camera. Desk does not save video or start the camera automatically.
+
+  If camera detection, startup or preview fails, select **Copy error** to copy the full message, including any text that does not fit on screen.
+
+![Head tracking controls with camera off](assets/features/desk-tracking.png)
+
+- **Preferences:** choose an accent and units, or check stable and beta releases. Update checks can download newer upstream **Studio** installers. Desk never runs them automatically. Use this branch’s installer to stay on experimental Desk.
 
 ## Legacy APO installation and rollback
 

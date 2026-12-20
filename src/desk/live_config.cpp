@@ -11,7 +11,10 @@
 namespace live {
 namespace {
 constexpr char marker[] = "# Lyra Desk live routing v1";
-constexpr wchar_t backup[] = L"config.txt.lyra-desk-original";
+fs::path configPath(const fs::path& dir)
+{
+    return configOverride.empty() ? dir/L"config.txt" : configOverride;
+}
 
 bool managed(const fs::path& target)
 {
@@ -25,6 +28,7 @@ bool managed(const fs::path& target)
 
 fs::path configDirectory()
 {
+    if (!configOverride.empty()) return configOverride.parent_path();
     wchar_t path[32768];
     DWORD bytes = sizeof path;
     if (RegGetValueW(HKEY_LOCAL_MACHINE,L"SOFTWARE\\EqualizerAPO",L"ConfigPath",RRF_RT_REG_SZ|RRF_RT_REG_EXPAND_SZ,
@@ -91,7 +95,7 @@ void writeAtomic(const fs::path& path,const std::string& text)
 void configure(const fs::path& dir, const std::vector<std::wstring>& devices, const std::string& processing, bool claim)
 {
     if (dir.empty() || devices.empty()) throw std::runtime_error("No active Equalizer APO output.");
-    const auto target = dir/L"config.txt", original = dir/backup;
+    const auto target = configPath(dir), original = fs::path(target.wstring()+L".lyra-desk-original");
     const bool existing = managed(target);
     if (!existing && !claim) throw std::runtime_error("APO configuration changed outside Desk. Select the output again to reconnect.");
     if (existing && !fs::exists(original)) throw std::runtime_error("Original APO configuration is missing. Restore it before editing.");
@@ -105,7 +109,7 @@ void configure(const fs::path& dir, const std::vector<std::wstring>& devices, co
     // Device is matched by APO itself, so GUID case and pre/post mix spelling
     // cannot make a selected endpoint run both the old and new signal chains.
     config += "\r\nEval: LyraDeskSelected = 1\r\nDevice: all\r\nIf: LyraDeskSelected == 0\r\n"
-              "Include: config.txt.lyra-desk-original\r\nEndIf:\r\n";
+              "Include: "+original.filename().u8string()+"\r\nEndIf:\r\n";
     config += processing;
     // Moving the listener updates Studio's shared parameters. Don't restart
     // the filter (or cut off a reverb tail) for an unchanged APO circuit.
@@ -127,10 +131,10 @@ void configure(const fs::path& dir, const std::vector<std::wstring>& devices, co
 void restore(const fs::path& dir)
 {
     if (dir.empty()) return;
-    const auto target = dir/L"config.txt";
+    const auto target = configPath(dir);
     if (!managed(target)) return;
-    const auto responses = managedImpulses(dir);
-    if (!MoveFileExW((dir/backup).c_str(),target.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))
+    const auto responses = configOverride.empty() ? managedImpulses(dir) : std::vector<fs::path>{};
+    if (!MoveFileExW((target.wstring()+L".lyra-desk-original").c_str(),target.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))
         throw std::runtime_error("Could not restore the previous Equalizer APO config.");
     for (const auto& file : responses) DeleteFileW(file.c_str());
 }

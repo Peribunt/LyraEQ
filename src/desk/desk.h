@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
-#include "canvas.h"
+#include "style.h"
 #include "equalizer.h"
 #include "audio.h"
 #include "lyra_engine.h"
 #include "scene.h"
 #include "waves.h"
+#include "correction.h"
+#include "tracking.h"
+#include "analysis.h"
+#include <future>
 
 #include <deque>
 #include <string_view>
@@ -17,14 +21,18 @@ enum class Control {
     None, Minimize, Maximize, Close, PresetMenu, Preset, OpenEq, SaveEq, Undo, Redo,
     Power, Plot, Node, Add, Reset, Previous, Next, Enable, Remove, ShapeMenu, Shape,
     Frequency, Gain, Quality, Output, Width, Depth, Height, Wet, Order, Time, Temperature,
-    Facing, Pitch, PosX, PosY, Elevation, BeamWidth, OriginalDb, SpeakerGain, Dismiss, Original,
+    Facing, Pitch, PosX, PosY, Elevation, BeamWidth, OriginalDb, RoomPreamp, Lowpass, SpeakerGain, InputGain, ResetInputGain, Dismiss, Original,
+    AddWoofer, BypassEq, Units, QMode, DeleteSaved, Advanced, Page, CorrectionAction, TrackingAction, AnalysisAction,
+    Theme, CheckUpdate, Releases, BandList, SelectBand, WallMenu, AllWalls, CaptureDevice, Inputs,
+    CameraMenu, SetCamera, SearchField, CorrectionLink, SavedPhones, UsePhone, DeletePhone, Listen,
+    HeadsetMenu, SetHeadset,
     Outputs, Device, Monitor, Detach, UpdateRoomDriver, Refresh, Restore, Mode, Scale, Channel, Flatten,
     CopyCurve, PasteCurve, Hold, Split, Library, LoadSaved, SetChannel, SaveAs,
-    EqView, RoomView, RoomPower, RoomPoint, Inspector, Surface, Material, Polarity,
+    EqView, RoomView, RoomPower, RoomPoint, Inspector, AddSpeaker, RemoveSpeaker, Surface, Material, Polarity,
     Face, Orbit, Dimension, Readout, Projection, Reflections, SelectSurface, Aim, BeamEdge, Radiation, WaveMode
 };
 
-inline bool parameter(Control id) { return id >= Control::Frequency && id <= Control::SpeakerGain; }
+inline bool parameter(Control id) { return id >= Control::Frequency && id <= Control::InputGain; }
 
 struct Range {
     float low, high, step;
@@ -34,12 +42,20 @@ struct Range {
     float at(float t) const { return log ? logarithmic(t,low,high) : low+t*(high-low); }
 };
 
-inline constexpr const wchar_t* rooms[] = {L"Listening room", L"Vocal booth", L"Wood studio", L"Concert hall"};
-
 inline constexpr const char* channelNames[] = {"","L","R","C","SUB","RL","RR","SL","SR"};
 struct Room : SoundRoom {
     bool enabled = false, edited = false;
-    float lastWidth[2]{80,80};
+    static constexpr int soundTab = LYRA_MAX_SPEAKERS+2;
+    float lastWidth[LYRA_MAX_SPEAKERS]{80,80,80,80,80,80};
+    const wchar_t* label(int i) const {
+        constexpr const wchar_t* names[] = {L"L",L"R",L"L2",L"R2",L"L3",L"R3"};
+        constexpr const wchar_t* subs[] = {L"WF",L"WF2",L"WF3",L"WF4"};
+        if (woofer(i)) return subs[i-mains()];
+        return mains()==1 ? L"M" : names[i];
+    }
+    void addSpeaker(bool sub = false);
+    void copySpeaker(int dest,int src);
+    void removeSpeaker(int index);
     std::wstring name;
     const SoundRoom* active() const { return enabled ? this : nullptr; }
     float listenerBearing(int speaker) const;
@@ -50,13 +66,14 @@ struct Room : SoundRoom {
     static Room preset(int index);
     static Room load(const fs::path& path);
     std::string presetText() const;
-    static Room parse(std::istream& in);
+    static Room parse(std::istream& in,bool* legacy = nullptr);
     fs::path save(const fs::path& folder) const;
 };
 
 struct Snapshot {
     Equalizer eq;
     Room room;
+    bool bypass;
 };
 
 struct Hit {
@@ -74,22 +91,72 @@ class Desk {
 public:
     HWND window = nullptr;
     float dpi = 96;
-    bool start(const fs::path& path);
+    bool start(const fs::path& path,bool noSync,bool checkUpdates);
     LRESULT message(UINT msg, WPARAM wp, LPARAM lp);
 
 private:
     Canvas canvas;
+    view::Motion motion;
+    view::Indicator navigation, settingsTabs, inspectorTabs, measurementTabs, deviceTabs;
+    view::Tween powerKnob, roomKnob, outputArrow, correctionArrow;
+    Hit previousHover, currentHover;
+    ULONGLONG hoverAt = 0;
+    float hoverProgress = 1, previousAmount = 0;
+    float highlight(Hit hit) const;
+    void chevron(Point p, view::Tween& turn, bool open);
     Audio audio;
     Equalizer eq = Equalizer::preset(0);
     Room room = Room::preset(0);
     std::deque<Snapshot> undo, redo;
     bool roomView = false;
+    bool advanced = false, imperial = false;
+    int page = 0, theme = 0;
+    Correction correction;
+    Headphones headsetChoice = Headphones::Auto, headset = Headphones::OverEar;
+    std::wstring headphoneId, headphoneName;
+    void correctionChanged();
+    void updateHeadset();
+    void headphoneMenu();
+    Rect headsetBox{};
+    Tracking tracking;
+    RoomAnalysis analysis;
+    std::future<std::wstring> updateCheck;
+    std::wstring updateStatus;
+    std::vector<fs::path> savedFiles;
+    void checkUpdate(bool beta);
+    void advancedPanel();
+    void tab(Rect r, Hit hit, std::wstring_view label, bool selected, float lineY, view::Indicator& line);
+    bool action(Rect r,Control id,int index,std::wstring_view label,bool enabled=true,bool selected=false);
+    void correctionPanel();
+    void savedPhonesMenu();
+    void savedPhoneAction(Hit hit);
+    void correctionAction(int index);
+    void correctionChar(wchar_t ch);
+    bool correctionKey(WPARAM key);
+    void scrollCorrection(int rows);
+    void focusSearch(bool focus);
+    void correctionTick();
+    void trackingPanel();
+    void cameraMenu();
+    Rect cameraBox{};
+    void trackingAction(int index);
+    void trackingSpace();
+    void trackingTick();
+    void analysisPanel();
+    void analysisAction(int index);
+    void analysisTick();
+    void deleteSaved(int index);
+    void preferences(bool save);
+    void wallMenu();
+    Point wallOrigin{};
+    float display(Control id,float value) const;
+    float physical(Control id,float value) const;
+    std::wstring reading(Control id) const;
     int inspector = 0, surface = LYRA_FRONT;
     RoomCamera camera;
     bool reflections = true;
     bool approximate = false;
     Waves waves;
-    bool receivingRoom() const;
     Rect surfaceBox{};
     Point dragOffset{}, dragVector{};
     float dragSize = 0;
@@ -102,7 +169,7 @@ private:
     void sizeChar(wchar_t ch);
     void finishSize(bool accept, bool keepInvalid = false);
     void drawSize(Rect r);
-    bool animating() const { return roomView && reflections && !IsIconic(window); }
+    bool animating() const { return roomView && !advanced && reflections && !IsIconic(window); }
     bool bypass = false;
     bool pending = false;
     bool split = true, modified = false;
@@ -113,6 +180,7 @@ private:
     void library();
     void loadSaved(int index);
     void clipboard(bool paste);
+    bool copyText(std::wstring_view text);
     void outputBar();
     void outputMenu();
     std::vector<Equalizer> savedEq;
@@ -129,7 +197,7 @@ private:
     std::vector<Zone> zones;
     size_t popupStart = 0;
     std::vector<std::vector<Point>> traces;
-    float plotMinHz = 20;
+    static constexpr float plotMinHz = 1;
     std::vector<Point> polygon, arc;
     bool dirty = true;
 
@@ -175,7 +243,7 @@ private:
     void drawModel(int index, int mirrorFace = -1);
     D2D1_VECTOR_3F lamp() const { return {room.width*.36f,room.depth*.42f,room.height-.14f}; }
     void surfaceMenu();
-    void swatches(float x, float w, float row);
+    void swatches(float x, float w);
     void assign(int face, int material);
     void track(float x, float cy, float w, Control id, bool enabled, float neutral = 0);
     void popup();

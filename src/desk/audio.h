@@ -10,6 +10,8 @@ struct SoundRoom : LyraRoom {
     LyraAim3D aim{{162,-162},{},{}};
     bool original = false;
     float originalDb = -6;
+    float preampDb = 0;
+    bool bypassEq = false;
 };
 
 // The audio service owns the running DSP. Desk publishes changes off the UI
@@ -24,14 +26,20 @@ public:
     void select(int index);
     void disconnect();
     void setup(int index,bool attach);
+    void setupInput(const std::wstring& guid,bool attach);
     void updateRoomDriver();
+    void reloadCorrection();
+    bool noSync = false;
     bool needsRoomUpdate = false;
-    bool tick();
+    bool tick(bool trackBeats);
     bool chosen(const Endpoint& output) const;
     bool installing() const;
     bool updating() const;
     const Endpoint* current() const { return monitored>=0 ? &devices[monitored] : nullptr; }
-    std::vector<Endpoint> devices;
+    std::vector<Endpoint> devices, inputs;
+    InputMonitor monitorInput;
+    unsigned inputRevision = 0;
+    bool canListen() const;
     std::vector<std::wstring> selected;
     int monitored = -1, rate = 48000;
     bool connected = false;

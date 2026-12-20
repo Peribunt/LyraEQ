@@ -3,6 +3,10 @@
 #include "circuit.h"
 #include "equalizer.h"
 #include "filters/DynamicConvolutionFilterFactory.h"
+#include "filters/ReflectionDiffuser.h"
+#include "room_materials.h"
+#include "room_presets.h"
+#include <algorithm>
 #include <array>
 #include "endpoints.h"
 #include "managed_impulses.h"
@@ -39,8 +43,7 @@ struct Folder {
 
 // Exercise the actual filter linked into the packaged APO. A valid config
 // and a populated map alone do not mean that Room processes any audio.
-void checkRoomAudio(const std::string& config, Circuit& circuit, const fs::path& data,
-                    const Endpoint& output, const Equalizer& eq, SoundRoom room)
+auto roomFilter(const std::string& config)
 {
     const auto pos = config.find("DynamicConvolution: ");
     const auto line = config.substr(pos,config.find('\r',pos)-pos);
@@ -50,7 +53,13 @@ void checkRoomAudio(const std::string& config, Circuit& circuit, const fs::path&
     auto filters = factory.createFilter(L"",command,parameters);
     require(filters.size()==1,"Driver ignored the live room command");
     auto cleanup = [](IFilter* f){ f->~IFilter(); MemoryHelper::free(f); };
-    std::unique_ptr<IFilter,decltype(cleanup)> filter(filters.front(),cleanup);
+    return std::unique_ptr<IFilter,decltype(cleanup)>(filters.front(),cleanup);
+}
+
+void checkRoomAudio(const std::string& config, Circuit& circuit, const fs::path& data,
+                    const Endpoint& output, const Equalizer& eq, SoundRoom room)
+{
+    auto filter = roomFilter(config);
     constexpr int block = 256;
     filter->initialize(48000,block,{L"L",L"R"});
     auto arrival = [&]() {
@@ -78,6 +87,125 @@ void checkRoomAudio(const std::string& config, Circuit& circuit, const fs::path&
     require(arrival()>initial+150,"Moving the listener did not change the live acoustic delay");
 }
 
+void checkLayout(Circuit& circuit, const fs::path& data, const Endpoint& output, const Equalizer& eq)
+{
+    SoundRoom room{};
+    lyra_room_defaults(&room);
+    room.order = 0;
+    room.material[LYRA_CEILING] = LYRA_METAL_ROOF;
+    room.speakerCount = 1;
+    room.speakers[0] = {2.5f,1.4f,1.2f,0,1};
+    auto early = [&](float l,float r) {
+        auto filter = roomFilter(circuit.build(data,{output},eq,false,&room));
+        filter->initialize(48000,256,{L"L",L"R"});
+        std::array<float,256> left{},right{};
+        float* samples[]{left.data(),right.data()};
+        for (int i=0;i<24;++i) filter->process(samples,samples,256);
+        left[0] = l;
+        right[0] = r;
+        filter->process(samples,samples,256);
+        double sum = 0;
+        for (int i=0;i<200;++i) sum += left[i]*left[i]+right[i]*right[i];
+        return sum;
+    };
+    const auto mono = early(0,.25f);
+    require(mono>1e-6 && early(.25f,-.25f)<mono*1e-6,"Single speaker did not sum L/R");
+    room.speakerCount = LYRA_MAX_SPEAKERS;
+    // Only the last speaker is close enough to arrive within 200 samples.
+    std::fill_n(room.speakers,room.speakerCount-1,LyraSpeaker{0,0,1.2f,0,1});
+    room.speakers[5] = {2.5f,1.4f,1.2f,0,1};
+    const auto extra = early(0,.25f);
+    require(extra>mono && early(.25f,0)<extra*1e-6,"R3 is missing, low-passed or on the wrong channel");
+    room.speakerCount = 5;
+    require(early(0,.25f)<extra*1e-6,"Removed speaker still plays");
+    room.speakers[4] = {2.5f,1.4f,1.2f,-6,1};
+    const auto left = early(.25f,0);
+    require(left>extra*.2 && left<extra*.3,"L3 position or gain was lost");
+    room.speakerCount = 6;
+    room.wooferCount = 1;
+    room.speakers[4] = room.speakers[0];
+    room.wooferLowpassHz = 200;
+    const auto bass = early(0,.25f);
+    require(bass>1e-12 && bass<extra*.1 && early(.25f,-.25f)<bass*.01,
+            "Mixed layout woofer did not receive low-passed mono");
+    room.wooferLowpassHz = 40;
+    require(early(0,.25f)<bass*.2,"Woofer cutoff does not affect playback");
+    room.speakerCount = 2;
+    room.speakers[1] = room.speakers[5];
+    room.wooferLowpassHz = 200;
+    require(early(0,.25f)>bass*.5,"Mono layout lost the woofer");
+}
+
+void checkSurfaces(Circuit& circuit, const fs::path& data, const Endpoint& output, const Equalizer& eq)
+{
+    for (const auto& preset : acoustics::rooms) {
+        const auto& room = preset.room;
+        require(std::isfinite(lyra_room_rt60(&room)) && lyra_room_rt60(&room)>0,"Invalid preset decay");
+        for (unsigned speaker=0;speaker<2;++speaker) {
+            LyraReflection paths[LYRA_SURFACES];
+            require(lyra_room_reflections_3d(&room,nullptr,speaker,paths)==LYRA_OK,"Unusable preset geometry");
+            for (const auto& path : paths) require(path.weight>0,"Preset lost a first reflection");
+        }
+    }
+
+    // The two channels must spread an impulse differently without absorbing power,
+    // even when callback boundaries cut through both delay lines.
+    for (int id : {LYRA_DIFFUSER,LYRA_METAL_ROOF,LYRA_BOOKSHELF,LYRA_SLATE,LYRA_SLATS}) {
+        const double scatter = acoustics::scattering(id);
+        for (float rate : {8000.f,48000.f,192000.f}) {
+            std::vector<float> impulse[2];
+            for (int ear=0;ear<2;++ear) {
+                ReflectionDiffuser diffuser;
+                diffuser.initialize(1-scatter,rate,3,ear);
+                auto& samples = impulse[ear];
+                samples.resize(unsigned(rate*.6f));
+                samples[0] = 1;
+                for (unsigned i=0;i<samples.size();i+=63)
+                    diffuser.process(samples.data()+i,std::min(63u,unsigned(samples.size())-i));
+                double late = 0;
+                for (size_t i=1;i<samples.size();++i) late += samples[i]*samples[i];
+                require(std::abs(late-scatter)<1e-5 && std::abs(late+samples[0]*samples[0]-1)<1e-5,
+                        "Scattering changed reflection energy");
+            }
+            require(impulse[0]!=impulse[1],"Scattered returns are identical at both ears");
+        }
+    }
+
+    SoundRoom room{};
+    lyra_room_defaults(&room);
+    std::fill_n(room.material,LYRA_SURFACES,LYRA_DIFFUSER);
+    require(std::isinf(lyra_room_rt60(&room)),"Scattering counted as absorption");
+    lyra_room_defaults(&room);
+    room.height = 1.95f;
+    room.order = 1;
+    room.speakers[0].x = room.listener_x;
+    room.speakers[0].y = room.listener_y-.8f;
+    // At 48 kHz the ceiling arrives near sample 282, before the floor (~398)
+    // and the late tail (480). Isolate this bounce through the real processor.
+    auto ceiling = [&](int id) {
+        room.material[LYRA_CEILING] = id;
+        auto filter = roomFilter(circuit.build(data,{output},eq,false,&room));
+        filter->initialize(48000,512,{L"L",L"R"});
+        std::array<float,512> left{},right{};
+        float* channels[]{left.data(),right.data()};
+        for (int i=0;i<12;++i) filter->process(channels,channels,512);
+        left[0] = .25f;
+        filter->process(channels,channels,512);
+        auto energy = [&](int from,int to) {
+            double sum = 0;
+            for (int i=from;i<to;++i) sum += left[i]*left[i];
+            return sum;
+        };
+        return std::array<double,3>{energy(0,210),energy(265,302),energy(312,365)};
+    };
+    const auto tile = ceiling(LYRA_TILE), roof = ceiling(LYRA_METAL_ROOF), diffuser = ceiling(LYRA_DIFFUSER);
+    // FFT convolution can leave round-off ahead of the tail onset.
+    require(tile[0]>0 && std::abs(tile[0]-roof[0])<tile[0]*1e-6 && std::abs(tile[0]-diffuser[0])<tile[0]*1e-6,
+            "Surface changed the direct sound");
+    require(tile[1]>roof[1] && roof[1]>diffuser[1] && diffuser[1]>0,"Lost specular ceiling split");
+    require(diffuser[2]>tile[2]+1e-6 && roof[2]>tile[2]+1e-6,"Missing scattered ceiling returns");
+}
+
 void run()
 {
     const Folder folder;
@@ -97,6 +225,7 @@ void run()
     require(SetEnvironmentVariableW(L"PUBLIC",dir.c_str()), "Cannot isolate Studio publisher");
     live::writeAtomic(dir/L"room-applied.json",R"({"applied":true,"roomPreampDb":-3})");
     room.width = 8;
+    room.preampDb = -3;
     room.order = 6;
     room.material[LYRA_RIGHT] = LYRA_GLASS;
     room.speakers[1].polarity = -1;
@@ -150,10 +279,13 @@ void run()
             std::abs(field(12)+9.0206f)<.001f,"Room crossfade lost trim");
     room.aim.width_deg[0] = 60;
     room.aim.degrees[0] = 0;
+    require(circuit.build(dir,selected,eq,false,&room)==mix,"Preview geometry changed the dry mix command");
+    checkSurfaces(circuit,dir,a,eq);
+    checkLayout(circuit,dir,a,eq);
     room.material[LYRA_LEFT] = LYRA_CORK;
-    const auto aimed = circuit.build(dir,selected,eq,false,&room);
-    require(aimed==mix,"Preview geometry changed the backend's dry mix command");
-    require(field(92)!=field(176),"Preview material did not map to a supported surface");
+    const auto cork = circuit.build(dir,selected,eq,false,&room);
+    require(cork.find("DynamicConvolution: LyraEQRoom -6.0 ")!=std::string::npos,"Material lost dry mix");
+    room.material[LYRA_LEFT] = LYRA_DRYWALL;
     eq.qMode = "proportional";
     require(circuit.build(dir,{a},eq,false,nullptr).find(" Q 0.6")!=std::string::npos,"Studio Q mode lost");
     eq.clamped = true;
@@ -165,10 +297,24 @@ void run()
     const std::string applied = R"({"applied":true,"bypassEq":true})";
     live::writeAtomic(dir/L"room-applied.json",applied);
     live::writeAtomic(dir/L"room-state.json",R"({"woofers":[{"x":2,"y":2,"z":0.3}],"wooferLowpassHz":105})");
+    room.bypassEq = true;
+    room.wooferCount = 1;
+    room.speakerCount = 3;
+    room.speakers[2] = {2,2,.3f,0,1};
+    room.wooferLowpassHz = 105;
+    SoundRoom expanded = room;
+    expanded.wooferCount = 0;
+    expanded.speakers[2] = {3,1,1.2f,-6,1};
+    circuit.build(dir,selected,eq,false,&expanded);
     const auto split = circuit.build(dir,selected,eq,false,&room);
     int32_t woofers;
     read(340,woofers);
-    require(woofers==1 && field(344)==105,"Desk dropped the backend's woofer or cutoff");
+    require(woofers==1 && field(344)==105 && field(260)==2,"Desk dropped the backend's woofer or cutoff");
+    room.bypassEq = false;
+    const auto normal = circuit.build(dir,selected,eq,false,&room);
+    require(normal.find("LROOM")==std::string::npos && normal.find("GraphicEQ:")<normal.find("DynamicConvolution:"),
+            "Room bypass did not turn off");
+    room.bypassEq = true;
     const auto wet = split.find("DynamicConvolution: LyraEQRoom\r\n");
     const auto dryEq = split.find("GraphicEQ:");
     require(wet!=std::string::npos && split.rfind("DynamicConvolution:")==wet &&
@@ -185,6 +331,17 @@ void run()
     require(off.find("GraphicEQ:")!=std::string::npos && off.find("DynamicConvolution:")==std::string::npos,
             "Room bypass leaked into EQ-only playback");
     circuit.disconnect();
+    live::configOverride = dir/L"Alternate EQ.txt";
+    live::writeAtomic(live::configOverride,legacy);
+    const auto originalConfig = readConfig();
+    live::configure(dir,{a.guid},off,true);
+    require(readConfig()==originalConfig && fs::exists(dir/L"Alternate EQ.txt.lyra-desk-original"),
+            "Target override wrote to the default configuration");
+    live::restore(dir);
+    std::ifstream restored(live::configOverride,std::ios::binary);
+    require(std::string(std::istreambuf_iterator<char>{restored},{})==legacy && readConfig()==originalConfig,
+            "Target override restored the wrong backup");
+    live::configOverride.clear();
     const auto userFile = dir / L"studio.wav";
     std::ofstream(userFile) << "preserve";
     std::ofstream(dir / L"config.txt", std::ios::app) << "Convolution: studio.wav\n";

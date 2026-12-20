@@ -48,6 +48,16 @@ int main()
     eq.qMode = "asymmetric";
     const auto asymmetric = Equalizer::parse(eq.presetText());
     assert(asymmetric.effectiveQ({80,-6,2})==4 && asymmetric.effectiveQ({80,6,2})==2);
+    Equalizer modes;
+    modes.bands = {{1,-3.125f,3},{300,6,2,0,false}};
+    modes.qMode = "asymmetric";
+    assert(modes.config().find("Fc 1 Hz Gain -3.125 dB Q 3.125")!=std::string::npos);
+    modes.qMode = "proportional";
+    const auto exported = modes.presetText();
+    assert(exported.find("\nFilter 1: ON PK Fc 1 Hz Gain -3.125 dB Q 1.5625")!=std::string::npos);
+    const auto reopened = Equalizer::parse(exported);
+    assert(reopened.bands.size()==2 && !reopened.bands[1].on && reopened.bands[0].q==3);
+    assert(reopened.config()==modes.config());
 
     const auto peace = Equalizer::parse(
         "[General]\nPreAmp=-2,5\n[Frequencies2]\nFrequency3=360\nFrequency7=440\n"

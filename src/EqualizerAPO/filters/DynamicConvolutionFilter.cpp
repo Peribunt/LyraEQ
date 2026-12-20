@@ -35,6 +35,7 @@
 #include "helpers/MemoryHelper.h"
 #include "helpers/Simd.h"
 #include "DynamicConvolutionFilter.h"
+#include "ReflectionDiffuser.h"
 
 using namespace std;
 
@@ -72,6 +73,7 @@ namespace
 	const int ROOM_MAIN_SPEAKERS = 2;
 	const int ROOM_EXTRA_SPEAKERS = 4;
 	const int ROOM_SPEAKERS = ROOM_MAIN_SPEAKERS + ROOM_EXTRA_SPEAKERS;
+	static_assert(ROOM_SPEAKERS == LYRA_MAX_SPEAKERS, "Desk layout exceeds shared speaker slots");
 	const int ROOM_EARS = 2;
 	const int ROOM_TAIL_CHANNELS = ROOM_SPEAKERS * ROOM_EARS;
 	const int FDN_LINES = 8;
@@ -310,9 +312,9 @@ namespace
 		if (!isfinite(frequencyHz) || frequencyHz <= 0.0)
 			frequencyHz = 1.0;
 		if (frequencyHz <= BAND_CENTERS_HZ[0])
-			return clampDouble(absorption[0], 0.001, 0.99);
+			return absorption[0];
 		if (frequencyHz >= BAND_CENTERS_HZ[ROOM_BAND_COUNT - 1])
-			return clampDouble(absorption[ROOM_BAND_COUNT - 1], 0.001, 0.99);
+			return absorption[ROOM_BAND_COUNT - 1];
 		for (int index = 0; index < ROOM_BAND_COUNT - 1; index++)
 		{
 			const double low = BAND_CENTERS_HZ[index];
@@ -320,10 +322,10 @@ namespace
 			if (frequencyHz <= high)
 			{
 				const double t = clampDouble(log(frequencyHz / low) / log(high / low), 0.0, 1.0);
-				return clampDouble(absorption[index] + (absorption[index + 1] - absorption[index]) * t, 0.001, 0.99);
+				return absorption[index] + (absorption[index + 1] - absorption[index]) * t;
 			}
 		}
-		return clampDouble(absorption[ROOM_BAND_COUNT - 1], 0.001, 0.99);
+		return absorption[ROOM_BAND_COUNT - 1];
 	}
 }
 
@@ -590,7 +592,7 @@ namespace
 		}
 
 		const unsigned fadeSamples = max(1u, min((unsigned)llround(sampleRate * 0.01), max(1u, tailLength / 4)));
-		const int activeSpeakers = max(ROOM_MAIN_SPEAKERS, min(params.speakerCount, ROOM_SPEAKERS));
+		const int activeSpeakers = max(1, min(params.speakerCount, ROOM_SPEAKERS));
 		for (int speaker = 0; speaker < activeSpeakers; speaker++)
 		{
 			const uint32_t salt = ((uint32_t)(speaker + 1) * 0x13579bdfu) & 0x7fffffffu;
@@ -651,7 +653,8 @@ namespace
 		return true;
 	}
 
-	static void copySharedParams(volatile ROOM_PARAMS_SHARED* sharedHeader, RoomParams& snapshot)
+	static void copySharedParams(volatile ROOM_PARAMS_SHARED* sharedHeader, RoomParams& snapshot,
+		const acoustics::SurfaceOverrides& surfaces, int fullRange)
 	{
 		snapshot.width = clampDouble(finiteFloat(sharedHeader->RoomWidth, 5.0f), 1.5, 50.0);
 		snapshot.depth = clampDouble(finiteFloat(sharedHeader->RoomDepth, 4.0f), 1.5, 50.0);
@@ -674,7 +677,8 @@ namespace
 		const int extraCount = (int)clampDouble((double)sharedHeader->ExtraSpeakerCount, 0.0, (double)ROOM_EXTRA_SPEAKERS);
 		for (int extra = 0; extra < ROOM_EXTRA_SPEAKERS; extra++)
 		{
-			const int speaker = ROOM_MAIN_SPEAKERS + extra;
+			// In mono layouts the publisher's second main is unused.
+			const int speaker = min(fullRange, ROOM_MAIN_SPEAKERS) + extra;
 			volatile ROOM_SPEAKER_SHARED* source = &sharedHeader->ExtraSpeaker[extra];
 			const float fallbackX = (float)speakerDefaults.speakerX[speaker];
 			const float fallbackY = (float)speakerDefaults.speakerY[speaker];
@@ -685,16 +689,20 @@ namespace
 			snapshot.speakerGainDb[speaker] = clampDouble(finiteFloat(source->GainDb, 0.0f), -24.0, 24.0);
 			snapshot.speakerPolarity[speaker] = source->Polarity < 0 ? -1.0 : 1.0;
 		}
-		snapshot.speakerCount = ROOM_MAIN_SPEAKERS + extraCount;
+		snapshot.speakerCount = min(fullRange, ROOM_MAIN_SPEAKERS) + extraCount;
 		snapshot.wooferLowpassHz = clampDouble(finiteFloat(sharedHeader->WooferLowpassHz, 80.0f), 40.0, 200.0);
 		for (int band = 0; band < ROOM_BAND_COUNT; band++)
 		{
-			snapshot.wallAbsorption[0][band] = clampDouble(finiteFloat(sharedHeader->LeftWallAbsorption[band], 0.1f), 0.001, 0.99);
-			snapshot.wallAbsorption[1][band] = clampDouble(finiteFloat(sharedHeader->RightWallAbsorption[band], 0.1f), 0.001, 0.99);
-			snapshot.wallAbsorption[2][band] = clampDouble(finiteFloat(sharedHeader->FrontWallAbsorption[band], 0.1f), 0.001, 0.99);
-			snapshot.wallAbsorption[3][band] = clampDouble(finiteFloat(sharedHeader->BackWallAbsorption[band], 0.1f), 0.001, 0.99);
-			snapshot.floorAbsorption[band] = clampDouble(finiteFloat(sharedHeader->FloorAbsorption[band], 0.3f), 0.001, 0.99);
-			snapshot.ceilingAbsorption[band] = clampDouble(finiteFloat(sharedHeader->CeilingAbsorption[band], 0.1f), 0.001, 0.99);
+			auto loss = [&](int face, const volatile float* published, float fallback) {
+				return surfaces[face] ? acoustics::absorption[surfaces[face]][band]
+					: clampDouble(finiteFloat(published[band], fallback), 0.001, 0.99);
+			};
+			snapshot.wallAbsorption[0][band] = loss(LYRA_LEFT, sharedHeader->LeftWallAbsorption, 0.1f);
+			snapshot.wallAbsorption[1][band] = loss(LYRA_RIGHT, sharedHeader->RightWallAbsorption, 0.1f);
+			snapshot.wallAbsorption[2][band] = loss(LYRA_FRONT, sharedHeader->FrontWallAbsorption, 0.1f);
+			snapshot.wallAbsorption[3][band] = loss(LYRA_BACK, sharedHeader->BackWallAbsorption, 0.1f);
+			snapshot.floorAbsorption[band] = loss(LYRA_FLOOR, sharedHeader->FloorAbsorption, 0.3f);
+			snapshot.ceilingAbsorption[band] = loss(LYRA_CEILING, sharedHeader->CeilingAbsorption, 0.1f);
 		}
 		snapshot.roomPreampDb = clampDouble(finiteFloat(sharedHeader->RoomPreampDb, 0.0f), -60.0, 0.0);
 	}
@@ -702,7 +710,8 @@ namespace
 
 struct DynamicConvolutionFilter::Engine
 {
-	Engine(float sampleRateInput, unsigned maxFrameCountInput, float dryGainLinear, volatile ROOM_PARAMS_SHARED* sharedHeaderInput);
+	Engine(float sampleRateInput, unsigned maxFrameCountInput, float dryGainLinear, volatile ROOM_PARAMS_SHARED* sharedHeaderInput,
+		const acoustics::SurfaceOverrides& surfaces, int fullRange);
 	~Engine();
 
 	void process(float* outLeft, float* outRight, const float* inLeft, const float* inRight, unsigned frameCount, volatile ROOM_PARAMS_SHARED* sharedHeader);
@@ -738,11 +747,21 @@ struct DynamicConvolutionFilter::Engine
 	std::vector<float> historyLeft;
 	std::vector<float> historyRight;
 	std::vector<float> historyMono;
+	std::vector<float> historyCenter;
 	unsigned long long historyWritePos;
 
 	ImageCell cells[MAX_IMAGE_CELLS];
 	int cellCount;
 
+	const acoustics::SurfaceOverrides surfaces;
+	const int fullRange;
+	const float* source(int speaker, const float* left, const float* right, const float* mono, const float* center) const
+	{
+		if (speaker >= fullRange) return mono;
+		if (fullRange == 1) return center;
+		return speaker % 2 ? right : left;
+	}
+	ReflectionDiffuser diffusers[ROOM_EARS][MATERIAL_COMBOS];
 	MaterialCombo materialCombos[MATERIAL_COMBOS];
 	int materialComboCount;
 	int materialKernelHalf;
@@ -777,6 +796,7 @@ struct DynamicConvolutionFilter::Engine
 	unsigned tailFadePos;
 	std::vector<float> tailChannelScratch;
 	std::vector<float> tailMonoScratch;
+	std::vector<float> tailCenter;
 	std::vector<float> tailCurrentLeft;
 	std::vector<float> tailCurrentRight;
 	std::vector<float> tailNextLeft;
@@ -811,11 +831,12 @@ struct DynamicConvolutionFilter::Engine
 	float fadeStep;
 };
 
-DynamicConvolutionFilter::Engine::Engine(float sampleRateInput, unsigned maxFrameCountInput, float dryGainLinear, volatile ROOM_PARAMS_SHARED* sharedHeaderInput)
+DynamicConvolutionFilter::Engine::Engine(float sampleRateInput, unsigned maxFrameCountInput, float dryGainLinear,
+	volatile ROOM_PARAMS_SHARED* sharedHeaderInput, const acoustics::SurfaceOverrides& surfaceOverrides, int layout)
 	: sharedHeader(sharedHeaderInput), sampleRate(sampleRateInput), dryGain(dryGainLinear), maxFrameCount(maxFrameCountInput),
 	  lastSequence(0), hasParams(false), controlInitialized(false),
 	  historyCapacity(0), historyMask(0), historyWritePos(0), cellCount(0),
-	  materialComboCount(0), materialKernelHalf(0), materialKernelLength(0),
+	  surfaces(surfaceOverrides), fullRange(layout), materialComboCount(0), materialKernelHalf(0), materialKernelLength(0),
 	  materialActiveMaxOrder(EARLY_MAX_ORDER), materialKernelsValid(false),
 	  earKernelLength(0), earHistoryPosition(0),
 	  currentTail(NULL), nextTail(NULL), pendingTail(NULL), retiredTail(NULL), tailThreadStop(false), tailBuilt(false),
@@ -969,6 +990,20 @@ DynamicConvolutionFilter::Engine::Engine(float sampleRateInput, unsigned maxFram
 		}
 	}
 
+	// Independent bounces multiply the fraction still in the mirror path.
+	// Delay storage is allocated here, never on the audio thread.
+	for (int i = 1; i < materialComboCount; ++i)
+	{
+		const auto& c = materialCombos[i];
+		const int hits[] = {c.left, c.right, c.front, c.back, c.floor, c.ceiling};
+		double specular = 1;
+		for (int face = 0; face < LYRA_SURFACES; ++face)
+			for (int hit = 0; hit < hits[face]; ++hit)
+				specular *= 1 - acoustics::scattering(surfaces[face]);
+		for (int ear = 0; ear < ROOM_EARS; ++ear)
+			diffusers[ear][i].initialize(specular, sampleRate, i, ear);
+	}
+
 	materialKernelHalf = (int)llround((double)MATERIAL_KERNEL_HALF_BASE * (double)sampleRate / 48000.0);
 	if (materialKernelHalf < 8)
 		materialKernelHalf = 8;
@@ -1018,6 +1053,7 @@ DynamicConvolutionFilter::Engine::Engine(float sampleRateInput, unsigned maxFram
 	historyLeft.assign(capacity, 0.0f);
 	historyRight.assign(capacity, 0.0f);
 	historyMono.assign(capacity, 0.0f);
+	if (fullRange == 1) historyCenter.assign(capacity, 0.0f);
 
 	// Ear-resonance FIR (equivalent to the Rust room preview ear curve, made causal).
 	const unsigned earHalfRaw = (unsigned)llround(32.0 * (double)sampleRate / 48000.0);
@@ -1097,6 +1133,7 @@ DynamicConvolutionFilter::Engine::Engine(float sampleRateInput, unsigned maxFram
 		tailFadeLength = 1;
 	tailChannelScratch.assign((size_t)4 * maxFrameCount, 0.0f);
 	tailMonoScratch.assign(maxFrameCount, 0.0f);
+	if (fullRange == 1) tailCenter.assign(maxFrameCount, 0.0f);
 	tailCurrentLeft.assign(maxFrameCount, 0.0f);
 	tailCurrentRight.assign(maxFrameCount, 0.0f);
 	tailNextLeft.assign(maxFrameCount, 0.0f);
@@ -1110,7 +1147,7 @@ DynamicConvolutionFilter::Engine::Engine(float sampleRateInput, unsigned maxFram
 		if (seq1 >= 2 && (seq1 & 1) == 0)
 		{
 			RoomParams initialParams;
-			copySharedParams(sharedHeader, initialParams);
+			copySharedParams(sharedHeader, initialParams, surfaces, fullRange);
 			MemoryBarrier();
 			if (sharedHeader->Sequence == seq1)
 			{
@@ -1186,7 +1223,7 @@ TailConvolutionBank* DynamicConvolutionFilter::Engine::buildTailBank(const RoomP
 	if (!generateTailChannels(params, (double)sampleRate, channels, length))
 		return NULL;
 
-	const int activeSpeakers = max(ROOM_MAIN_SPEAKERS, min(params.speakerCount, ROOM_SPEAKERS));
+	const int activeSpeakers = max(1, min(params.speakerCount, ROOM_SPEAKERS));
 	const int activeChannels = activeSpeakers * ROOM_EARS;
 	float* pointers[ROOM_TAIL_CHANNELS] = { NULL };
 	for (int channel = 0; channel < activeChannels; channel++)
@@ -1249,7 +1286,7 @@ void DynamicConvolutionFilter::Engine::tailThreadProc()
 			continue;
 		}
 		RoomParams snapshot;
-		copySharedParams(sharedHeader, snapshot);
+		copySharedParams(sharedHeader, snapshot, surfaces, fullRange);
 		MemoryBarrier();
 		const LONG seq2 = sharedHeader->Sequence;
 		if (seq2 != seq1)
@@ -1308,7 +1345,7 @@ void DynamicConvolutionFilter::Engine::processTailBank(
 	float* channelRight = channelLeft + maxFrameCount;
 	for (unsigned speaker = 0; speaker < activeSpeakers; speaker++)
 	{
-		const float* input = speaker == 0 ? inLeft : (speaker == 1 ? inRight : monoInput);
+		const float* input = source(speaker, inLeft, inRight, monoInput, tailCenter.data());
 		bank->processChannel(speaker * ROOM_EARS, input, channelLeft, frameCount);
 		bank->processChannel(speaker * ROOM_EARS + 1, input, channelRight, frameCount);
 		const float gain = tailGain[speaker];
@@ -1515,7 +1552,7 @@ void DynamicConvolutionFilter::Engine::readSnapshot(volatile ROOM_PARAMS_SHARED*
 	}
 
 	RoomParams snapshot;
-	copySharedParams(sharedHeader, snapshot);
+	copySharedParams(sharedHeader, snapshot, surfaces, fullRange);
 	MemoryBarrier();
 	const LONG seq2 = sharedHeader->Sequence;
 	if (seq2 != seq1)
@@ -1656,6 +1693,11 @@ void DynamicConvolutionFilter::Engine::updateControl(unsigned chunkFrames, bool 
 	{
 		effectiveOrder = 3;
 	}
+	if (effectiveOrder < materialActiveMaxOrder)
+		for (int i = 1; i < materialComboCount; ++i)
+			if (materialCombos[i].order > effectiveOrder && materialCombos[i].order <= materialActiveMaxOrder)
+				for (int ear = 0; ear < ROOM_EARS; ++ear)
+					diffusers[ear][i].clear();
 	materialActiveMaxOrder = effectiveOrder;
 
 	const double hfFrac1k = 1.0e6 / (1.0e6 + 2500.0 * 2500.0);
@@ -1851,16 +1893,16 @@ void DynamicConvolutionFilter::Engine::processChunk(
 		const unsigned index = (unsigned)((chunkStart + (unsigned long long)i) & (unsigned long long)historyMask);
 		historyLeft[index] = inputLeft[i];
 		historyRight[index] = inputRight[i];
-		historyMono[index] = processWooferLowpass(
-			0.5f * (inputLeft[i] + inputRight[i]),
-			wooferEarlyZ1,
-			wooferEarlyZ2);
+		if (fullRange == 1)
+			historyCenter[index] = 0.5f * (inputLeft[i] + inputRight[i]);
+		if (smoothParams.speakerCount > fullRange)
+			historyMono[index] = processWooferLowpass(0.5f * (inputLeft[i] + inputRight[i]), wooferEarlyZ1, wooferEarlyZ2);
 	}
 
 	// Render the fractional-delay direct and early-reflection image paths.
 	for (int speaker = 0; speaker < smoothParams.speakerCount; speaker++)
 	{
-		const float* ring = speaker == 0 ? historyLeft.data() : (speaker == 1 ? historyRight.data() : historyMono.data());
+		const float* ring = source(speaker, historyLeft.data(), historyRight.data(), historyMono.data(), historyCenter.data());
 		for (int ear = 0; ear < ROOM_EARS; ear++)
 		{
 			float* early = ear == 0 ? earlyLeft : earlyRight;
@@ -1969,6 +2011,7 @@ void DynamicConvolutionFilter::Engine::processChunk(
 				filtered[i] = 0.0f;
 			for (int tap = 0; tap < materialKernelLength; tap++)
 				addScaledFloat(filtered, window + (MATERIAL_HISTORY_LEN - tap), chunkFrames, kernel[tap]);
+			diffusers[ear][comboIndex].process(filtered, chunkFrames);
 			for (unsigned i = 0; i < chunkFrames; i++)
 				early[i] += filtered[i];
 			memcpy(history, window + chunkFrames, sizeof(float) * MATERIAL_HISTORY_LEN);
@@ -2072,14 +2115,14 @@ void DynamicConvolutionFilter::Engine::process(
 	bool haveTail = false;
 	if (currentTail != NULL)
 	{
-		if (smoothParams.speakerCount > ROOM_MAIN_SPEAKERS)
+		if (fullRange == 1 || smoothParams.speakerCount > fullRange)
 		{
 			for (unsigned i = 0; i < frameCount; i++)
 			{
-				tailMonoScratch[i] = processWooferLowpass(
-					0.5f * (inLeft[i] + inRight[i]),
-					wooferTailZ1,
-					wooferTailZ2);
+				const float mono = 0.5f * (inLeft[i] + inRight[i]);
+				if (fullRange == 1) tailCenter[i] = mono;
+				if (smoothParams.speakerCount > fullRange)
+					tailMonoScratch[i] = processWooferLowpass(mono, wooferTailZ1, wooferTailZ2);
 			}
 		}
 		processTailBank(currentTail, inLeft, inRight, tailMonoScratch.data(), frameCount, tailCurrentLeft.data(), tailCurrentRight.data());
@@ -2172,8 +2215,8 @@ void DynamicConvolutionFilter::Engine::process(
 	}
 }
 
-DynamicConvolutionFilter::DynamicConvolutionFilter(float dryGainLinear)
-	: engine(NULL), dryGain(dryGainLinear), channelCount(0), directStereoMode(false),
+DynamicConvolutionFilter::DynamicConvolutionFilter(float dryGainLinear, const acoustics::SurfaceOverrides& surfaceOverrides, int layout)
+	: engine(NULL), surfaces(surfaceOverrides), fullRange(layout), dryGain(dryGainLinear), channelCount(0), directStereoMode(false),
 	  leftInputChannel(0), rightInputChannel(0), fileHandle(NULL), mappingHandle(NULL),
 	  sharedView(NULL), sharedHeader(NULL)
 {
@@ -2344,7 +2387,7 @@ vector<wstring> DynamicConvolutionFilter::initialize(float sampleRate, unsigned 
 	sharedView = view;
 	sharedHeader = header;
 
-	engine = new (std::nothrow) Engine(sampleRate, maxFrameCount == 0 ? 1 : maxFrameCount, dryGain, header);
+	engine = new (std::nothrow) Engine(sampleRate, maxFrameCount == 0 ? 1 : maxFrameCount, dryGain, header, surfaces, fullRange);
 	if (engine == NULL)
 	{
 		LogF(L"Failed to allocate direct room simulation engine");

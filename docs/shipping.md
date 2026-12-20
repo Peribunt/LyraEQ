@@ -14,7 +14,9 @@ see [Desk controls](../README.md#lyra-desk-controls) and the
   DLLs, the original backend, models, audio setup helper and uninstaller under
   `%LOCALAPPDATA%\Programs\Lyra Desk`. Close Desk before updating.
 - Device setup is separate. Select the output in Desk and choose **Set up…**
-  to attach Equalizer APO. This requires elevation and restarts Windows Audio.
+  to attach Equalizer APO. Device changes and driver removal require elevation
+  and restart Windows Audio and its running dependent services. Finish calls
+  and recordings first.
 - After updating from an earlier Desk release, open **Room**. If prompted,
   select **Update audio…** to replace the Desk-owned driver. The app installer
   alone does not replace a running audio driver. Separate Equalizer APO

@@ -19,6 +19,7 @@ struct Update {
     bool bypass = false;
     std::optional<SoundRoom> room;
     bool claim = false;
+    bool reload = false;
 };
 struct Result { bool connected; std::wstring error; };
 
@@ -36,13 +37,13 @@ bool sameDevice(const Endpoint& a,const Endpoint& b)
 
 struct Audio::State {
     Circuit circuit;
-    std::future<std::vector<Endpoint>> scan;
+    std::future<Endpoints> scan;
     std::future<Result> publish;
     std::optional<Update> queued;
     std::wstring attaching;
     HANDLE driver = nullptr;
     ULONGLONG nextScan = 0;
-    bool claim = false, routed = false;
+    bool claim = false, routed = false, reload = false;
 
     Result write(const Update& change)
     {
@@ -56,6 +57,7 @@ struct Audio::State {
             if (dir.empty()) return {false,L"Equalizer APO has no configuration folder. Check the device installation."};
             std::vector<std::wstring> ids;
             for (const auto& d : change.targets) ids.push_back(d.guid);
+            if (change.reload) circuit.reloadCorrection(live::dataFolder());
             const auto body = circuit.build(live::dataFolder(),change.targets,change.eq,change.bypass,
                                             change.room ? &*change.room : nullptr);
             live::configure(dir,ids,body,change.claim);
@@ -89,10 +91,18 @@ bool Audio::chosen(const Endpoint& output) const
     return std::find(selected.begin(),selected.end(),output.guid)!=selected.end();
 }
 
+bool Audio::canListen() const
+{
+    const auto* target = current();
+    return !noSync && !installing() && connected && failure.empty() &&
+           target && chosen(*target) && target->attached;
+}
+
 void Audio::watch(int index)
 {
     monitored = index;
     const auto* device = current();
+    if (!device || monitorInput.destination()!=device->id) monitorInput.stop();
     rate = device && device->rate>=8000 ? device->rate : 48000;
     monitor(device);
 }
@@ -117,6 +127,7 @@ void Audio::select(int index)
 
 void Audio::disconnect()
 {
+    monitorInput.stop();
     selected.clear();
     state->routed = true;
 }
@@ -130,6 +141,12 @@ void Audio::setup(int index,bool attach)
     if (installing()) state->attaching = attach ? output.guid : L"";
 }
 
+void Audio::setupInput(const std::wstring& guid,bool attach)
+{
+    if (installing() || updating()) { message = L"Wait for the current device change to finish."; return; }
+    runHelper(std::wstring(attach ? L"--attach-input " : L"--detach ")+guid);
+}
+
 void Audio::updateRoomDriver()
 {
     if (!needsRoomUpdate || installing()) return;
@@ -139,6 +156,8 @@ void Audio::updateRoomDriver()
 
 void Audio::runHelper(const std::wstring& args)
 {
+    monitorInput.stop();
+    if (noSync) { message = L"Audio setup is disabled in preview mode."; return; }
     wchar_t module[32768];
     GetModuleFileNameW(nullptr,module,32768);
     const auto path = std::filesystem::path(module).parent_path()/L"LyraLive.exe";
@@ -157,8 +176,12 @@ void Audio::runHelper(const std::wstring& args)
     state->driver = run.hProcess;
 }
 
+void Audio::reloadCorrection() { state->reload = true; }
+
 void Audio::apply(const Equalizer& eq,bool bypass,const SoundRoom* room)
 {
+    if (bypass) monitorInput.stop();
+    if (noSync) return;
     Update change;
     for (const auto& d : devices) if (chosen(d) && d.attached) change.targets.push_back(d);
     if (change.targets.empty() && (!state->routed || !selected.empty())) return;
@@ -169,6 +192,7 @@ void Audio::apply(const Equalizer& eq,bool bypass,const SoundRoom* room)
         if (room && !needsRoomUpdate) change.room = *room;
     }
     change.claim = std::exchange(state->claim,false) || (state->queued && state->queued->claim);
+    change.reload = std::exchange(state->reload,false) || (state->queued && state->queued->reload);
     state->queued = std::move(change);
     if (!updating()) state->start();
 }
@@ -176,13 +200,17 @@ void Audio::apply(const Equalizer& eq,bool bypass,const SoundRoom* room)
 void Audio::scan()
 {
     if (state->scan.valid() || installing()) return;
-    state->scan = std::async(std::launch::async,outputs);
+    state->scan = std::async(std::launch::async,scanEndpoints);
     state->nextScan = GetTickCount64()+5000;
 }
 
-bool Audio::tick()
+bool Audio::tick(bool trackBeats)
 {
-    Meter::tick();
+    Meter::tick(trackBeats);
+    if (!monitorInput.source().empty()) {
+        if (!canListen()) monitorInput.stop();
+        else if (auto error=monitorInput.poll(); !error.empty()) message = std::move(error);
+    }
     if (ready(state->publish)) {
         auto result = state->publish.get();
         connected = result.connected;
@@ -217,9 +245,19 @@ bool Audio::tick()
     }
     if (GetTickCount64()>=state->nextScan) scan();
     if (!ready(state->scan)) return false;
-    std::vector<Endpoint> next;
-    try { next = state->scan.get(); }
-    catch (const std::exception&) { message = L"Windows playback outputs unavailable."; return false; }
+    Endpoints scanResult;
+    try { scanResult = state->scan.get(); }
+    catch (const std::exception&) { message = L"Windows audio devices unavailable."; return false; }
+    if (!std::equal(scanResult.inputs.begin(),scanResult.inputs.end(),inputs.begin(),inputs.end(),sameDevice)) {
+        inputs = std::move(scanResult.inputs);
+        ++inputRevision;
+        if (!monitorInput.source().empty() && std::none_of(inputs.begin(),inputs.end(),
+              [&](const Endpoint& e){ return e.id==monitorInput.source(); })) {
+            monitorInput.stop();
+            message = L"Input disconnected. Listening stopped.";
+        }
+    }
+    auto& next = scanResult.playback;
     if (state->attaching.empty() && std::equal(next.begin(),next.end(),devices.begin(),devices.end(),sameDevice)) return false;
     auto previous = current() ? current()->guid : L"";
     devices = std::move(next);

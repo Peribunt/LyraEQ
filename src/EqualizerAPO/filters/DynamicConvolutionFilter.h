@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "IFilter.h"
+#include "../../engine/room_materials.h"
 
 struct ROOM_PARAMS_SHARED;
 
@@ -30,7 +31,7 @@ struct ROOM_PARAMS_SHARED;
 class DynamicConvolutionFilter : public IFilter
 {
 public:
-	DynamicConvolutionFilter(float dryGainLinear = 0.0f);
+	DynamicConvolutionFilter(float dryGainLinear, const acoustics::SurfaceOverrides& surfaces, int fullRange);
 	virtual ~DynamicConvolutionFilter();
 	bool getInPlace() override { return true; }
 	bool getSelectChannels() override { return true; }
@@ -43,6 +44,8 @@ private:
 	void cleanup();
 
 	Engine* engine;
+	acoustics::SurfaceOverrides surfaces;
+	int fullRange;
 	float dryGain;
 	unsigned channelCount;
 	bool directStereoMode;

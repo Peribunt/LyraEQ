@@ -14,6 +14,7 @@ using namespace winrt::Windows::Data::Json;
 using C = Control;
 fs::path live::dataFolder()
 {
+    if (!dataOverride.empty()) return dataOverride;
     // Portable builds and the CMake output share the repository's Studio data.
     wchar_t module[32768];
     const DWORD length = GetModuleFileNameW(nullptr,module,32768);
@@ -71,6 +72,36 @@ Equalizer oldCurve(const JsonObject& obj)
     return Equalizer::parse(eq.presetText());
 }
 
+void readWoofers(Room& r,const JsonObject& obj)
+{
+    r.wooferLowpassHz = float(std::clamp(obj.GetNamedNumber(L"wooferLowpassHz",80.),40.,200.));
+    if (!obj.HasKey(L"woofers")) return;
+    for (auto item : obj.GetNamedArray(L"woofers")) {
+        if (r.speakerCount==LYRA_MAX_SPEAKERS || r.wooferCount==4) break;
+        const auto s = item.GetObject();
+        const int i = r.speakerCount++;
+        ++r.wooferCount;
+        r.speakers[i] = {std::clamp(float(s.GetNamedNumber(L"x")),0.f,r.width),
+                         std::clamp(float(s.GetNamedNumber(L"y")),0.f,r.depth),
+                         std::clamp(float(s.GetNamedNumber(L"z",.3)),0.f,r.height),
+                         float(std::clamp(s.GetNamedNumber(L"gainDb",0.),-24.,24.)),s.GetNamedNumber(L"polarity",1.)<0?-1:1};
+        r.aim.degrees[i] = r.listenerBearing(i);
+    }
+}
+
+void readRouting(Room& room,const fs::path& root,bool initial)
+{
+    if (const auto mix = legacy(root/L"room-applied.json")) {
+        room.bypassEq = mix.GetNamedBoolean(L"bypassEq",false);
+        room.preampDb = float(std::clamp(mix.GetNamedNumber(L"roomPreampDb",0.),-60.,0.));
+        if (initial) {
+            room.enabled = mix.GetNamedBoolean(L"applied",false);
+            room.original = mix.GetNamedBoolean(L"originalMixEnabled",false);
+            room.originalDb = float(std::clamp(mix.GetNamedNumber(L"originalMixDb",-6.),-60.,6.));
+        }
+    }
+}
+
 Room oldRoom(const JsonObject& obj)
 {
     Room r = Room::preset(0);
@@ -105,6 +136,7 @@ Room oldRoom(const JsonObject& obj)
         r.aim.width_deg[i] = 0;
         r.aim.degrees[i] = r.listenerBearing(i);
     }
+    readWoofers(r,obj);
     std::istringstream in(r.presetText());
     return Room::parse(in);
 }
@@ -122,7 +154,15 @@ void Desk::loadSession()
             bool enabled;
             in >> bypass >> enabled >> split >> reflections >> approximate >> std::quoted(eqName) >> std::quoted(roomName);
             std::getline(in,ids);
-            auto loaded = Room::parse(in);
+            bool migrate;
+            auto loaded = Room::parse(in,&migrate);
+            if (migrate) {
+                readRouting(loaded,root,false);
+                if (loaded.speakerCount==2) {
+                    if (const auto settings = legacy(root/L"room-state.json")) readWoofers(loaded,settings);
+                }
+                modified = true;
+            }
             loaded.enabled = enabled;
             loaded.name = fs::u8path(roomName).wstring();
             auto curve = Equalizer::parse(std::string(std::istreambuf_iterator<char>(in),{}));
@@ -131,7 +171,12 @@ void Desk::loadSession()
             room = std::move(loaded);
             std::istringstream selected(ids);
             std::string guid;
-            while (selected >> guid) audio.selected.emplace_back(guid.begin(),guid.end());
+            while (selected >> guid) {
+                if (guid=="inputGainDb") {
+                    float gain;
+                    if (selected >> gain && std::isfinite(gain)) setValue(C::InputGain,gain);
+                } else audio.selected.emplace_back(guid.begin(),guid.end());
+            }
         } else {
             if (const auto settings = legacy(root/L"state.json")) {
                 eq = oldCurve(settings);
@@ -141,11 +186,7 @@ void Desk::loadSession()
             if (const auto settings = legacy(root/L"room-state.json")) {
                 room = oldRoom(settings);
                 room.name = L"Lyra EQ";
-                if (const auto mix = legacy(root/L"room-applied.json")) {
-                    room.enabled = mix.GetNamedBoolean(L"applied",false);
-                    room.original = mix.GetNamedBoolean(L"originalMixEnabled",false);
-                    room.originalDb = float(std::clamp(mix.GetNamedNumber(L"originalMixDb",-6.),-60.,6.));
-                }
+                readRouting(room,root,true);
             }
         }
     } catch (const std::exception&) { notify(L"Could not load the last Desk session. Review settings before choosing outputs."); }
@@ -161,6 +202,7 @@ void Desk::saveSession()
         out << "LyraDesk 1\n" << bypass << ' ' << room.enabled << ' ' << split << ' ' << reflections << ' ' << approximate << ' '
             << std::quoted(fs::path(eq.name).u8string()) << ' ' << std::quoted(fs::path(room.name).u8string());
         for (const auto& guid : audio.selected) out << ' ' << std::string(guid.begin(),guid.end());
+        out << " inputGainDb " << audio.monitorInput.gainDb();
         out << '\n' << room.presetText() << eq.presetText();
         live::writeAtomic(root/L"desk.state",out.str());
         modified = false;
@@ -175,6 +217,7 @@ void Desk::loadSaved(int index)
 
 void Desk::readLibrary()
 {
+    savedFiles.clear();
     savedEq.clear();
     savedRooms.clear();
     try {
@@ -184,7 +227,9 @@ void Desk::readLibrary()
             if (!entry.is_regular_file()) continue;
             try {
                 if (roomView && ext==L".lyraroom") savedRooms.push_back(Room::load(entry.path()));
-                if (!roomView && ext==L".txt") savedEq.push_back(Equalizer::load(entry.path()));
+                else if (!roomView && ext==L".txt") savedEq.push_back(Equalizer::load(entry.path()));
+                else continue;
+                savedFiles.push_back(entry.path());
             } catch (const std::exception&) { continue; }
         }
         const auto old = legacy(dataFolder()/(roomView?L"saved-rooms.json":L"saved-configs.json"));
@@ -206,6 +251,20 @@ void Desk::readLibrary()
       catch (const std::exception&) { notify(L"Could not load the entire preset library."); }
 }
 
+void Desk::deleteSaved(int index)
+{
+    if (index>=int(savedFiles.size())) return;
+    const auto& path = savedFiles[index];
+    const auto message = L"Delete this preset file?\n\n"+path.wstring();
+    if (MessageBoxW(window,message.c_str(),L"Lyra Desk",MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)==IDYES) {
+        std::error_code ec;
+        fs::remove(path,ec);
+        if (ec) notify(L"Could not delete preset.");
+        readLibrary();
+    }
+    menu = C::Library;
+}
+
 void Desk::library()
 {
     popupStart = zones.size();
@@ -217,34 +276,52 @@ void Desk::library()
     canvas.text(count>rows?L"Saved presets   ·   Scroll for more":L"Saved presets",box(198,60,264,37),14,muted,550);
     if (!count) canvas.text(L"No saved presets yet",box(198,104,260,33),14,soft);
     for (int i=scroll;i<std::min(count,scroll+rows);++i) {
-        auto r = box(187,102.f+(i-scroll)*35,284,35);
+        auto r = box(187,102.f+(i-scroll)*35,250,35);
         if (zone(r,C::LoadSaved,i)) canvas.fill(r,raised,6);
-        canvas.text(roomView?savedRooms[i].name:savedEq[i].name,box(198,r.top,266,35),14,white,500);
+        canvas.text(roomView?savedRooms[i].name:savedEq[i].name,box(198,r.top,233,35),14,white,500);
+        if (i<int(savedFiles.size())) {
+            const bool hot = zone(box(437,r.top,34,35),C::DeleteSaved,i);
+            icon(C::Remove,{454,r.top+17},hot?white:muted);
+        }
     }
+}
+
+bool Desk::copyText(std::wstring_view text)
+{
+    if (!OpenClipboard(window)) { notify(L"Clipboard unavailable."); return false; }
+    const auto bytes = text.size()*sizeof(wchar_t);
+    auto data = GlobalAlloc(GMEM_MOVEABLE,bytes+sizeof(wchar_t));
+    if (auto dest = static_cast<wchar_t*>(GlobalLock(data))) {
+        memcpy(dest,text.data(),bytes);
+        dest[text.size()] = L'\0';
+        GlobalUnlock(data);
+        if (EmptyClipboard() && SetClipboardData(CF_UNICODETEXT,data)) {
+            CloseClipboard();
+            return true; // The clipboard now owns the allocation.
+        }
+    }
+    CloseClipboard();
+    GlobalFree(data);
+    notify(L"Could not copy to the clipboard.");
+    return false;
 }
 
 void Desk::clipboard(bool paste)
 {
+    if (!paste) {
+        if (copyText(winrt::to_hstring(eq.presetText()))) notify(L"EQ configuration copied.");
+        return;
+    }
     if (!OpenClipboard(window)) { notify(L"Clipboard unavailable."); return; }
     struct Close { ~Close(){ CloseClipboard(); } } close;
-    if (paste) {
-        const auto data = GetClipboardData(CF_UNICODETEXT);
-        auto p = data ? static_cast<const wchar_t*>(GlobalLock(data)) : nullptr;
-        if (!p) { notify(L"Copy an APO or Peace curve first."); return; }
-        std::wstring text(p,wcsnlen(p,GlobalSize(data)/sizeof(wchar_t)));
-        GlobalUnlock(data);
-        try {
-            auto next = Equalizer::parse(winrt::to_string(text));
-            next.name = L"Pasted curve";
-            switchEq(std::move(next));
-        } catch (const std::exception&) { notify(L"No valid EQ curve on the clipboard."); }
-    } else {
-        const auto text = winrt::to_hstring(eq.presetText());
-        const auto size = (text.size()+1)*sizeof(wchar_t);
-        auto data = GlobalAlloc(GMEM_MOVEABLE,size);
-        auto p = GlobalLock(data);
-        if (p) { memcpy(p,text.c_str(),size); GlobalUnlock(data); }
-        if (p && EmptyClipboard() && SetClipboardData(CF_UNICODETEXT,data)) notify(L"EQ configuration copied.");
-        else { GlobalFree(data); notify(L"Could not copy this EQ."); }
-    }
+    const auto data = GetClipboardData(CF_UNICODETEXT);
+    auto p = data ? static_cast<const wchar_t*>(GlobalLock(data)) : nullptr;
+    if (!p) { notify(L"Copy an APO or Peace curve first."); return; }
+    std::wstring text(p,wcsnlen(p,GlobalSize(data)/sizeof(wchar_t)));
+    GlobalUnlock(data);
+    try {
+        auto next = Equalizer::parse(winrt::to_string(text));
+        next.name = L"Pasted curve";
+        switchEq(std::move(next));
+    } catch (const std::exception&) { notify(L"No valid EQ curve on the clipboard."); }
 }

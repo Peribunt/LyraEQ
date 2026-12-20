@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "desk.h"
+#include "live_config.h"
 #include "room_geometry.h"
 #include <dwmapi.h>
 #include <shellapi.h>
@@ -22,25 +23,19 @@ LRESULT CALLBACK dispatch(HWND window, UINT msg, WPARAM wp, LPARAM lp)
 }
 }
 
-bool Desk::start(const fs::path& path)
+bool Desk::start(const fs::path& path,bool noSync,bool checkUpdates)
 {
-    const BOOL dark = TRUE;
-    DwmSetWindowAttribute(window,DWMWA_USE_IMMERSIVE_DARK_MODE,&dark,sizeof dark);
-    const MARGINS shadow{1,1,1,1};
-    DwmExtendFrameIntoClientArea(window,&shadow);
+    const auto frame = DWMNCRP_DISABLED;
+    DwmSetWindowAttribute(window,DWMWA_NCRENDERING_POLICY,&frame,sizeof frame);
+    motion.preferences();
     DragAcceptFiles(window,TRUE);
+    audio.noSync = noSync;
+    preferences(false);
     loadSession();
+    if (checkUpdates && !noSync) checkUpdate(false);
     SetTimer(window,1,16,nullptr);
     if (!path.empty()) open(path);
     return true;
-}
-
-bool Desk::receivingRoom() const
-{
-    const auto* output = audio.current();
-    return room.enabled && !audio.needsRoomUpdate && !bypass && (room.original || room.mix>0) && audio.connected &&
-        audio.available && output && output->attached && !output->effectsOff &&
-        output->supportsRoom() && audio.chosen(*output);
 }
 
 LRESULT Desk::message(UINT msg, WPARAM wp, LPARAM lp)
@@ -60,7 +55,7 @@ LRESULT Desk::message(UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_GETMINMAXINFO: {
         const UINT scale = GetDpiForWindow(window);
-        reinterpret_cast<MINMAXINFO*>(lp)->ptMinTrackSize = {MulDiv(920,scale,96),MulDiv(585,scale,96)};
+        reinterpret_cast<MINMAXINFO*>(lp)->ptMinTrackSize = {MulDiv(1000,scale,96),MulDiv(650,scale,96)};
         return 0;
     }
     case WM_NCHITTEST: {
@@ -81,6 +76,7 @@ LRESULT Desk::message(UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     }
     case WM_ERASEBKGND: return 1;
+    case WM_SETTINGCHANGE: motion.preferences(); refresh(); return 0;
     case WM_SIZE: refresh(); return 0;
     case WM_PAINT: {
         PAINTSTRUCT ps;
@@ -94,9 +90,23 @@ LRESULT Desk::message(UINT msg, WPARAM wp, LPARAM lp)
         if (wp == 2) { KillTimer(window,2); refresh(); return 0; }
         const auto now = GetTickCount64();
         const float l = audio.left, r = audio.right, hl = audio.holdL, hr = audio.holdR;
-        const bool active = audio.installing() || audio.updating(), tap = audio.tap, available = audio.available;
-        const bool devices = audio.tick();
+        const bool installing = audio.installing();
+        const auto inputs = audio.inputRevision;
+        const bool listening = !audio.monitorInput.source().empty();
+        const bool active = installing || audio.updating(), tap = audio.tap, available = audio.available;
+        const bool visible = animating();
+        const bool devices = audio.tick(visible && !approximate);
+        correctionTick();
+        analysisTick();
+        trackingTick();
+        if (updateCheck.valid() && updateCheck.wait_for(std::chrono::seconds(0))==std::future_status::ready) {
+            updateStatus = updateCheck.get();
+            if (!advanced || page!=3) notify(updateStatus);
+            refresh();
+        }
+        if ((menu==C::Inputs && inputs!=audio.inputRevision) || listening==audio.monitorInput.source().empty()) refresh();
         if (devices) {
+            updateHeadset();
             if (menu==C::Outputs) { scroll = 0; hover = {}; }
             apply();
         }
@@ -105,12 +115,12 @@ LRESULT Desk::message(UINT msg, WPARAM wp, LPARAM lp)
             saveSession();
             updateAt = now+4500;
         }
-        const bool moving = !waves.empty();
-        const bool visible = animating();
-        if (devices || !visible || approximate || !receivingRoom()) waves.clear();
-        else waves.advance(now,{audio.freshL,audio.freshR},float(acoustics::soundSpeed(room)),
-                           std::hypot(room.width,room.depth));
-        if (active || devices || moving || !waves.empty() || (visible && approximate) ||
+        const bool moving = !waves.empty(), sounding = waves.sounding();
+        const int bpm = waves.bpm();
+        if (devices || !visible || approximate || !audio.available) waves.clear();
+        else waves.advance(now,audio.levels,float(acoustics::soundSpeed(room)),std::hypot(room.width,room.depth));
+        if ((motion.active && !IsIconic(window)) || active || devices || moving || !waves.empty() || (visible && approximate) ||
+            bpm!=waves.bpm() || sounding!=waves.sounding() ||
             available!=audio.available || tap!=audio.tap || l!=audio.left || r!=audio.right ||
             hl!=audio.holdL || hr!=audio.holdR) refresh();
         if (!audio.message.empty()) notify(std::exchange(audio.message,{}));
@@ -124,7 +134,20 @@ LRESULT Desk::message(UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     }
     case WM_MOUSELEAVE:
-        if (pressed.id==C::None) { hover = {}; refresh(); }
+        if (pressed.id==C::None) { hover = {}; mouse = {-1,-1}; refresh(); }
+        return 0;
+    case WM_RBUTTONUP:
+        if (roomView && !advanced && menu==C::None && pressed.id==C::None) {
+            wallOrigin = point(false);
+            const int face = camera.pick(wallOrigin);
+            if (face>=0) {
+                finishSize(true);
+                surface = face;
+                inspector = 0;
+                menu = C::WallMenu;
+                refresh();
+            }
+        }
         return 0;
     case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK:
         mouse = point(false);
@@ -135,7 +158,7 @@ LRESULT Desk::message(UINT msg, WPARAM wp, LPARAM lp)
         up();
         return 0;
     case WM_CAPTURECHANGED: pressed = {}; refresh(); return 0;
-    case WM_KILLFOCUS: finishSize(true); menu = C::None; refresh(); return 0;
+    case WM_KILLFOCUS: finishSize(true); focusSearch(false); menu = C::None; refresh(); return 0;
     case WM_MOUSEWHEEL:
         mouse = point(true);
         wheel(GET_WHEEL_DELTA_WPARAM(wp)/static_cast<float>(WHEEL_DELTA));
@@ -147,7 +170,7 @@ LRESULT Desk::message(UINT msg, WPARAM wp, LPARAM lp)
             auto cursor = id == C::None ? IDC_ARROW : id == C::Plot ? IDC_CROSS :
                           id == C::Node || id == C::RoomPoint || id == C::Orbit || (pressed.id == C::Face && changed) ? IDC_SIZEALL :
                           id == C::Aim || id == C::BeamEdge ? IDC_CROSS :
-                          id == C::Readout || (id==C::Dimension && target==editing) ? IDC_IBEAM :
+                          id == C::SearchField || id == C::Readout || (id==C::Dimension && target==editing) ? IDC_IBEAM :
                           id == C::Dimension ? (target.index == 2 ? IDC_SIZENS : IDC_SIZEWE) :
                           parameter(id) && !target.index ? IDC_SIZEWE : IDC_HAND;
             SetCursor(LoadCursorW(nullptr,cursor));
@@ -156,10 +179,16 @@ LRESULT Desk::message(UINT msg, WPARAM wp, LPARAM lp)
         break;
     case WM_CHAR:
         if (editing.id!=C::None) sizeChar(static_cast<wchar_t>(wp));
+        else if (advanced && page==0 && menu==C::None) correctionChar(static_cast<wchar_t>(wp));
         return 0;
     case WM_KEYDOWN:
         if (editing.id!=C::None) sizeKey(wp);
-        else if (wp==VK_ESCAPE) { menu = C::None; toast.clear(); refresh(); }
+        else if (advanced && page==0 && menu==C::None && correctionKey(wp)) return 0;
+        else if (wp==VK_ESCAPE) {
+            if (menu==C::None) advanced = false;
+            menu = C::None; toast.clear(); refresh();
+        }
+        else if (advanced && page==1 && wp==VK_SPACE && !(lp & (1LL<<30))) trackingSpace();
         else if (GetKeyState(VK_CONTROL)<0) {
             if (wp=='Z') activate(C::Undo);
             if (wp=='Y') activate(C::Redo);
@@ -167,7 +196,10 @@ LRESULT Desk::message(UINT msg, WPARAM wp, LPARAM lp)
             if (wp=='O') activate(C::OpenEq);
             if (wp=='C') activate(C::CopyCurve);
             if (wp=='V') activate(C::PasteCurve);
-        } else if (wp==VK_DELETE && !roomView) activate(C::Remove);
+        } else if (wp==VK_DELETE && !advanced && menu==C::None) {
+            if (!roomView) activate(C::Remove);
+            else if (inspector>=2 && inspector<=room.speakerCount+1) activate(C::RemoveSpeaker);
+        }
         return 0;
     case WM_DROPFILES: {
         finishSize(false);
@@ -195,9 +227,26 @@ LRESULT Desk::message(UINT msg, WPARAM wp, LPARAM lp)
 int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show)
 {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    HANDLE singleton = CreateMutexW(nullptr,FALSE,L"Local\\LyraDesk.Controller");
+    int argc = 0;
+    auto args = CommandLineToArgvW(GetCommandLineW(),&argc);
+    fs::path path;
+    bool noSync = false, skipUpdate = false;
+    for (int i=1;i<argc;++i) {
+        const std::wstring_view arg = args[i];
+        if (arg==L"--no-sync") noSync = true;
+        else if (arg==L"--no-update") skipUpdate = true;
+        else if (arg==L"--data-dir" && i+1<argc) live::dataOverride = fs::absolute(args[++i]);
+        else if (arg==L"--config" && i+1<argc) {
+            live::configOverride = fs::absolute(args[++i]);
+            if (_wcsicmp(live::configOverride.extension().c_str(),L".txt")) { LocalFree(args); return 87; }
+        }
+        else if (arg.substr(0,2)==L"--" || !path.empty()) { LocalFree(args); return 87; }
+        else path = fs::absolute(args[i]);
+    }
+    LocalFree(args);
+    HANDLE singleton = CreateMutexW(nullptr,FALSE,noSync ? nullptr : L"Local\\LyraDesk.Controller");
     if (!singleton) return 1;
-    if (GetLastError()==ERROR_ALREADY_EXISTS) {
+    if (!noSync && GetLastError()==ERROR_ALREADY_EXISTS) {
         if (auto existing = FindWindowW(L"LyraDesk",nullptr)) {
             if (IsIconic(existing)) ShowWindow(existing,SW_RESTORE);
             SetForegroundWindow(existing);
@@ -225,11 +274,11 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show)
     HWND window = CreateWindowExW(0,wc.lpszClassName,L"Lyra EQ — Desk",WS_OVERLAPPEDWINDOW,
         (work.left+work.right-w)/2,(work.top+work.bottom-h)/2,w,h,nullptr,nullptr,instance,&desk);
     if (!window) return 1;
-    int argc = 0;
-    auto args = CommandLineToArgvW(GetCommandLineW(),&argc);
-    const fs::path path = argc > 1 ? fs::absolute(args[1]) : fs::path{};
-    LocalFree(args);
-    if (!desk.start(path)) return 1;
+    wchar_t exe[32768];
+    GetModuleFileNameW(nullptr,exe,std::size(exe));
+    std::error_code ec;
+    const bool installed = fs::is_regular_file(fs::path(exe).parent_path()/L"Uninstall.exe",ec);
+    if (!desk.start(path,noSync,installed && !skipUpdate)) return 1;
     ShowWindow(window,show);
     MSG msg;
     while (GetMessageW(&msg,nullptr,0,0)>0) {

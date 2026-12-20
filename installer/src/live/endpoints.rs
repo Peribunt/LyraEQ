@@ -20,7 +20,7 @@ fn uses_engine(fx: &RegKey) -> Result<bool, String> {
 }
 
 // Include capture, disabled and not-present devices when deciding whether the
-// shared COM classes are still in use. Only render endpoints are ever edited.
+// shared COM classes are still in use.
 pub(super) fn any_users(tx: &Transaction) -> Result<bool, String> {
     for kind in ["Render", "Capture"] {
         let root = format!("{MM_DEVICES_KEY}\\{kind}");
@@ -52,6 +52,7 @@ pub(super) fn attach(tx: &Transaction, device: &AudioDevice) -> Result<(), Strin
         return Err("This output already uses Equalizer APO. Its installation was not changed.".into());
     }
     backup.set_dword("CreatedFx", created as u32)?;
+    backup.set_dword("Capture", device.input as u32)?;
     for name in APO_VALUE_NAMES.into_iter().chain(EXTRA) {
         let value = fx.try_raw_value(name)?;
         if value.is_some() { backup.replace(&format!("Before:{name}"), &value)?; }
@@ -78,7 +79,9 @@ pub(super) fn detach(tx: &Transaction, id: &str) -> Result<(), String> {
     if backup.get_dword("Version") != Some(1) {
         return Err(format!("Cannot read the Desk backup for {id}."));
     }
-    let path = format!("{MM_DEVICES_KEY}\\Render\\{id}\\FxProperties");
+    // Older Desk backups predate input support and always target Render.
+    let kind = if backup.get_dword("Capture") == Some(1) { "Capture" } else { "Render" };
+    let path = format!("{MM_DEVICES_KEY}\\{kind}\\{id}\\FxProperties");
     // Do not recreate endpoints removed by Windows or revert subsequent edits
     // from the driver or Sound settings. Never delete a populated FxProperties.
     if tx.read(&path)?.is_some() {

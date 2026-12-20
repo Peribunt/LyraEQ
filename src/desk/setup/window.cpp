@@ -30,11 +30,12 @@ struct Wizard {
     Action hover = none, down = none, focus = primary;
     std::vector<Point> curve;
     const ULONGLONG started = GetTickCount64();
-    BOOL animate = TRUE;
+    Motion motion;
+    Tween shortcutKnob;
 
     void updateTimer()
     {
-        if (!IsIconic(window) && (animate || busy())) SetTimer(window,1,32,nullptr);
+        if (!IsIconic(window) && (motion.enabled || busy())) SetTimer(window,1,32,nullptr);
         else KillTimer(window,1);
     }
 
@@ -92,7 +93,8 @@ struct Wizard {
         // Stagger the two crests across the stack. Elapsed time keeps motion
         // smooth even when the installer is busy or a frame is skipped.
         constexpr float turn = 6.2831853f;
-        const float phase = animate ? float((GetTickCount64()-started)%12000)*(turn/12000) : 0;
+        const bool animate = motion.enabled;
+        const float phase = animate ? float((motion.now-started)%12000)*(turn/12000) : 0;
         curve.reserve(113);
         for (int row=0;row<30;++row) {
             const float t = row/29.f;
@@ -119,6 +121,7 @@ struct Wizard {
     void paint()
     {
         if (!canvas.begin(window,dpi)) throw std::runtime_error("Could not start DirectX rendering.");
+        motion.begin();
         brand(canvas,width);
         canvas.text(removing?L"Uninstall":L"Setup",box(186,0,180,61),15,soft,500);
         for (Action id : {minimize,closeWindow}) {
@@ -135,7 +138,7 @@ struct Wizard {
             done ? (removing?L"Lyra Desk removed":L"Lyra Desk is ready") :
             removing ? L"Remove Lyra Desk?" : package.installed?L"Update Lyra Desk":L"Install Lyra Desk";
         canvas.text(heading,box(35,105,365,52),34,white,600);
-        const auto line1 = removing ? (done ? L"The app and its shortcuts are gone." : L"The app and its shortcuts will be removed.") :
+        const auto line1 = removing ? (done ? L"The app and its shortcuts are gone." : L"Desk will close before the app is removed.") :
             done ? L"Open the app now or from the Start menu." : L"Equalizer, room simulator and audio engine.";
         if (failed) {
             const auto first = error.find(L"\n\n")+2;
@@ -157,8 +160,7 @@ struct Wizard {
             } else {
                 canvas.text(package.directory.native(),box(37,228,350,26),13,muted);
                 if (!removing) {
-                    canvas.fill(box(37,281,40,22),shortcut?white:hover==desktop?muted:faint,11);
-                    canvas.circle({shortcut?66.f:48.f,292},8,shortcut?background:white);
+                    motion.toggle(canvas,shortcutKnob,{37,281},shortcut,hover==desktop);
                     canvas.text(L"Create a desktop shortcut",box(89,272,201,40),14,hover==desktop?white:soft,500);
                 }
             }
@@ -225,7 +227,7 @@ struct Wizard {
             EndPaint(window,&ps); return 0;
         }
         case WM_CREATE: case WM_SETTINGCHANGE:
-            SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animate,0);
+            motion.preferences();
             updateTimer();
             redraw();
             return 0;
@@ -309,10 +311,8 @@ int showWizard(HINSTANCE instance,int show,const Package& package,bool removing)
         const auto code = GetLastError();
         throw Failure(windowsError(L"Create the setup window",code));
     }
-    const BOOL dark = TRUE;
-    DwmSetWindowAttribute(window,DWMWA_USE_IMMERSIVE_DARK_MODE,&dark,sizeof dark);
-    const MARGINS shadow{1,1,1,1};
-    DwmExtendFrameIntoClientArea(window,&shadow);
+    const auto frame = DWMNCRP_DISABLED;
+    DwmSetWindowAttribute(window,DWMWA_NCRENDERING_POLICY,&frame,sizeof frame);
     ShowWindow(window,show);
     MSG msg;
     while (GetMessageW(&msg,nullptr,0,0)>0) { TranslateMessage(&msg); DispatchMessageW(&msg); }

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
-#include "lyra_engine.h"
+#include "room_materials.h"
 #include <algorithm>
-#include <array>
 #include <cmath>
 
 // Specular field shared by the binaural impulse response and the cutaway.
@@ -17,24 +16,6 @@ inline double pathGain(int order, double distance)
 {
     return 1.0 / ((1 << order) * (std::max)(0.05, distance));
 }
-
-// Power absorption, indexed by the public material IDs. Octaves from 125 Hz to 8 kHz.
-using Bands = std::array<double, 7>;
-inline constexpr Bands absorption[] = {
-    {0.29, 0.10, 0.05, 0.04, 0.07, 0.09, 0.09}, // Drywall
-    {0.02, 0.02, 0.03, 0.04, 0.05, 0.06, 0.07}, // Plaster
-    {0.28, 0.22, 0.17, 0.09, 0.10, 0.11, 0.10}, // Wood
-    {0.35, 0.25, 0.18, 0.12, 0.07, 0.04, 0.03}, // Glass
-    {0.01, 0.01, 0.02, 0.02, 0.02, 0.03, 0.03}, // Concrete
-    {0.08, 0.24, 0.57, 0.69, 0.71, 0.73, 0.73}, // Carpet
-    {0.15, 0.11, 0.10, 0.07, 0.06, 0.07, 0.07}, // Hardwood
-    {0.01, 0.01, 0.01, 0.01, 0.02, 0.02, 0.02}, // Tile
-    {0.20, 0.55, 0.85, 0.95, 0.97, 0.95, 0.90}, // Acoustic panel
-    {0.03, 0.03, 0.03, 0.04, 0.05, 0.07, 0.07}, // Unpainted brick
-    {0.05, 0.10, 0.20, 0.30, 0.40, 0.45, 0.45}, // Porous cork
-    {0.14, 0.35, 0.55, 0.72, 0.70, 0.65, 0.65}  // Heavy gathered curtain
-};
-static_assert(std::size(absorption) == LYRA_MATERIAL_COUNT);
 
 // The axis mirrors with each image. Evaluate pressure in the outgoing
 // direction, before the room surfaces absorb it.

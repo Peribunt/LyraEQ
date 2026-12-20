@@ -122,12 +122,12 @@ bool safeChannel(View channel)
     return channel.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_ -") == View::npos;
 }
 
-void appendFilters(std::string& out, const std::vector<Band>& bands, bool preset, bool commented)
+void appendFilters(std::string& out, const Equalizer& eq, bool preset, bool commented)
 {
     const char* prefix = commented ? "# Lyra " : "";
     View active;
     int index = 0;
-    for (const auto& b : bands) {
+    for (const auto& b : eq.bands) {
         if (!preset && !b.on) continue;
         if (!safeChannel(b.channel)) throw std::runtime_error("Invalid EQ channel");
         if (b.channel != active) {
@@ -150,7 +150,7 @@ void appendFilters(std::string& out, const std::vector<Band>& bands, bool preset
             out += " dB";
         }
         out += " Q ";
-        appendNumber(out, b.q);
+        appendNumber(out, preset ? b.q : eq.effectiveQ(b));
         out += '\n';
     }
     if (!active.empty()) {
@@ -406,6 +406,7 @@ struct CurveReader {
             }
         }
         const bool desk = depth == 0 && text.substr(0, 13) == "# Lyra Desk 2";
+        bool rawBands = false;
         while (!text.empty()) {
             auto line = trim(take(text, "\n"));
             if (line.empty() || line.front() == ';') continue;
@@ -427,7 +428,12 @@ struct CurveReader {
                 eq.clamped = true;
                 continue;
             }
-            if (metadata && !eq.clamped) continue;
+            if (metadata && command == "RAWBANDS") {
+                rawBands = true;
+                continue;
+            }
+            if (metadata && !eq.clamped && !rawBands) continue;
+            if (rawBands && !metadata) continue;
             if (command == "INCLUDE" && !path.empty() && !metadata) {
                 if (line.size() >= 2 && line.front() == '"' && line.back() == '"')
                     line = trim(line.substr(1, line.size() - 2));
@@ -498,7 +504,7 @@ std::string Equalizer::config() const
 {
     std::string out;
     if (clamped) appendGraphic(out, *this);
-    else appendFilters(out, bands, false, false);
+    else appendFilters(out, *this, false, false);
     return out;
 }
 
@@ -511,8 +517,11 @@ std::string Equalizer::presetText() const
     // PEQ settings. Keep them as APO comments alongside the playable curve.
     if (qMode!="constant") out += "# Lyra QMode: "+qMode+"\n";
     if (clamped) out += "# Lyra Clamped\n";
-    appendFilters(out, bands, true, clamped);
+    const bool scaled = !clamped && qMode!="constant";
+    if (scaled) out += "# Lyra RawBands:\n";
+    appendFilters(out, *this, true, clamped || scaled);
     if (clamped) appendGraphic(out, *this);
+    if (scaled) appendFilters(out, *this, false, false);
     return out;
 }
 
