@@ -133,16 +133,19 @@ void Desk::outputMenu()
                              box(end-200,cy-18,163,36),13,muted,450,2);
             continue;
         }
-        const bool detach = !selected && live::owned(d.guid);
+        const bool owned = live::owned(d.guid);
+        const bool detach = !selected && owned;
         const auto action = box(end-132,cy-18,108,36);
         const bool hit = zone(action,C::Device,i);
         if (detach) {
             const auto remove = box(end-239,cy-18,100,36);
             if (!audio.installing() && zone(remove,C::Detach,i)) canvas.fill(remove,raised,6);
             canvas.text(L"Detach",remove,13,soft,450,1);
-        } else canvas.text(d.attached?L"APO ready":d.effectsOff?L"Effects off":L"Not attached",box(end-246,cy-18,105,36),13,muted,450,1);
+        } else if (d.attached && !owned)
+            canvas.text(L"External APO",box(end-246,cy-18,105,36),13,muted,450,1);
+        else canvas.text(d.attached?L"APO ready":d.effectsOff?L"Effects off":L"Not attached",box(end-246,cy-18,105,36),13,muted,450,1);
         canvas.fill(action,selected?white:hit?faint:raised,7);
-        canvas.text(selected ? (hit?L"Deselect":L"Selected") : d.attached ? L"Select" : d.effectsOff ? L"Enable FX…" : L"Set up…",action,14,selected?background:white,600,1);
+        canvas.text(selected ? (hit?L"Deselect":L"Selected") : d.attached ? (owned ? L"Select" : L"Use output") : d.effectsOff ? L"Enable FX…" : L"Set up…",action,14,selected?background:white,600,1);
     }
     if (total>shown) canvas.fill(box(end-9,y+74+61.f*shown*scroll/total,3,61.f*shown*shown/total),muted,2);
     if (recording) {

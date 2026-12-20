@@ -253,9 +253,34 @@ struct Key {
 
 bool registered()
 {
+    wchar_t install[32768]{};
+    DWORD bytes = sizeof install;
+    if (RegGetValueW(HKEY_LOCAL_MACHINE,L"SOFTWARE\\EqualizerAPO",L"InstallPath",
+                     RRF_RT_REG_SZ|RRF_RT_REG_EXPAND_SZ,nullptr,install,&bytes)!=ERROR_SUCCESS) return false;
+    const std::wstring dll = std::wstring(install)+L"\\EqualizerAPO.dll";
+    const DWORD dllAttributes = GetFileAttributesW(dll.c_str());
+    if (dllAttributes==INVALID_FILE_ATTRIBUTES || (dllAttributes&FILE_ATTRIBUTE_DIRECTORY)) return false;
+
+    wchar_t config[32768]{};
+    bytes = sizeof config;
+    if (RegGetValueW(HKEY_LOCAL_MACHINE,L"SOFTWARE\\EqualizerAPO",L"ConfigPath",
+                     RRF_RT_REG_SZ|RRF_RT_REG_EXPAND_SZ,nullptr,config,&bytes)!=ERROR_SUCCESS) return false;
+    const DWORD configAttributes = GetFileAttributesW(config);
+    if (configAttributes==INVALID_FILE_ATTRIBUTES || !(configAttributes&FILE_ATTRIBUTE_DIRECTORY)) return false;
+
+    DWORD protection = 0;
+    bytes = sizeof protection;
+    if (RegGetValueW(HKEY_LOCAL_MACHINE,L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Audio",
+                     L"DisableProtectedAudioDG",RRF_RT_REG_DWORD,nullptr,&protection,&bytes)!=ERROR_SUCCESS ||
+        protection!=1) return false;
+
     for (const auto* clsid : {preMix, postMix}) {
-        if (!Key(std::wstring(L"SOFTWARE\\Classes\\AudioEngine\\AudioProcessingObjects\\") + clsid).handle ||
-            !Key(std::wstring(L"SOFTWARE\\Classes\\CLSID\\") + clsid).handle) return false;
+        if (!Key(std::wstring(L"SOFTWARE\\Classes\\AudioEngine\\AudioProcessingObjects\\") + clsid).handle) return false;
+        const std::wstring serverPath = std::wstring(L"SOFTWARE\\Classes\\CLSID\\")+clsid+L"\\InprocServer32";
+        wchar_t server[32768]{};
+        bytes = sizeof server;
+        if (RegGetValueW(HKEY_LOCAL_MACHINE,serverPath.c_str(),nullptr,RRF_RT_REG_SZ|RRF_RT_REG_EXPAND_SZ,
+                         nullptr,server,&bytes)!=ERROR_SUCCESS || _wcsicmp(server,dll.c_str())) return false;
     }
     return true;
 }
