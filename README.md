@@ -8,9 +8,9 @@
 
 This branch runs **Desk** instead of the Rust Studio interface on [main](https://github.com/Peribunt/LyraEQ/tree/main). Desk uses the same Lyra EQ 0.4.0 backend with a customized Equalizer APO 1.4.2 for live EQ and binaural room simulation. It controls Windows playback rather than playing music files itself.
 
-Try **Room → preset menu → Glass room**: four glass walls reflect the speakers, while foam on the ceiling and floor absorbs sound. Select **Listener** to try headphones on Michelangelo’s *David*.
+Try **Room → preset menu → Glass room**: a 4 × 4 × 3 m room with four glass walls and acoustic panels on the floor and ceiling. Two front speakers and two rear woofers form a 2.2 system with an 80 Hz low-pass for the woofers. Select **Listener** to try headphones on Michelangelo’s *David*.
 
-![Glass room with reflective walls, a foam floor and David wearing over-ear headphones in the Listener panel](assets/features/desk-glass.png)
+![Glass room with two front speakers, two rear woofers and acoustic floor panels](assets/features/desk-glass.png)
 
 ## Quick start
 

@@ -15,7 +15,8 @@ Room Room::preset(int index)
     const auto& preset = acoustics::rooms[index];
     static_cast<LyraRoom&>(r) = preset.room;
     r.name = preset.name;
-    for (int i=0; i<r.speakerCount; ++i) {
+    if (preset.aim) r.aim = *preset.aim;
+    else for (int i=0; i<r.speakerCount; ++i) {
         r.aim.degrees[i] = r.listenerBearing(i);
         r.aim.pitch_deg[i] = r.listenerPitch(i);
     }

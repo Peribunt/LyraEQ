@@ -141,9 +141,9 @@ void checkSurfaces(Circuit& circuit, const fs::path& data, const Endpoint& outpu
     for (const auto& preset : acoustics::rooms) {
         const auto& room = preset.room;
         require(std::isfinite(lyra_room_rt60(&room)) && lyra_room_rt60(&room)>0,"Invalid preset decay");
-        for (unsigned speaker=0;speaker<2;++speaker) {
+        for (int speaker=0;speaker<room.speakerCount;++speaker) {
             LyraReflection paths[LYRA_SURFACES];
-            require(lyra_room_reflections_3d(&room,nullptr,speaker,paths)==LYRA_OK,"Unusable preset geometry");
+            require(lyra_room_reflections_3d(&room,preset.aim,speaker,paths)==LYRA_OK,"Unusable preset geometry");
             for (const auto& path : paths) require(path.weight>0,"Preset lost a first reflection");
         }
     }

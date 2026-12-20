@@ -6,6 +6,7 @@ namespace acoustics {
 struct RoomPreset {
     const wchar_t* name;
     LyraRoom room;
+    const LyraAim3D* aim = nullptr; // Otherwise point each source at the listener.
 };
 
 // Metres from the front wall, with a centred listener and a mirrored stereo pair.
@@ -15,6 +16,18 @@ constexpr LyraRoom layout(float w, float d, float h, int side, int front, int ba
     return {w,d,h,20,{side,side,front,back,floor,ceiling},order,limit,0,w/2,listenerY,
             {{leftX,speakerY,z,0,1},{w-leftX,speakerY,z,0,1}},1};
 }
+
+// The two rear woofers share a mono low-pass. Keep the cabinets' toe-in
+// and tilt independent of the listener's slightly off-center position.
+inline constexpr LyraRoom glassRoom{
+    4,4,3,20,{LYRA_GLASS,LYRA_GLASS,LYRA_GLASS,LYRA_GLASS,LYRA_ACOUSTIC_PANEL,LYRA_ACOUSTIC_PANEL},
+    5,180,0,2,2.13f,
+    {{1,1,1.2f,0,1},{3,1,1.2f,0,1},{1,3,.5f,0,1},{3,3,.5f,0,1}},
+    1,4,2,80
+};
+inline constexpr LyraAim3D glassAim{
+    {150.124f,-150.124f,56.22738f,-56.22738f},{},{0,0,25.05977f,25.05977f}
+};
 
 inline constexpr RoomPreset rooms[] = {
     {L"Listening room", layout(5,4,2.7f, LYRA_DRYWALL,LYRA_DRYWALL,LYRA_DRYWALL,LYRA_CARPET,LYRA_PLASTER,
@@ -41,7 +54,6 @@ inline constexpr RoomPreset rooms[] = {
                           1.8f,1.7f,7,5,235,1.65f)},
     {L"Recital hall", layout(12,16,5.6f, LYRA_DIFFUSER,LYRA_SLATE,LYRA_CURTAIN,LYRA_PARQUET,LYRA_SLATS,
                              2.4f,2.5f,9.6f,6,320,1.8f)},
-    {L"Glass room", layout(5.6f,6.4f,3, LYRA_GLASS,LYRA_GLASS,LYRA_GLASS,LYRA_FOAM,LYRA_FOAM,
-                           1.45f,1.05f,3.4f,5,180)}
+    {L"Glass room", glassRoom, &glassAim}
 };
 }
