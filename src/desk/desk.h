@@ -39,7 +39,7 @@ enum class Control {
     MixerView, Routing, AppRoute, AppAuto, AppVolume,
     AppMute, WindowsMixer,
     EffectsOrder, ReverseChannels, CrossfeedFilter, Crossfeed,
-    WooferElevation, WooferGain, WooferAutoGain, WooferPolarity
+    WooferElevation, WooferGain, WooferAutoGain, WooferPolarity, AutoFaceWoofers
 };
 
 inline bool parameter(Control id)
@@ -58,7 +58,7 @@ struct Range {
 
 inline constexpr const char* channelNames[] = {"","L","R","C","SUB","RL","RR","SL","SR"};
 struct Room : SoundRoom {
-    bool enabled = false, edited = false, autoFace = false, mirrorPlacement = false;
+    bool enabled = false, edited = false, autoFace = false, autoFaceWoofers = false, mirrorPlacement = false;
     static constexpr int soundTab = LYRA_MAX_SPEAKERS+2;
     static constexpr int allTab = LYRA_MAX_SPEAKERS+3;
     float lastWidth[LYRA_MAX_SPEAKERS]{80,80,80,80,80,80};
@@ -90,6 +90,7 @@ struct Room : SoundRoom {
     float pitchOffset(int speaker) const { return aim.pitch_deg[speaker]-listenerPitch(speaker); }
     void setPitchOffset(int speaker, float degrees);
     void faceAllSpeakers();
+    void faceAllWoofers();
     void resetPlacement();
     int mirrorPartner(int speaker) const;
     void mirrorSpeaker(int source);

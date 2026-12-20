@@ -352,6 +352,12 @@ void Desk::activate(Hit hit)
         if (room.autoFace) room.faceAllSpeakers();
         commit(true);
         break;
+    case C::AutoFaceWoofers:
+        remember();
+        room.autoFaceWoofers = !room.autoFaceWoofers;
+        if (room.autoFaceWoofers) room.faceAllWoofers();
+        commit(true);
+        break;
     case C::ResetPlacement:
         remember();
         room.resetPlacement();

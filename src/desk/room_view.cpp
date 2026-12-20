@@ -169,7 +169,7 @@ void Desk::roomPanel()
     }
     const bool directional = speaker && room.aim.width_deg[inspector-2]>0;
     const bool woofer = speaker && room.woofer(inspector-2);
-    const int rows = all ? 17 : speaker ? (woofer?8:10) : inspector==Room::soundTab ? 7+room.speakerCount : 5+room.speakerCount;
+    const int rows = all ? 18 : speaker ? (woofer?8:10) : inspector==Room::soundTab ? 7+room.speakerCount : 5+room.speakerCount;
     const float start = speaker || all ? 152.f : 122.f;
     const float viewportBottom = height - 209;
     const float viewportHeight = std::max(1.f, viewportBottom - start);
@@ -277,16 +277,23 @@ void Desk::roomPanel()
                     box(x,py-17,150,34),14,polarityHot?white:soft,600);
         canvas.text(L"Applies to all speakers",box(x+150,py-15,w-150,30),12,muted,450,2);
         section(10,L"All Woofers");
-        field(11,C::WooferElevation,L"Height",hasWoofers);
-        gainRows(12, mainCount, room.speakerCount, C::WooferGain, C::WooferAutoGain, hasWoofers);
-        field(14,C::Lowpass,L"Low-pass",hasWoofers);
-        const float wy = middle(15);
+        if (hasWoofers) switchRow(box(x,middle(11)-row/2,w,row),{C::AutoFaceWoofers},L"Auto-face all woofers",room.autoFaceWoofers,accent);
+        else {
+            const float y = middle(11);
+            canvas.text(L"Auto-face all woofers",box(x,y-15,w-52,30),14,faint,500);
+            canvas.fill(box(end-39,y-10,39,20),faint,10);
+            canvas.circle({end-29,y},7,background);
+        }
+        field(12,C::WooferElevation,L"Height",hasWoofers);
+        gainRows(13, mainCount, room.speakerCount, C::WooferGain, C::WooferAutoGain, hasWoofers);
+        field(15,C::Lowpass,L"Low-pass",hasWoofers);
+        const float wy = middle(16);
         const bool wooferPolarityHot = hasWoofers && zone(box(x,wy-16,102,32),C::WooferPolarity);
         const wchar_t* wooferPolarity = !hasWoofers ? L"Polarity" : wooferPositive ? L"Polarity   +" :
                                         wooferNegative ? L"Polarity   −" : L"Polarity   mixed";
         canvas.text(wooferPolarity,box(x,wy-17,150,34),14,wooferPolarityHot?white:hasWoofers?soft:muted,600);
         canvas.text(hasWoofers ? L"Syncs all woofers" : L"No woofers",box(x+150,wy-15,w-150,30),12,muted,450,2);
-        button(box(x,middle(16)-15,w,30),C::ResetPlacement,L"Reset placement");
+        button(box(x,middle(17)-15,w,30),C::ResetPlacement,L"Reset placement");
     } else {
         field(0,C::PosX,L"From left");
         field(1,C::PosY,L"From front");
