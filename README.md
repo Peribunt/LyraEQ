@@ -2,13 +2,13 @@
   <img src="assets/lyra-eq.png" alt="Lyra EQ logo" width="132" height="132">
 </p>
 
-<h1 align="center">Lyra EQ — Experimental Desk</h1>
+<h1 align="center">Lyra EQ — Release 1.0.0</h1>
 
 <p align="center"><b>Native DirectX 11 equalizer, binaural room simulator and Windows audio engine.</b></p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/branch-experimental--beta-20201f?style=flat-square&labelColor=151514" alt="Branch: experimental-beta">
-  <img src="https://img.shields.io/badge/version-1.0.0b-30302e?style=flat-square&labelColor=151514" alt="Version 1.0.0b">
+  <img src="https://img.shields.io/badge/branch-main-20201f?style=flat-square&labelColor=151514" alt="Branch: main">
+  <img src="https://img.shields.io/badge/version-1.0.0-2ea043?style=flat-square&labelColor=151514" alt="Version 1.0.0">
   <img src="https://img.shields.io/badge/platform-Windows%20x64-20201f?style=flat-square&labelColor=151514" alt="Windows x64">
   <img src="https://img.shields.io/badge/UI-DirectX%2011-30302e?style=flat-square&labelColor=151514" alt="DirectX 11">
   <img src="https://img.shields.io/badge/engine-Equalizer%20APO%201.4.2-20201f?style=flat-square&labelColor=151514" alt="Equalizer APO 1.4.2">
@@ -17,7 +17,7 @@
 
 <p align="center">
   Lyra Desk is a native Windows application for live system EQ, binaural room simulation and measured headphone correction.
-  It pairs a custom DirectX 11 interface with the Lyra EQ 1.0.0b backend and a customized Equalizer APO 1.4.2 engine.
+  It pairs a custom DirectX 11 interface with the Lyra EQ 1.0.0 backend and a customized Equalizer APO 1.4.2 engine.
 </p>
 
 <p align="center">
@@ -79,7 +79,7 @@
 
 ## Download & quick start
 
-**[Download LyraEQ-Setup.exe](https://github.com/Peribunt/LyraEQ/releases/download/1.0.0b/LyraEQ-Setup.exe)** · [1.0.0b release notes](https://github.com/Peribunt/LyraEQ/releases/tag/1.0.0b)
+**[Download LyraEQ-Setup.exe](https://github.com/Peribunt/LyraEQ/releases/download/1.0.0/LyraEQ-Setup.exe)** · [1.0.0 release notes](https://github.com/Peribunt/LyraEQ/releases/tag/1.0.0)
 
 **Portable:** run `LyraEQ.exe` or `launch-desk.cmd` from the repository root.
 
@@ -103,7 +103,7 @@ LyraEQ.exe --no-sync --no-update --data-dir "%TEMP%\LyraDeskPreview"
 | Layer | Technology | Role |
 | --- | --- | --- |
 | **Desk UI** | C++17/20 + DirectX 11 | Native window, Direct2D/Direct3D rendering, custom Lyra UI widgets, 3D room scene and live controls |
-| **Backend** | Rust 1.0.0b DLL | DSP, EQ state, room synthesis, persistence and C ABI (`LyraEQBackend.dll`) |
+| **Backend** | Rust 1.0.0 DLL | DSP, EQ state, room synthesis, persistence and C ABI (`LyraEQBackend.dll`) |
 | **Audio engine** | Equalizer APO 1.4.2 | Customized APO with dynamic room convolution, SIMD kernels, shared-memory room parameters and device setup helper |
 | **Installer** | C++ per-user setup | Installs Desk and runtime, installs/updates the bundled Equalizer APO engine, backs up non-Lyra installs and preserves settings |
 
@@ -179,7 +179,7 @@ See [ui.h](src/ui/include/ui/ui.h) and the [interactive gallery](src/ui/examples
 
 ### Verification and limits
 
-- Desk has 7 CTest suites (`live_engine_setup`, `live_routing`, `live_curves`, `live_waves`, `ui_input`, `ui_layout`, `ui_text`); the backend suite has 84 passing tests.
+- Desk has 10 CTest suites (`live_engine_setup`, `live_routing`, `live_curves`, `live_waves`, `live_mixer`, `live_vb_devices`, `live_app_routing`, `ui_input`, `ui_layout`, `ui_text`); the backend suite has 86 passing tests.
 - SIMD dispatch supports AVX-512F, AVX2+FMA, SSE2 and scalar fallbacks (`EAPO_SIMD_LEVEL` can cap dispatch for testing). Implementation notes are in [docs/simd-implementation.md](docs/simd-implementation.md).
 - Convolution accepts varying callback sizes; multiples of the configured block size avoid extra FFTs for partial blocks. Long hybrid convolution adds a few milliseconds of one-time filter initialization on the config-loader thread, not in `process`.
 - SIMD fast paths target x64; ARM64 builds remain scalar. Equalizer APO is GPLv2; distributed modifications must include source.

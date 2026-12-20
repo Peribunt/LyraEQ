@@ -117,8 +117,8 @@ void Desk::advancedPanel()
     action(box(234,250,168,36),C::Units,0,L"Metric   /   m, °C",true,!imperial);
     action(box(412,250,168,36),C::Units,1,L"Imperial   /   ft, °F",true,imperial);
     canvas.line({28,317},{width-28,317},border);
-    canvas.text(L"Experimental Desk   /   Lyra EQ backend "+std::wstring(winrt::to_hstring(lyra_backend_version())),box(28,335,w,36),18,white,600);
-    canvas.text(L"Checks download newer Studio installers. These are not Desk builds and are never run automatically.",box(28,378,w,28),14,soft);
+    canvas.text(L"Lyra Desk   /   Lyra EQ backend "+std::wstring(winrt::to_hstring(lyra_backend_version())),box(28,335,w,36),18,white,600);
+    canvas.text(L"Checks for newer LyraEQ installers. They are never run automatically.",box(28,378,w,28),14,soft);
     action(box(28,425,166,36),C::CheckUpdate,0,L"Check releases",!updateCheck.valid());
     action(box(204,425,166,36),C::CheckUpdate,1,L"Include beta builds",!updateCheck.valid());
     action(box(380,425,166,36),C::Releases,0,L"GitHub releases ↗");
