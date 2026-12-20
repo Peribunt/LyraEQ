@@ -701,12 +701,13 @@ void Desk::roomScene(float right)
             if (active) canvas.line({r.left+10,y+28},{r.right-10,y+28},soft,1.5f);
         }
     }
-    const Rect mirror = box(right-407,y,136,30);
+    const float mirrorY = y - 36;
+    const Rect mirror = box(right-160,mirrorY,140,30);
     const bool mirrorHot = zone(mirror,C::MirrorPlacement);
     if (mirrorHot || room.mirrorPlacement) canvas.fill(mirror,raised,5);
-    canvas.ring({mirror.left+14,y+15},6,soft,1.3f);
-    if (room.mirrorPlacement) canvas.circle({mirror.left+14,y+15},3.4f,white);
-    canvas.text(L"Mirror placement",box(mirror.left+28,y,mirror.right-mirror.left-28,30),13,room.mirrorPlacement?white:muted,500);
+    canvas.ring({mirror.left+18,mirrorY+15},6,soft,1.3f);
+    if (room.mirrorPlacement) canvas.circle({mirror.left+18,mirrorY+15},3.4f,white);
+    canvas.text(L"Mirror placement",box(mirror.left+34,mirrorY,mirror.right-mirror.left-34,30),13,room.mirrorPlacement?white:muted,500);
     const auto toggle = box(right-147,y,127,30);
     const bool hot = zone(toggle,C::Reflections);
     if (hot) canvas.fill(toggle,raised,5);
