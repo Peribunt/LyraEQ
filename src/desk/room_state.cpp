@@ -56,6 +56,7 @@ void Room::addSpeaker(bool sub)
     aim.pitch_deg[i] = listenerPitch(i);
     aim.width_deg[i] = 0;
     lastWidth[i] = 80;
+    if (autoFace) faceAllSpeakers();
 }
 
 void Room::removeSpeaker(int index)
@@ -64,6 +65,7 @@ void Room::removeSpeaker(int index)
     if (woofer(index)) --wooferCount;
     --speakerCount;
     for (int i=index;i<speakerCount;++i) copySpeaker(i,i+1);
+    if (autoFace) faceAllSpeakers();
 }
 
 fs::path Room::save(const fs::path& folder) const
@@ -74,11 +76,12 @@ fs::path Room::save(const fs::path& folder) const
 std::string Room::presetText() const
 {
     std::ostringstream out;
-    out << "LyraRoom 7\n" << std::setprecision(9) << width << ' ' << depth << ' ' << height << ' ' << temperature_c << '\n';
+    out << "LyraRoom 8\n" << std::setprecision(9) << width << ' ' << depth << ' ' << height << ' ' << temperature_c << '\n';
     for (int id : material) out << id << ' ';
     out << order << ' ' << max_time_ms
         << '\n' << facing_deg << ' ' << listener_x << ' ' << listener_y << ' ' << mix << '\n';
-    out << speakerCount << ' ' << wooferCount << ' ' << wooferLowpassHz << ' ' << preampDb << ' ' << bypassEq << '\n';
+    out << speakerCount << ' ' << wooferCount << ' ' << wooferLowpassHz << ' ' << preampDb << ' ' << bypassEq
+        << ' ' << (autoFace ? 1 : 0) << '\n';
     for (int i=0;i<speakerCount;++i) {
         const auto& s = speakers[i];
         out << s.x << ' ' << s.y << ' ' << s.z << ' ' << s.gain_db << ' ' << s.polarity << '\n';
@@ -106,13 +109,20 @@ Room Room::parse(std::istream& in,bool* legacy)
     in >> r.width >> r.depth >> r.height >> r.temperature_c;
     for (int& id : r.material) in >> id;
     in >> r.order >> r.max_time_ms >> r.facing_deg >> r.listener_x >> r.listener_y >> r.mix;
-    const bool routing = header=="LyraRoom 7";
+    const bool autoFaceHeader = header=="LyraRoom 8";
+    const bool routing = autoFaceHeader || header=="LyraRoom 7";
     if (legacy) *legacy = !routing;
     const bool layout = header=="LyraRoom 6" || routing;
     if (layout && (!(in >> r.speakerCount) || r.speakerCount<1 || r.speakerCount>LYRA_MAX_SPEAKERS))
         throw std::runtime_error("Invalid speaker count");
     if (routing && (!(in >> r.wooferCount >> r.wooferLowpassHz >> r.preampDb >> r.bypassEq) ||
                     !(r.preampDb>=-60 && r.preampDb<=0))) throw std::runtime_error("Invalid room routing");
+    if (autoFaceHeader) {
+        int autoFace = 0;
+        if (!(in >> autoFace) || (autoFace != 0 && autoFace != 1))
+            throw std::runtime_error("Invalid auto-face setting");
+        r.autoFace = autoFace != 0;
+    }
     for (int i=0;i<r.speakerCount;++i) {
         auto& s = r.speakers[i];
         in >> s.x >> s.y >> s.z >> s.gain_db >> s.polarity;
@@ -131,6 +141,7 @@ Room Room::parse(std::istream& in,bool* legacy)
     }
     if (header=="LyraRoom 5" || layout)
         for (int i=0;i<r.speakerCount;++i) in >> r.aim.pitch_deg[i];
+    if (r.autoFace) r.faceAllSpeakers();
     LyraReflection paths[LYRA_SURFACES];
     if (!in || lyra_room_reflections_3d(&r,&r.aim,0,paths)!=LYRA_OK) throw std::runtime_error("Invalid room preset");
     for (float& angle : r.aim.degrees) angle = std::remainder(angle,360.f);
@@ -143,6 +154,7 @@ void Desk::switchRoom(Room next)
     next.enabled = room.enabled;
     remember();
     room = std::move(next);
+    if (room.autoFace) room.faceAllSpeakers();
     if (room.enabled) apply();
     roomView = true;
     advanced = false;
@@ -183,6 +195,14 @@ void Room::setPitchOffset(int speaker, float degrees)
     aim.pitch_deg[speaker] = std::clamp(listenerPitch(speaker)+degrees,-90.f,90.f);
 }
 
+void Room::faceAllSpeakers()
+{
+    for (int i=0;i<speakerCount;++i) {
+        aim.degrees[i] = listenerBearing(i);
+        aim.pitch_deg[i] = listenerPitch(i);
+    }
+}
+
 void Desk::place(int point, Point p)
 {
     p.x = std::clamp(std::round(p.x*100)/100,0.f,room.width);
@@ -199,6 +219,7 @@ void Desk::place(int point, Point p)
             room.aim.degrees[i] = std::remainder(room.listenerBearing(i)+offset[i],360.f);
             room.setPitchOffset(i,pitch[i]);
         }
+    if (room.autoFace) room.faceAllSpeakers();
 }
 
 Range Desk::range(C id) const
@@ -291,6 +312,7 @@ void Desk::setValue(C id, float v)
             room.speakers[i].z = std::min(v,base.speakers[i].z);
             if (room.aim.width_deg[i]) room.setPitchOffset(i,offset);
         }
+        if (room.autoFace) room.faceAllSpeakers();
         break;
     case C::Wet: room.mix = v/100; break;
     case C::Order: room.order = static_cast<int>(v); break;
@@ -298,9 +320,9 @@ void Desk::setValue(C id, float v)
     case C::Temperature: room.temperature_c = v; break;
     case C::Facing:
         if (inspector==1) room.facing_deg = v;
-        else room.aim.degrees[inspector-2] = std::remainder(room.listenerBearing(inspector-2)+v,360.f);
+        else if (!room.autoFace) room.aim.degrees[inspector-2] = std::remainder(room.listenerBearing(inspector-2)+v,360.f);
         break;
-    case C::Pitch: room.setPitchOffset(inspector-2,v); break;
+    case C::Pitch: if (!room.autoFace) room.setPitchOffset(inspector-2,v); break;
     case C::BeamWidth: room.aim.width_deg[inspector-2] = v; break;
     case C::PosX: place(inspector,{v,location(inspector).y}); break;
     case C::PosY: place(inspector,{location(inspector).x,v}); break;
@@ -309,6 +331,7 @@ void Desk::setValue(C id, float v)
         const float offset = room.pitchOffset(i);
         room.speakers[i].z = v;
         if (room.aim.width_deg[i]) room.setPitchOffset(i,offset);
+        if (room.autoFace) room.faceAllSpeakers();
         break;
     }
     case C::SpeakerGain: room.speakers[inspector-2].gain_db = v; break;

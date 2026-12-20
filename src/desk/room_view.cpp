@@ -108,7 +108,8 @@ void Desk::roomPanel()
                           hover.id==C::AddSpeaker ? L"Add speaker" :
                           hover.id==C::RemoveSpeaker ? L"Remove selected speaker" :
                           hover.id==C::Pitch ? L"− below ears  /  + above ears" :
-                          hover.id==C::Facing && inspector!=1 ? L"0° faces the listener" :
+                          hover.id==C::AutoFace ? L"Keep all speakers aimed at the listener" :
+                          hover.id==C::Facing && inspector!=1 ? (room.autoFace ? L"Auto-face is on (Listener tab)" : L"0° faces the listener") :
                           hover.id==C::Orbit ? L"Drag to orbit" : L"";
         canvas.text(hint,box(294,76,cut-585,32),12,muted);
     }
@@ -148,7 +149,7 @@ void Desk::roomPanel()
     }
     const bool directional = speaker && room.aim.width_deg[inspector-2]>0;
     const bool woofer = speaker && room.woofer(inspector-2);
-    const int rows = speaker ? (woofer?7:9) : inspector==Room::soundTab ? 7+room.speakerCount : 5+room.speakerCount;
+    const int rows = speaker ? (woofer?7:9) : inspector==Room::soundTab ? 7+room.speakerCount : 6+room.speakerCount;
     const float start = speaker ? 152.f : 122.f;
     const float row = std::min(77.f,(height-209-start)/rows);
     const auto middle = [&](int i){ return start+(i+.5f)*row; };
@@ -157,7 +158,8 @@ void Desk::roomPanel()
         const float labelWidth = w < 300 ? 74 : 94;
         canvas.text(label,box(x,y-17,labelWidth,34),13,soft);
         const auto r = range(id);
-        const bool enabled = !(id==C::Facing && inspector==1 && tracking.active());
+        const bool enabled = !(id==C::Facing && inspector==1 && tracking.active()) &&
+                             !(room.autoFace && inspector>=2 && (id==C::Facing || id==C::Pitch));
         track(x+labelWidth,y,w-labelWidth-73,id,enabled,r.low<0?r.fraction(0):0);
         const auto readout = box(end-72,y-14,72,28);
         if (enabled && zone(readout,C::Readout,int(id))) canvas.fill(readout,raised,5);
@@ -240,6 +242,10 @@ void Desk::roomPanel()
             const float ms = distance/(.3313f*std::sqrt(1+room.temperature_c/273.15f));
             if (inspector==1) canvas.text(std::wstring(room.label(i))+L" path",box(x,y-15,94,30),13,muted);
             canvas.text(number(imperial?L"%.2f ft   ·   ":L"%.2f m   ·   ",display(C::Width,distance))+number(L"%.2f ms",ms),box(x+90,y-15,w-90,30),14,soft,450,2);
+        }
+        if (inspector == 1) {
+            const float y = middle(rows-1);
+            switchRow(box(x,y-row/2,w,row),{C::AutoFace},L"Auto-face all speakers",room.autoFace,accent);
         }
     }
 }

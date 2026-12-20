@@ -612,7 +612,7 @@ void Desk::roomScene(float right)
                 canvas.text(label,around(above,18),12,white,700,1);
             }
         }
-        if (i==1 ? !tracking.active() : inspector==i && !room.woofer(i-2)) {
+        if (i==1 ? !tracking.active() : inspector==i && !room.woofer(i-2) && !room.autoFace) {
             const Point forward = bearing(angle), wing{-forward.y*5,forward.x*5};
             const Point tip = p+forward*(radius+(inspector==i ? 14 : 6));
             const bool turning = zone(around(tip,10),C::Aim,i) || pressed==Hit{C::Aim,i};

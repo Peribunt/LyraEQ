@@ -23,7 +23,7 @@ enum class Control {
     Power, Plot, Node, Add, Reset, Previous, Next, Enable, Remove, ShapeMenu, Shape,
     Frequency, Gain, Quality, Output, Width, Depth, Height, Wet, Order, Time, Temperature,
     Facing, Pitch, PosX, PosY, Elevation, BeamWidth, OriginalDb, RoomPreamp, Lowpass, SpeakerGain, InputGain, ResetInputGain, Dismiss, Original,
-    AddWoofer, BypassEq, Units, QMode, DeleteSaved, Advanced, Page, CorrectionAction, TrackingAction, AnalysisAction,
+    AddWoofer, BypassEq, AutoFace, Units, QMode, DeleteSaved, Advanced, Page, CorrectionAction, TrackingAction, AnalysisAction,
     Theme, CheckUpdate, Releases, BandList, SelectBand, WallMenu, AllWalls, CaptureDevice, Inputs,
     CameraMenu, SetCamera, SearchField, CorrectionLink, SavedPhones, UsePhone, DeletePhone, Listen,
     HeadsetMenu, SetHeadset,
@@ -45,7 +45,7 @@ struct Range {
 
 inline constexpr const char* channelNames[] = {"","L","R","C","SUB","RL","RR","SL","SR"};
 struct Room : SoundRoom {
-    bool enabled = false, edited = false;
+    bool enabled = false, edited = false, autoFace = false;
     static constexpr int soundTab = LYRA_MAX_SPEAKERS+2;
     float lastWidth[LYRA_MAX_SPEAKERS]{80,80,80,80,80,80};
     const wchar_t* label(int i) const {
@@ -64,6 +64,7 @@ struct Room : SoundRoom {
     float listenerPitch(int speaker) const;
     float pitchOffset(int speaker) const { return aim.pitch_deg[speaker]-listenerPitch(speaker); }
     void setPitchOffset(int speaker, float degrees);
+    void faceAllSpeakers();
     static Room preset(int index);
     static Room load(const fs::path& path);
     std::string presetText() const;

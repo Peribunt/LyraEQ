@@ -276,6 +276,12 @@ void Desk::activate(Hit hit)
         }
         break;
     case C::BypassEq: remember(); room.bypassEq = !room.bypassEq; commit(true); break;
+    case C::AutoFace:
+        remember();
+        room.autoFace = !room.autoFace;
+        if (room.autoFace) room.faceAllSpeakers();
+        commit(true);
+        break;
     case C::RoomPower:
         room.enabled = !room.enabled;
         modified = true;
@@ -493,6 +499,7 @@ void Desk::move(Point p)
         return;
     }
     const bool aiming = pressed.id==C::Aim || pressed.id==C::BeamEdge;
+    if (pressed.id == C::Aim && inspector >= 2 && room.autoFace) return;
     if (pressed.id != C::Node && pressed.id != C::RoomPoint && pressed.id != C::Dimension && !aiming) return;
     if (!changed) {
         if (!dragged(2)) return;
