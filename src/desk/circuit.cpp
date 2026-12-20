@@ -193,6 +193,7 @@ double originalGain(const SoundRoom& room)
 
 struct Outputs {
     std::string devices, stereo, eqOnly;
+    int stereoRate = 0;
 
     void add(const Endpoint& endpoint)
     {
@@ -201,9 +202,31 @@ struct Outputs {
             list.append(endpoint.guid.begin(),endpoint.guid.end());
         };
         append(devices);
-        append(endpoint.supportsRoom() ? stereo : eqOnly);
+        if (endpoint.supportsRoom()) {
+            append(stereo);
+            if (!stereoRate && endpoint.rate) stereoRate = endpoint.rate;
+        } else append(eqOnly);
     }
 };
+
+double dryAlignmentDelayMs(const SoundRoom& room,int sampleRate)
+{
+    const double rate = sampleRate>=8000 ? sampleRate : 48000.;
+    const int earHalf = std::clamp(int(std::llround(32.*rate/48000.)),16,64);
+    const int headHalf = std::clamp(int(std::llround(4.*rate/48000.)),4,16);
+    const int pinnaHalf = std::clamp(int(std::llround(16.*rate/48000.)),16,32);
+    double nearest = 1.0e30;
+    for (int i=0;i<room.speakerCount;++i) {
+        const auto& speaker = room.speakers[i];
+        const double dx = room.listener_x-speaker.x;
+        const double dy = room.listener_y-speaker.y;
+        const double dz = acoustics::earHeight-speaker.z;
+        nearest = std::min(nearest,std::max(acoustics::minDirectDistance,std::sqrt(dx*dx+dy*dy+dz*dz)));
+    }
+    if (nearest>1.0e20) nearest = acoustics::minDirectDistance;
+    const double samples = nearest/acoustics::soundSpeed(room)*rate + earHalf + headHalf + pinnaHalf;
+    return samples/rate*1000.;
+}
 
 std::string eqConfig(const Equalizer& eq)
 {
@@ -329,8 +352,10 @@ void compose(std::string& result,const Outputs& outputs,const Equalizer& eq,cons
             // A per-band reset to 'all' would include the virtual wet channels.
             for (size_t i=0;(i=dryFilters.find("Channel: all\r\n",i))!=std::string::npos;)
                 dryFilters.replace(i,12,"Channel: L R");
+            const double delayMs = dryAlignmentDelayMs(*room,outputs.stereoRate);
             snippet = "Copy: LROOM=L RROOM=R\r\nChannel: LROOM RROOM\r\n"+snippet+
-                      "Channel: L R\r\n"+dryFilters+"Channel: L R\r\nCopy: L=LROOM+"+gain+"*L R=RROOM+"+gain+"*R\r\n";
+                      "Channel: L R\r\n"+dryFilters+"Channel: L R\r\nDelay: "+effectNumber(delayMs)+" ms\r\n"+
+                      "Copy: L=LROOM+"+gain+"*L R=RROOM+"+gain+"*R\r\n";
         }
         route(result,outputs.stereo,snippet);
         if (bypassEq && !outputs.eqOnly.empty()) route(result,outputs.eqOnly,filters);

@@ -649,16 +649,19 @@ void run()
     room.bypassEq = true;
     const auto wet = split.find("DynamicConvolution: LyraEQRoom\r\n");
     const auto dryEq = split.find("GraphicEQ:");
+    const auto dryDelay = split.find("Delay: ",dryEq);
     require(wet!=std::string::npos && split.rfind("DynamicConvolution:")==wet &&
-            split.find("Copy: LROOM=L RROOM=R")<wet && wet<dryEq && dryEq<split.find("Copy: L=LROOM+"),
-            "Room EQ bypass did not keep the original channels equalized");
+            split.find("Copy: LROOM=L RROOM=R")<wet && wet<dryEq && dryEq<dryDelay &&
+            dryDelay<split.find("Copy: L=LROOM+"),
+            "Room EQ bypass did not keep the original channels equalized and time-aligned");
     const auto other = split.find("Device: {00000000-0000-0000-0000-000000000003}");
     require(other!=std::string::npos && split.find("GraphicEQ:",other)!=std::string::npos &&
             split.find("DynamicConvolution:",other)==std::string::npos,"Non-room output lost its independent EQ");
     room.mix = 1;
     const auto wetOnly = circuit.build(dir,{a},eq,false,&room);
-    require(wetOnly.find("DynamicConvolution:")!=std::string::npos && wetOnly.find("GraphicEQ:")==std::string::npos,
-            "Room-only bypass unexpectedly applied the main curve");
+    require(wetOnly.find("DynamicConvolution:")!=std::string::npos && wetOnly.find("GraphicEQ:")==std::string::npos &&
+            wetOnly.find("Delay:")==std::string::npos,
+            "Room-only bypass unexpectedly applied the main curve or delayed a dry path");
     const auto off = circuit.build(dir,{a},eq,false,nullptr);
     require(off.find("GraphicEQ:")!=std::string::npos && off.find("DynamicConvolution:")==std::string::npos,
             "Room bypass leaked into EQ-only playback");

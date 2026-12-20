@@ -128,9 +128,10 @@ active sources, and reduces the filter chain to stereo `L`/`R`. The generated
 config can optionally bypass the main EQ curve only on the room-simulation
 input while the room circuit is applied (`bypassEq` in `room-applied.json`).
 When original-channel mix is enabled, generated routing uses `Copy:`/`Channel:`
-to apply the main EQ curve and preamp to the dry/original channels only, mixes
-them with the un-EQed room output, and keeps headphone correction active after
-the mix; with original-channel mix disabled the main EQ curve is omitted.
+to apply the main EQ curve and preamp to the dry/original channels only, delays
+the dry path to match the room filter's direct-arrival latency, mixes them with
+the un-EQed room output, and keeps headphone correction active after the mix;
+with original-channel mix disabled the main EQ curve is omitted.
 
 Room changes no longer synthesize BRIRs or rewrite config. Whenever the room
 state changes, Studio publishes a compact 512-byte snapshot to
