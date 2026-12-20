@@ -260,7 +260,7 @@ void Package::deploy(bool removing, bool createDesktop, std::atomic<unsigned>& p
     }
     if (removing) {
         const auto config = live::configDirectory();
-        live::removeDriver(directory);
+        live::setupEngine(directory,true);
         live::restore(config);
     }
     progress = 10;
@@ -310,7 +310,10 @@ void Package::deploy(bool removing, bool createDesktop, std::atomic<unsigned>& p
     if (removing) {
         const auto result = RegDeleteKeyW(HKEY_CURRENT_USER,keyName);
         if (result!=ERROR_SUCCESS && result!=ERROR_FILE_NOT_FOUND) fileFailure(result,L"Could not remove the uninstall registration.",keyName);
-    } else registerApp(*this);
+    } else {
+        live::setupEngine(directory,false);
+        registerApp(*this);
+    }
     changes.committed = true;
     if (removing) {
         std::error_code ignored;

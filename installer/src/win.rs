@@ -444,11 +444,6 @@ pub fn existing_install_path() -> Option<PathBuf> {
     }
 }
 
-pub fn config_path_from_registry() -> Option<PathBuf> {
-    let key = RegKey::open(EQUALIZERAPO_KEY)?;
-    key.get_string("ConfigPath").map(PathBuf::from)
-}
-
 fn system32(tool: &str) -> String {
     let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
     format!("{}\\System32\\{}", root, tool)

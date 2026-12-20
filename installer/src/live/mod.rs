@@ -6,7 +6,10 @@ use std::os::windows::io::{FromRawHandle, OwnedHandle};
 mod audio;
 mod endpoints;
 mod engine;
+mod files;
 mod registry;
+#[cfg(test)]
+mod tests;
 
 const OWNER: &str = "SOFTWARE\\LyraDeskAudio";
 const TITLE: &str = "Lyra Desk Audio";
@@ -53,7 +56,9 @@ fn confirm(action: &str, change: Change) -> bool {
     let engine = match change {
         Change::Install => "Install Equalizer APO in Program Files, make its configuration editable by local users and turn off protected audio processing (DisableProtectedAudioDG) system-wide. This can affect protected media playback.",
         Change::Remove => "If no other device or installation uses Desk’s engine, remove it and restore the protected audio setting. Configuration files will be kept.",
-        Change::Update => "Replace only Desk’s EqualizerAPO.dll. Keep devices, audio settings and the original configuration backup.",
+        Change::Update => "Update missing or changed Equalizer APO files and repair registration if needed. Keep your configuration and device choices.",
+        Change::Upgrade => "Back up the existing Equalizer APO installation, then upgrade it to Lyra’s bundled engine. Keep your configuration and device choices.",
+        Change::Restore => "Restore the original Equalizer APO engine from the backup made by Desk. Keep your current configuration.",
         Change::Keep => "Keep the existing Equalizer APO installation and configuration.",
     };
     let message = wide(&format!("{action}\n\n{engine}\n\nWindows Audio and running services that depend on it will restart. Playback, calls and recording on all devices will be interrupted.\n\nContinue?"));
@@ -68,7 +73,7 @@ pub(crate) fn run() -> Result<i32, String> {
         [action, id] if action == "--attach-input" && guid(id) => ("Enable recording effects", Some(id)),
         [action, id] if action == "--detach" && guid(id) => ("Remove audio effects", Some(id)),
         [action] if action == "--detach-all" => ("Restore all audio devices", None),
-        [action] if action == "--update-room" => ("Update the room simulation driver", None),
+        [action] if action == "--ensure-engine" => ("Set up Equalizer APO", None),
         _ => return Ok(87),
     };
     if !is_elevated() { return Ok(740); }
@@ -80,13 +85,12 @@ pub(crate) fn run() -> Result<i32, String> {
 
 fn configure(action: &str, selected: Option<&String>) -> Result<i32, String> {
     let _lock = prepare()?;
-    let engine = Engine::locate()?;
-    if action == "--update-room" {
-        engine.check_owned()?;
-        if !confirm("Update the Lyra Desk audio driver for room simulation?", Change::Update) {
-            return Ok(1223);
-        }
-        return engine.update_room();
+    if action == "--ensure-engine" {
+        let (engine, plan) = Engine::discover()?;
+        if plan == Change::Keep { return Ok(0); }
+        let message = format!("Set up Equalizer APO for Lyra Desk?\n{}", engine.directory().display());
+        if !confirm(&message, plan) { return Ok(1223); }
+        return engine.enable(None, plan);
     }
     if action == "--attach" || action == "--attach-input" {
         let id = selected.unwrap();
@@ -97,18 +101,23 @@ fn configure(action: &str, selected: Option<&String>) -> Result<i32, String> {
         if device.installed {
             return Err("This device already uses Equalizer APO. Nothing was changed.".into());
         }
-        let plan = if engine::registered_dll()?.is_none() { Change::Install } else { Change::Keep };
+        let (engine, plan) = Engine::discover()?;
         let kind = if input { "recording" } else { "playback" };
-        let message = format!("Enable {kind} effects for {}?\n{}", device.name, device.id);
+        let message = format!("Enable {kind} effects for {}?\n{}\n{}", device.name, device.id, engine.directory().display());
         if !confirm(&message, plan) { return Ok(1223); }
-        return engine.enable(&device, plan);
+        return engine.enable(Some(&device), plan);
     }
 
     // Snapshot the scope of consent, not a live registry transaction. A modal
     // prompt can be left open indefinitely while other audio clients run.
-    let (owned, owns_engine) = owned_outputs(&Transaction::begin()?)?;
+    let engine = Engine::locate()?;
+    let ownership = owned_outputs(&Transaction::begin()?)?;
+    let owned = &ownership.devices;
     let last = selected.is_none() || owned.len() == 1;
-    let plan = if last && owns_engine { Change::Remove } else { Change::Keep };
+    let restore = ownership.legacy.as_ref().filter(|_| selected.is_none());
+    let plan = if restore.is_some() { Change::Restore }
+        else if last && ownership.private { Change::Remove }
+        else { Change::Keep };
     let targets = if let Some(id) = selected {
         let target = owned.iter().find(|saved| saved.eq_ignore_ascii_case(id))
             .ok_or("Desk does not own this output.")?;
@@ -117,14 +126,14 @@ fn configure(action: &str, selected: Option<&String>) -> Result<i32, String> {
         if !confirm(&format!("Restore original audio effects for {name}?\n{id}"), plan) { return Ok(1223); }
         std::slice::from_ref(target)
     } else {
-        if owned.is_empty() { return Ok(0); }
-        let message = format!("Restore original audio effects on all {} devices attached by Lyra Desk?", owned.len());
+        if owned.is_empty() && plan == Change::Keep { return Ok(0); }
+        let message = if owned.is_empty() { "Remove Lyra Desk audio integration?".to_string() }
+            else { format!("Restore original audio effects on all {} devices attached by Lyra Desk?", owned.len()) };
         if !confirm(&message, plan) { return Ok(1223); }
         owned.as_slice()
     };
-    engine.disable(|tx| {
-        let (current, current_engine) = owned_outputs(tx)?;
-        if current != owned || current_engine != owns_engine {
+    engine.disable(restore, |tx| {
+        if owned_outputs(tx)? != ownership {
             return Err("Desk output ownership changed during setup. Refresh outputs and retry.".into());
         }
         for id in targets {
@@ -134,15 +143,24 @@ fn configure(action: &str, selected: Option<&String>) -> Result<i32, String> {
         let owner = tx.read(OWNER)?.ok_or("Desk no longer owns this output.")?;
         let change = engine.last_detach(tx, &owner)?;
         drop(owner);
-        tx.delete(OWNER)?;
+        if ownership.legacy.is_none() || restore.is_some() { tx.delete(OWNER)?; }
         Ok(change)
     })
 }
 
-fn owned_outputs(tx: &Transaction) -> Result<(Vec<String>, bool), String> {
-    let Some(owner) = tx.read(OWNER)? else { return Ok((Vec::new(), false)); };
-    let mut owned = owner.children()?;
-    if !owned.iter().all(|id| guid(id)) { return Err("Invalid Desk output backup.".into()); }
-    owned.sort_unstable();
-    Ok((owned, owner.get_dword("OwnsEngine") == Some(1)))
+#[derive(Default, PartialEq)]
+struct Ownership {
+    devices: Vec<String>,
+    private: bool,
+    legacy: Option<(PathBuf, PathBuf)>,
+}
+
+fn owned_outputs(tx: &Transaction) -> Result<Ownership, String> {
+    let Some(owner) = tx.read(OWNER)? else { return Ok(Ownership::default()); };
+    let mut devices = owner.children()?;
+    if !devices.iter().all(|id| guid(id)) { return Err("Invalid Desk output backup.".into()); }
+    devices.sort_unstable();
+    let legacy = owner.get_string("LegacyEngine").zip(owner.get_string("LegacyBackup"))
+        .map(|(dir, backup)| (PathBuf::from(dir), PathBuf::from(backup)));
+    Ok(Ownership { devices, private: owner.get_dword("OwnsEngine") == Some(1), legacy })
 }

@@ -24,7 +24,7 @@ LyraEQ.exe --no-sync --no-update --data-dir "%TEMP%\LyraDeskPreview"
 
 `--data-dir` chooses the settings and measurement cache. `--no-sync` disables live routing and device setup, not session saves or manually requested previews. `--no-update` skips the installed build’s startup update check. `--config "D:\Audio\config.txt"` changes the APO text target only; it does **not** isolate live room parameters. Use `--no-sync` for that.
 
-> **Device setup interrupts audio.** Attaching, updating or removing the driver requires administrator approval and restarts Windows Audio and running services that depend on it. Finish calls and recordings first. Installing the Desk app alone does not attach devices.
+> **Audio changes interrupt playback.** Installing or updating Equalizer APO and attaching or removing devices require administrator approval and restart Windows Audio and its running dependent services. Finish calls and recordings first. Desk setup does not attach devices.
 
 ## Build this branch
 
@@ -35,7 +35,7 @@ tools\build_engine.cmd --desk
 tools\build_installer.cmd
 ```
 
-The first command builds and tests Desk. The second also packages the installer. Both use the root `LyraEQBackend.dll` and the driver in `build\optimized`. For DSP changes, rebuild the [standalone APO](#standalone-equalizer-apo-build) first. For Rust changes, follow the [backend build instructions](backend/README.md) and replace the root DLL before packaging.
+The first command builds and tests Desk with the driver in `build\optimized`. The second rebuilds the optimized APO from this branch, stages its audio libraries and packages the installer. Both use the root `LyraEQBackend.dll`. For backend changes, follow the [backend build instructions](backend/README.md) and replace the root DLL before packaging.
 
 ### Build a UI without Desk
 
@@ -112,7 +112,7 @@ Dispatch can be capped for testing with `EAPO_SIMD_LEVEL=scalar|sse2|avx2|avx512
 
 ## Lyra Desk setup (Windows x64)
 
-Run `LyraEQ-Setup.exe` to install for your account. Setup includes the original backend, models and required x64 runtime DLLs. It adds Lyra Desk to Start and offers a desktop shortcut. Installing the application does not change your playback devices. See [shipping](docs/shipping.md) for the portable and installed layouts.
+Run `LyraEQ-Setup.exe` to install Desk for your account. Setup checks the system-wide Equalizer APO and its three audio libraries. It installs the bundled engine if missing, backs up a non-Lyra installation before upgrading it in place, and replaces only missing or changed DLLs. A matching, registered engine is left running. Existing EQ settings and device choices are preserved. See [shipping](docs/shipping.md) for the portable and installed layouts.
 
 Close Desk and run setup again to update. To remove it, choose **Lyra Desk → Uninstall** in Windows Settings → Apps → Installed apps, or run `%LOCALAPPDATA%\Programs\Lyra Desk\Uninstall.exe`. Confirming **Uninstall** closes the installed app automatically. Portable copies stay open. Presets in `Documents\Lyra EQ` and your audio files are kept.
 

@@ -151,7 +151,7 @@ void Audio::updateRoomDriver()
 {
     if (!needsRoomUpdate || installing()) return;
     if (updating()) { message = L"Wait for the current output change to finish."; return; }
-    runHelper(L"--update-room");
+    runHelper(L"--ensure-engine");
 }
 
 void Audio::runHelper(const std::wstring& args)

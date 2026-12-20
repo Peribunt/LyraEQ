@@ -12,6 +12,8 @@ set "PATH=%VSROOT%\VC\Tools\Llvm\x64\bin;%VSROOT%\Common7\IDE\CommonExtensions\M
 where clang-cl >nul 2>&1 || goto :missing
 set "SETUP=OFF"
 if /i "%~1"=="--setup" set "SETUP=ON"
+if "%SETUP%"=="ON" call "%~dp0build_x64.cmd" engine-only
+if errorlevel 1 exit /b 1
 cmake -S "%ROOT%\src\engine" -B "%BUILD%" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang-cl -DBUILD_TESTING=ON -DLYRA_SETUP=%SETUP%
 if errorlevel 1 exit /b 1
 cmake --build "%BUILD%"

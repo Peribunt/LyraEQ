@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "setup.h"
+#include "live_config.h"
 #include "style.h"
 #include <dwmapi.h>
 #include <windowsx.h>
@@ -32,6 +33,7 @@ struct Wizard {
     const ULONGLONG started = GetTickCount64();
     Motion motion;
     Tween shortcutKnob;
+    const live::EngineStatus engine = removing ? live::EngineStatus::Missing : live::engineStatus();
 
     void updateTimer()
     {
@@ -139,7 +141,10 @@ struct Wizard {
             removing ? L"Remove Lyra Desk?" : package.installed?L"Update Lyra Desk":L"Install Lyra Desk";
         canvas.text(heading,box(35,105,365,52),34,white,600);
         const auto line1 = removing ? (done ? L"The app and its shortcuts are gone." : L"Desk will close before the app is removed.") :
-            done ? L"Open the app now or from the Start menu." : L"Equalizer, room simulator and audio engine.";
+            done ? L"Open the app now or from the Start menu." :
+            engine==live::EngineStatus::Current ? L"Equalizer APO is already up to date." :
+            working && progress>=90 ? L"Waiting for audio setup approval…" :
+            engine==live::EngineStatus::Update ? L"Update Equalizer APO in place." : L"Check for Equalizer APO and install if missing.";
         if (failed) {
             const auto first = error.find(L"\n\n")+2;
             canvas.text(std::wstring_view(error).substr(first,error.find(L'\n',first)-first),box(37,166,350,26),15,soft,450);
@@ -148,8 +153,9 @@ struct Wizard {
             canvas.text(L"View error details",reportButton,14,white,550,1);
         } else {
             canvas.text(line1,box(37,166,358,26),15,soft,450);
-            canvas.text(removing || package.installed ? L"Your presets and audio files stay where they are." : L"Choose playback outputs in Desk after setup.",
-                        box(37,192,363,26),14,soft);
+            canvas.text(removing ? L"Your presets and audio files stay where they are." :
+                        !done && engine!=live::EngineStatus::Current ? L"Audio changes require approval and restart playback." :
+                        L"Choose playback outputs in Desk after setup.",box(37,192,363,26),14,soft);
         }
         if (!working && !failed) {
             if (done) {

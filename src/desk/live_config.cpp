@@ -38,31 +38,67 @@ fs::path configDirectory()
 
 bool roomCapable(const fs::path& driver)
 {
-    // Only Desk-owned drivers are checked. Match the exact payload without
-    // requiring any Desk-specific resources in the audio processor.
-    std::ifstream input(driver,std::ios::binary|std::ios::ate);
-    if (input.tellg()!=LYRA_DRIVER_SIZE) return false;
-    std::vector<unsigned char> bytes(LYRA_DRIVER_SIZE);
-    if (!input.seekg(0).read(reinterpret_cast<char*>(bytes.data()),bytes.size())) return false;
-    unsigned char hash[32];
-    if (BCryptHash(BCRYPT_SHA256_ALG_HANDLE,nullptr,0,bytes.data(),LYRA_DRIVER_SIZE,hash,sizeof hash)<0) return false;
+    struct Entry { const wchar_t* name; DWORD size; const char* sha256; };
+    static constexpr Entry files[] = {
+#include "engine_files.inc"
+    };
+    if (_wcsicmp(driver.filename().c_str(),files[0].name)) return false;
+    const auto dir = driver.parent_path();
     constexpr char hex[] = "0123456789abcdef";
-    const char* expected = LYRA_DRIVER_HASH;
-    for (auto byte : hash)
-        if (*expected++!=hex[byte>>4] || *expected++!=hex[byte&15]) return false;
+    for (const auto& file : files) {
+        std::ifstream input(dir/file.name,std::ios::binary|std::ios::ate);
+        if (input.tellg()!=file.size) return false;
+        BCRYPT_HASH_HANDLE handle = nullptr;
+        if (BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE,&handle,nullptr,0,nullptr,0,0)<0) return false;
+        struct Close { BCRYPT_HASH_HANDLE h; ~Close(){ BCryptDestroyHash(h); } } close{handle};
+        unsigned char buffer[65536], hash[32];
+        input.seekg(0);
+        for (DWORD left=file.size;left;) {
+            const DWORD n = std::min(left,DWORD(sizeof buffer));
+            if (!input.read(reinterpret_cast<char*>(buffer),n) || BCryptHashData(handle,buffer,n,0)<0) return false;
+            left -= n;
+        }
+        if (BCryptFinishHash(handle,hash,sizeof hash,0)<0) return false;
+        const char* expected = file.sha256;
+        for (auto byte : hash)
+            if (*expected++!=hex[byte>>4] || *expected++!=hex[byte&15]) return false;
+    }
     return true;
+}
+
+EngineStatus engineStatus()
+{
+    constexpr wchar_t key[] = L"SOFTWARE\\EqualizerAPO";
+    auto path = [](const wchar_t* key, const wchar_t* name) -> fs::path {
+        wchar_t text[32768];
+        DWORD bytes = sizeof text;
+        if (RegGetValueW(HKEY_LOCAL_MACHINE,key,name,RRF_RT_REG_SZ|RRF_RT_REG_EXPAND_SZ,
+                         nullptr,text,&bytes)!=ERROR_SUCCESS) return {};
+        return text;
+    };
+    const auto folder = path(key,L"InstallPath");
+    if (!folder.is_absolute()) return EngineStatus::Missing;
+    const auto dll = folder/L"EqualizerAPO.dll";
+    for (const auto* guid : {L"{EACD2258-FCAC-4FF4-B36D-419E924A6D79}",L"{EC1CC9CE-FAED-4822-828A-82A81A6F018F}"}) {
+        const auto server = path((std::wstring(L"SOFTWARE\\Classes\\CLSID\\")+guid+L"\\InprocServer32").c_str(),nullptr);
+        if (_wcsicmp(server.c_str(),dll.c_str())) return EngineStatus::Update;
+        const auto apo = std::wstring(L"SOFTWARE\\Classes\\AudioEngine\\AudioProcessingObjects\\")+guid;
+        HKEY registration;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,apo.c_str(),0,KEY_READ,&registration)!=ERROR_SUCCESS)
+            return EngineStatus::Update;
+        RegCloseKey(registration);
+    }
+    DWORD enabled = 0, bytes = sizeof enabled;
+    std::error_code ignored;
+    if (RegGetValueW(HKEY_LOCAL_MACHINE,L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Audio",
+                     L"DisableProtectedAudioDG",RRF_RT_REG_DWORD,nullptr,&enabled,&bytes)!=ERROR_SUCCESS ||
+        enabled!=1 || !fs::is_directory(path(key,L"ConfigPath"),ignored)) return EngineStatus::Update;
+    return roomCapable(dll) ? EngineStatus::Current : EngineStatus::Update;
 }
 
 bool roomUpdateRequired()
 {
-    DWORD owns = 0, bytes = sizeof owns;
-    if (RegGetValueW(HKEY_LOCAL_MACHINE,L"SOFTWARE\\LyraDeskAudio",L"OwnsEngine",RRF_RT_REG_DWORD,
-                     nullptr,&owns,&bytes)!=ERROR_SUCCESS || owns!=1) return false;
-    wchar_t folder[32768];
-    bytes = sizeof folder;
-    if (RegGetValueW(HKEY_LOCAL_MACHINE,L"SOFTWARE\\EqualizerAPO",L"InstallPath",RRF_RT_REG_SZ|RRF_RT_REG_EXPAND_SZ,
-                     nullptr,folder,&bytes)!=ERROR_SUCCESS || !fs::path(folder).is_absolute()) return false;
-    return !roomCapable(fs::path(folder)/L"EqualizerAPO.dll");
+    return engineStatus()==EngineStatus::Update;
 }
 
 bool owned(const std::wstring& guid)
@@ -71,10 +107,14 @@ bool owned(const std::wstring& guid)
     if (!guid.empty()) key += L"\\"+guid;
     HKEY k;
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,key.c_str(),0,KEY_READ,&k)!=ERROR_SUCCESS) return false;
+    if (!guid.empty()) { RegCloseKey(k); return true; }
     DWORD count = 0;
     RegQueryInfoKeyW(k,nullptr,nullptr,nullptr,&count,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr);
+    DWORD ownsEngine = 0, bytes = sizeof ownsEngine;
+    RegGetValueW(k,nullptr,L"OwnsEngine",RRF_RT_REG_DWORD,nullptr,&ownsEngine,&bytes);
+    const bool legacy = RegGetValueW(k,nullptr,L"LegacyBackup",RRF_RT_REG_SZ,nullptr,nullptr,nullptr)==ERROR_SUCCESS;
     RegCloseKey(k);
-    return !guid.empty() || count!=0;
+    return count!=0 || ownsEngine==1 || legacy;
 }
 
 void writeAtomic(const fs::path& path,const std::string& text)
@@ -139,27 +179,27 @@ void restore(const fs::path& dir)
     for (const auto& file : responses) DeleteFileW(file.c_str());
 }
 
-void removeDriver(const fs::path& folder)
+void setupEngine(const fs::path& folder, bool removing)
 {
-    if (!owned()) return;
+    if (removing ? !owned() : engineStatus()==EngineStatus::Current) return;
     const auto exe = folder/L"LyraLive.exe";
     SHELLEXECUTEINFOW request{sizeof request};
     request.fMask = SEE_MASK_NOCLOSEPROCESS|SEE_MASK_NOASYNC;
     request.lpVerb = L"runas";
     request.lpFile = exe.c_str();
-    request.lpParameters = L"--detach-all";
+    request.lpParameters = removing ? L"--detach-all" : L"--ensure-engine";
     request.nShow = SW_SHOWNORMAL;
     if (!ShellExecuteExW(&request)) {
         const auto code = GetLastError();
-        if (code==ERROR_CANCELLED) throw std::runtime_error("Audio removal was cancelled. Desk is still installed.");
-        throw std::system_error(code,std::system_category(),"Could not start LyraLive.exe to remove the audio driver");
+        if (code==ERROR_CANCELLED) throw std::runtime_error("Audio setup was cancelled. No app changes were saved.");
+        throw std::system_error(code,std::system_category(),"Could not start LyraLive.exe for audio setup");
     }
     WaitForSingleObject(request.hProcess,INFINITE);
     DWORD result = 1;
     GetExitCodeProcess(request.hProcess,&result);
     CloseHandle(request.hProcess);
-    if (result==ERROR_CANCELLED) throw std::runtime_error("Audio removal was cancelled. Desk is still installed.");
+    if (result==ERROR_CANCELLED) throw std::runtime_error("Audio setup was cancelled. No app changes were saved.");
     if (result && result!=ERROR_SUCCESS_REBOOT_REQUIRED)
-        throw std::runtime_error("Audio removal failed (LyraLive.exe exit code "+std::to_string(result)+"). Desk is still installed.");
+        throw std::runtime_error("Audio setup failed (LyraLive.exe exit code "+std::to_string(result)+"). No app changes were saved.");
 }
 }

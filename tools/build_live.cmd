@@ -19,5 +19,9 @@ if not defined LYRA_CRT (
 rem Embed the exact release processor and its runtime, never a private Desk build.
 set "LYRA_APO=%ROOT%\build\optimized"
 if not exist "%DIST%" mkdir "%DIST%" || exit /b 1
+if /i "%~2"=="--test" (
+  "%RUSTC%" --edition=2021 --target x86_64-pc-windows-msvc --test "%ROOT%\installer\src\live.rs" -o "%DIST%\live_test.exe" || exit /b 1
+  exit /b 0
+)
 "%RUSTC%" --edition=2021 --target x86_64-pc-windows-msvc -C opt-level=s -C target-feature=+crt-static -C link-arg=/MANIFEST:EMBED -C link-arg=/MANIFESTUAC:level='requireAdministrator' "%ROOT%\installer\src\live.rs" -o "%DIST%\LyraLive.exe"
 exit /b %errorlevel%

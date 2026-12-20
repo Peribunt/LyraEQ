@@ -3,14 +3,15 @@ use std::fs;
 use std::io::{ErrorKind, Write};
 use std::os::windows::fs::MetadataExt;
 
-const DLL: &str = "EqualizerAPO.dll";
-const ROOM_DRIVER: &[u8] = include_bytes!(concat!(env!("LYRA_APO"), "/EqualizerAPO.dll"));
+pub(super) const DLL: &str = "EqualizerAPO.dll";
 const PROTECTION: &str = "DisableProtectedAudioDG";
-const FILES: &[(&str, &[u8])] = &[
-    (DLL, ROOM_DRIVER),
+pub(super) const RUNTIME: &[(&str, &[u8])] = &[
+    (DLL, include_bytes!(concat!(env!("LYRA_APO"), "/EqualizerAPO.dll"))),
     ("fftw3f.dll", include_bytes!(concat!(env!("LYRA_APO"), "/fftw3f.dll"))),
     ("fftw3f_threads.dll", include_bytes!(concat!(env!("LYRA_APO"), "/fftw3f_threads.dll"))),
     ("sndfile.dll", include_bytes!(concat!(env!("LYRA_APO"), "/sndfile.dll"))),
+];
+const PRIVATE_FILES: &[(&str, &[u8])] = &[
     ("License.txt", include_bytes!("../../../src/EqualizerAPO/License.txt")),
     ("msvcp140.dll", include_bytes!(concat!(env!("LYRA_CRT"), "/msvcp140.dll"))),
     ("msvcp140_2.dll", include_bytes!(concat!(env!("LYRA_CRT"), "/msvcp140_2.dll"))),
@@ -29,17 +30,19 @@ extern "system" {
     fn MoveFileExW(source: *const u16, destination: *const u16, flags: u32) -> i32;
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum Change { Install, Remove, Keep, Update }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Change { Install, Remove, Keep, Update, Upgrade, Restore }
 
+#[derive(PartialEq)]
 pub(super) struct Engine {
     root: PathBuf,
     driver: PathBuf,
     config: PathBuf,
     dll: PathBuf,
+    registered: bool,
 }
 
-fn checked_dir(path: &Path) -> Result<(), String> {
+pub(super) fn checked_dir(path: &Path) -> Result<(), String> {
     let meta = fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
     if !meta.is_dir() || meta.file_attributes() & 0x400 != 0 {
         return Err(format!("Expected a regular directory at {}.", path.display()));
@@ -77,47 +80,6 @@ pub(super) fn registered_dll() -> Result<Option<PathBuf>, String> {
     Ok(Some(PathBuf::from(&servers[0])))
 }
 
-// A same-volume rename atomically replaces the DLL. Dropping an uninstalled
-// payload (including a failed service stop) leaves the live driver intact.
-struct StagedDriver(PathBuf);
-
-impl StagedDriver {
-    fn write(dir: &Path) -> Result<Self, String> {
-        let path = dir.join(format!("LyraRoom-{}.tmp", std::process::id()));
-        let mut file = fs::File::create_new(&path).map_err(|e| format!("Create {}: {e}",path.display()))?;
-        let staged = Self(path);
-        let result = file.write_all(ROOM_DRIVER).and_then(|_| file.sync_all());
-        drop(file);
-        result.map_err(|e| format!("Write {}: {e}",staged.0.display()))?;
-        Ok(staged)
-    }
-
-    fn install(self, dll: &Path) -> Result<(), String> {
-        fs::rename(&self.0, dll).map_err(|e| format!("Replace the Desk driver at {}: {e}",dll.display()))
-    }
-}
-
-impl Drop for StagedDriver {
-    fn drop(&mut self) { let _ = fs::remove_file(&self.0); }
-}
-
-#[test]
-fn driver_update_preserves_old_audio_until_commit() {
-    use std::os::windows::fs::OpenOptionsExt;
-    let dir = std::env::temp_dir().join(format!("LyraRoomTest-{}",std::process::id()));
-    fs::create_dir(&dir).unwrap();
-    let dll = dir.join(DLL);
-    fs::write(&dll,b"previous driver").unwrap();
-    let locked = fs::File::options().read(true).share_mode(1).open(&dll).unwrap();
-    assert!(StagedDriver::write(&dir).unwrap().install(&dll).is_err());
-    drop(locked);
-    assert_eq!(fs::read(&dll).unwrap(), b"previous driver");
-    StagedDriver::write(&dir).unwrap().install(&dll).unwrap();
-    assert_eq!(fs::read(&dll).unwrap(), ROOM_DRIVER);
-    fs::remove_file(dll).unwrap();
-    fs::remove_dir(dir).unwrap();
-}
-
 impl Engine {
     pub(super) fn locate() -> Result<Self, String> {
         const CSIDL_PROGRAM_FILES: i32 = 0x26;
@@ -128,67 +90,91 @@ impl Engine {
         let len = path.iter().position(|&c| c == 0).ok_or("Invalid Program Files path")?;
         let root = PathBuf::from(String::from_utf16_lossy(&path[..len])).join("Lyra Desk Audio");
         let driver = root.join("driver");
-        Ok(Self { dll: driver.join(DLL), config: root.join("config"), root, driver })
+        Ok(Self { dll: driver.join(DLL), config: root.join("config"), root, driver, registered: false })
     }
 
-    pub(super) fn check_owned(&self) -> Result<(), String> {
-        let tx = Transaction::begin()?;
-        let owner = tx.read(OWNER)?.ok_or("Desk does not own this audio installation.")?;
-        let key = tx.read(EQUALIZERAPO_KEY)?.ok_or("Missing Equalizer APO registration.")?;
-        if owner.get_dword("OwnsEngine") != Some(1)
-            || registered_dll()?.as_ref() != Some(&self.dll)
-            || key.get_string("InstallPath").map(PathBuf::from).as_ref() != Some(&self.driver)
-            || key.get_string("ConfigPath").map(PathBuf::from).as_ref() != Some(&self.config) {
-            return Err("Desk cannot update a separate Equalizer APO installation.".into());
+    // COM is authoritative. The APO and Studio registrations can point to
+    // different folders; prefer the actual audio engine, not the app.
+    pub(super) fn discover() -> Result<(Self, Change), String> {
+        let mut engine = Self::locate()?;
+        let server = registered_dll()?;
+        engine.registered = server.is_some();
+        let key = registration_key(EQUALIZERAPO_KEY)?;
+        let installed = key.as_ref().and_then(|k| k.get_string("InstallPath")).map(PathBuf::from);
+        let config = key.as_ref().and_then(|k| k.get_string("ConfigPath")).map(PathBuf::from);
+        let candidates = [
+            installed.clone(),
+            Some(engine.root.with_file_name("EqualizerAPO")),
+            Some(engine.driver.clone()),
+            existing_install_path(),
+        ];
+        let dll = server.or_else(|| candidates.into_iter().flatten()
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join(DLL)).find(|path| path.is_file()))
+            .or_else(|| installed.as_ref().filter(|dir| dir.is_absolute() && dir.is_dir()
+                && dir.join("fftw3f.dll").is_file()).map(|dir| dir.join(DLL)));
+        let Some(dll) = dll else {
+            if let Some(path) = config.filter(|dir| dir.is_absolute() && dir.is_dir()) {
+                engine.config = path;
+            }
+            return Ok((engine, Change::Install));
+        };
+        if !dll.is_absolute() || !dll.file_name().is_some_and(|n| n.eq_ignore_ascii_case(std::ffi::OsStr::new(DLL))) {
+            return Err(format!("Unexpected Equalizer APO server: {}", dll.display()));
         }
-        checked_dir(&self.root)?;
-        checked_dir(&self.driver)?;
-        let meta = fs::symlink_metadata(&self.dll).map_err(|e| format!("Inspect {}: {e}",self.dll.display()))?;
-        if !meta.is_file() || meta.file_attributes() & 0x400 != 0 {
-            return Err("Invalid audio driver path.".into());
+        let desk = dll.as_os_str().eq_ignore_ascii_case(engine.dll.as_os_str());
+        engine.driver = dll.parent().unwrap().to_path_buf();
+        engine.dll = dll;
+        if desk { checked_dir(&engine.root)?; }
+        engine.config = match &config {
+            Some(path) if path.is_absolute() => path.clone(),
+            Some(path) if !path.as_os_str().is_empty() => return Err("Invalid Equalizer APO configuration path.".into()),
+            _ if desk => engine.config,
+            _ => engine.driver.join("config"),
+        };
+        let mut change = files::inspect(&engine.driver, desk)?;
+        if change == Change::Keep && (!engine.registered || installed.as_deref() != Some(&engine.driver)
+            || config.as_ref() != Some(&engine.config) || !engine.config.is_dir()
+            || registration_key(AUDIO_KEY)?.and_then(|key| key.get_dword(PROTECTION)) != Some(1)) {
+            change = Change::Update;
         }
-        Ok(())
+        Ok((engine, change))
     }
 
-    pub(super) fn update_room(&self) -> Result<i32, String> {
-        let staged = StagedDriver::write(&self.driver)?;
-        audio::with_stopped_audio(|| {
-            self.check_owned()?;
-            staged.install(&self.dll)
-        })
-    }
+    pub(super) fn directory(&self) -> &Path { &self.driver }
 
     fn check_new_install(tx: &Transaction) -> Result<(), String> {
-        if tx.read(OWNER)?.is_some() || tx.read(EQUALIZERAPO_KEY)?.is_some()
-            || existing_install_path().is_some() || endpoints::any_users(tx)? {
+        if tx.read(OWNER)?.is_some() || endpoints::any_users(tx)? {
             return Err("Existing Equalizer APO settings found without a registered engine. Repair or remove that installation first.".into());
         }
         Ok(())
     }
 
-    fn configure_engine(&self, tx: &Transaction, installing: bool) -> Result<(), String> {
-        if !installing {
-            let server = registered_dll()?.ok_or("Equalizer APO registration changed. Please retry.")?;
-            let config = config_path_from_registry().ok_or("The existing Equalizer APO has no ConfigPath.")?;
-            if !server.is_absolute() || !server.is_file() || !config.is_absolute() || !config.is_dir() {
-                return Err(format!("The existing Equalizer APO paths are missing or invalid. Repair that installation first.\nDriver: {}\nConfiguration: {}",server.display(),config.display()));
-            }
-            if tx.read(AUDIO_KEY)?.and_then(|key| key.get_dword(PROTECTION)) != Some(1) {
-                return Err("The existing Equalizer APO installation has not enabled audio processing. Repair it in Device Selector first.".into());
-            }
+    fn configure_engine(&self, tx: &Transaction, plan: Change, backup: Option<&Path>) -> Result<(), String> {
+        if registered_dll()?.as_ref() != Some(&self.dll) {
+            return Err("Equalizer APO registration changed. Please retry.".into());
+        }
+        if plan == Change::Install { Self::check_new_install(tx)?; }
+        if plan == Change::Keep {
             tx.create(OWNER)?;
             return Ok(());
         }
-        Self::check_new_install(tx)?;
-        let owner = tx.new_key(OWNER)?;
-        let engine = tx.new_key(EQUALIZERAPO_KEY)?;
+        let (engine, created) = tx.create(EQUALIZERAPO_KEY)?;
         engine.set_string("InstallPath", &self.driver.to_string_lossy())?;
         engine.set_string("ConfigPath", &self.config.to_string_lossy())?;
-        engine.set_string("EnableTrace", "false")?;
-        owner.set_dword("OwnsEngine", 1)?;
+        if created { engine.set_string("EnableTrace", "false")?; }
         let (audio, _) = tx.create(AUDIO_KEY)?;
-        owner.replace(PROTECTION, &audio.try_raw_value(PROTECTION)?)?;
-        audio.set_dword(PROTECTION, 1)?;
+        if plan == Change::Install {
+            let owner = tx.new_key(OWNER)?;
+            owner.set_dword("OwnsEngine", 1)?;
+            owner.replace(PROTECTION, &audio.try_raw_value(PROTECTION)?)?;
+        }
+        if let Some(path) = backup {
+            let (owner, _) = tx.create(OWNER)?;
+            owner.set_string("LegacyBackup", &path.to_string_lossy())?;
+            owner.set_string("LegacyEngine", &self.driver.to_string_lossy())?;
+        }
+        if audio.get_dword(PROTECTION) != Some(1) { audio.set_dword(PROTECTION, 1)?; }
         Ok(())
     }
 
@@ -227,6 +213,23 @@ impl Engine {
             Err(e) if e.kind() == ErrorKind::AlreadyExists => checked_dir(&self.root)?,
             Err(e) => return Err(format!("{}: {e}", self.root.display())),
         }
+        self.prepare_config()?;
+        fs::create_dir(&self.driver).map_err(|e| format!("{}: {e}", self.driver.display()))?;
+        for &(name, bytes) in RUNTIME.iter().chain(PRIVATE_FILES) {
+            let file = self.driver.join(name);
+            if let Err(e) = fs::File::create_new(&file).and_then(|mut f| f.write_all(bytes)) {
+                self.remove_files();
+                return Err(format!("{}: {e}", file.display()));
+            }
+        }
+        if !matches!(files::inspect(&self.driver, true), Ok(Change::Keep)) {
+            self.remove_files();
+            return Err(format!("Could not verify the new engine at {}.", self.driver.display()));
+        }
+        Ok(())
+    }
+
+    fn prepare_config(&self) -> Result<(), String> {
         // Only provision a new config directory. Never recursively re-ACL,
         // overwrite, or delete settings left by an earlier Desk installation.
         match fs::create_dir(&self.config) {
@@ -250,21 +253,13 @@ impl Engine {
             Err(e) if e.kind() == ErrorKind::AlreadyExists => checked_dir(&self.config)?,
             Err(e) => return Err(format!("{}: {e}", self.config.display())),
         }
-        fs::create_dir(&self.driver).map_err(|e| format!("{}: {e}", self.driver.display()))?;
-        for &(name, bytes) in FILES {
-            let file = self.driver.join(name);
-            if let Err(e) = fs::File::create_new(&file).and_then(|mut f| f.write_all(bytes)) {
-                self.remove_files();
-                return Err(format!("{}: {e}", file.display()));
-            }
-        }
         Ok(())
     }
 
     fn remove_files(&self) -> bool {
         const DELAY_UNTIL_REBOOT: u32 = 4;
         let mut reboot = false;
-        for &(name, _) in FILES {
+        for &(name, _) in RUNTIME.iter().chain(PRIVATE_FILES) {
             let file = self.driver.join(name);
             if let Err(e) = fs::remove_file(&file) {
                 if e.kind() == ErrorKind::NotFound { continue; }
@@ -314,42 +309,87 @@ impl Engine {
         Ok(())
     }
 
-    pub(super) fn enable(&self, device: &AudioDevice, plan: Change) -> Result<i32, String> {
+    pub(super) fn enable(&self, device: Option<&AudioDevice>, plan: Change) -> Result<i32, String> {
+        if plan == Change::Keep && device.is_none() { return Ok(0); }
+        let (current, action) = Self::discover()?;
+        if current != *self || action != plan {
+            return Err("The Equalizer APO installation changed during confirmation. Please retry.".into());
+        }
+        let backup = if plan == Change::Upgrade { Some(files::backup(&self.driver)?) } else { None };
         let installing = plan == Change::Install;
         if installing {
-            // Reject conflicting settings before provisioning files. Recheck in
-            // the final transaction so a concurrent installation cannot be lost.
             Self::check_new_install(&Transaction::begin()?)?;
             self.stage()?;
+        } else if plan != Change::Keep {
+            self.prepare_config()?;
         }
         let mut remove_files = installing;
         let result = audio::with_stopped_audio(|| {
-            // Audiosrv shutdown and APO registration can write to the same
-            // registry tree. Don't enlist endpoints until both have finished.
             let commit = || Transaction::update_output(|tx| {
-                self.configure_engine(tx, installing)
-                    .map_err(|error| format!("Prepare Equalizer APO for {}:\n{error}",device.name))?;
-                endpoints::attach(tx, device)
-                    .map_err(|error| format!("Configure {}:\n{error}",device.name))
+                self.configure_engine(tx, plan, backup.as_deref())?;
+                if let Some(device) = device {
+                    endpoints::attach(tx, device)
+                        .map_err(|error| format!("Configure {}:\\n{error}", device.name))?;
+                }
+                Ok(())
             });
-            if installing { self.change_registration(true, &mut remove_files, commit) }
-            else { commit() }
+            let mut register = || {
+                if self.registered { commit() }
+                else { self.change_registration(true, &mut remove_files, commit) }
+            };
+            if installing || plan == Change::Keep {
+                register()
+            } else {
+                files::publish(&self.driver, None, register)
+            }
         });
-        if remove_files { self.remove_files(); }
+        if installing && remove_files { self.remove_files(); }
+        if let Some(path) = backup {
+            if result.is_ok() {
+                message_box(TITLE, &format!("Equalizer APO upgraded. The original installation was backed up to:\n{}", path.display()), false);
+            } else {
+                return result.map_err(|e| format!("{e}\nOriginal Equalizer APO backup: {}", path.display()));
+            }
+        }
         result
     }
 
-    pub(super) fn disable(&self, detach: impl FnOnce(&Transaction) -> Result<Change, String>) -> Result<i32, String> {
+    pub(super) fn disable(&self, restore: Option<&(PathBuf, PathBuf)>, detach: impl FnOnce(&Transaction) -> Result<Change, String>) -> Result<i32, String> {
         let mut remove_files = false;
         let result = audio::with_stopped_audio(|| {
             let tx = Transaction::begin()?;
-            if detach(&tx)? == Change::Remove {
+            let change = detach(&tx)?;
+            if let Some((driver, backup)) = restore {
+                if registered_dll()? != Some(driver.join(DLL)) || files::inspect(driver, false)? != Change::Keep {
+                    tx.commit()?;
+                    show_warning(TITLE, &format!("Another installation changed Equalizer APO. Its files were left in place. Original backup:\n{}", backup.display()));
+                    return Ok(());
+                }
+                files::publish(driver, Some(backup), || tx.commit())
+            } else if change == Change::Remove {
                 self.change_registration(false, &mut remove_files, || tx.commit())
-            } else {
-                tx.commit()
-            }
+            } else { tx.commit() }
         });
         if remove_files && self.remove_files() { return result.map(|_| 3010); }
         result
     }
+}
+
+#[test]
+fn stage_private_engine_without_attaching_a_device() {
+    let root = std::env::temp_dir().join(format!("LyraFresh-{}", std::process::id()));
+    let driver = root.join("driver");
+    let engine = Engine { config: root.join("config"), dll: driver.join(DLL), root, driver, registered: false };
+    fs::create_dir(&engine.root).unwrap();
+    engine.stage().unwrap();
+    assert_eq!(files::inspect(&engine.driver, true).unwrap(), Change::Keep);
+    for &(name, bytes) in RUNTIME.iter().chain(PRIVATE_FILES) {
+        assert_eq!(fs::read(engine.driver.join(name)).unwrap(), bytes);
+    }
+    assert!(engine.config.join("config.txt").is_file());
+    assert_eq!(engine.enable(None, Change::Keep).unwrap(), 0);
+    assert!(!engine.remove_files());
+    assert!(!engine.driver.exists());
+    assert!(engine.config.join("config.txt").is_file());
+    fs::remove_dir_all(engine.root).unwrap();
 }

@@ -17,13 +17,16 @@ see [Desk controls](../README.md#lyra-desk-controls) and the
   to attach Equalizer APO. Device changes and driver removal require elevation
   and restart Windows Audio and its running dependent services. Finish calls
   and recordings first.
-- After updating from an earlier Desk release, open **Room**. If prompted,
-  select **Update audio…** to replace the Desk-owned driver. The app installer
-  alone does not replace a running audio driver. Separate Equalizer APO
-  installations are not modified by this action.
+- Setup checks the active Equalizer APO, FFTW, FFTW threads and sndfile DLLs
+  against the bundled versions. A match needs no audio restart. When missing,
+  the engine is installed in `%ProgramFiles%\Lyra Desk Audio`. An existing
+  engine is updated in place, with a sibling backup before upgrading a
+  non-Lyra installation. The **Update audio…** command uses the same check.
 - Uninstall from Windows Settings → Apps → Installed apps → Lyra Desk.
   Saved presets in `Documents\Lyra EQ` and the session in `%LOCALAPPDATA%\Lyra EQ`
-  are retained.
+  are retained. Desk restores the original engine from its legacy backup
+  without overwriting your current configuration. A private Desk engine is
+  removed only when no other devices or applications have adopted it.
 
 ## Updating from Studio
 
