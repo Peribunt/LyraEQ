@@ -60,6 +60,7 @@ namespace {
 using View = std::string_view;
 
 float gainLimit(float db) { return std::clamp(db, -60.f, 60.f); }
+float preampLimit(float db) { return std::clamp(db, -30.f, 30.f); }
 float hzLimit(float hz) { return std::clamp(hz, 1.f, 20000.f); }
 float qLimit(float q) { return std::clamp(q, .01f, 100.f); }
 
@@ -313,7 +314,7 @@ Equalizer parsePeace(View text)
         std::string value = upper(trim(line));
         std::replace(value.begin(), value.end(), ',', '.');
         if (section == "GENERAL") {
-            if (key == "PREAMP") eq.output = gainLimit(number(value).value_or(0));
+            if (key == "PREAMP") eq.output = preampLimit(number(value).value_or(0));
             if (key == "GRAPHICEQ") eq.clamped = flag(value);
             continue;
         }
@@ -474,7 +475,7 @@ struct CurveReader {
             eq.clamped = true;
         }
         if (eq.bands.empty() && !hasPreamp) throw std::runtime_error("No EQ curve or preamp found");
-        eq.output = static_cast<float>(std::clamp(preamp, -60., 60.));
+        eq.output = static_cast<float>(std::clamp(preamp, -30., 30.));
         return std::move(eq);
     }
 };

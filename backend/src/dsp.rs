@@ -11,6 +11,7 @@ pub const FILTER_TYPES: [&str; 8] = ["PK", "LSC", "HSC", "LPQ", "HPQ", "BP", "NO
 pub const MIN_FREQUENCY: f64 = 1.0;
 pub const MAX_FREQUENCY: f64 = 20000.0;
 pub const MAX_GAIN: f64 = 60.0;
+pub const MAX_PREAMP: f64 = 30.0;
 pub const MIN_Q: f64 = 0.01;
 pub const MAX_Q: f64 = 100.0;
 pub const DEFAULT_SAMPLE_RATE: f64 = 48000.0;
@@ -294,7 +295,7 @@ impl EqState {
         };
         EqState {
             version: 1,
-            preamp: clamp(value_f64(source.get("preamp"), 0.0), -MAX_GAIN, MAX_GAIN),
+            preamp: clamp(value_f64(source.get("preamp"), 0.0), -MAX_PREAMP, MAX_PREAMP),
             bypass: matches!(source.get("bypass"), Some(Value::Bool(true))),
             range,
             bands,
@@ -1094,7 +1095,7 @@ fn parse_apo_text(text: &str) -> Result<EqImportResult, String> {
     }
     let state = EqState {
         version: 1,
-        preamp: clamp(preamp, -MAX_GAIN, MAX_GAIN),
+        preamp: clamp(preamp, -MAX_PREAMP, MAX_PREAMP),
         bypass: false,
         range: 12,
         bands,
@@ -1231,7 +1232,7 @@ fn parse_peace_text(text: &str) -> Result<EqImportResult, String> {
     };
     let state = EqState {
         version: 1,
-        preamp: clamp(preamp, -MAX_GAIN, MAX_GAIN),
+        preamp: clamp(preamp, -MAX_PREAMP, MAX_PREAMP),
         bypass: false,
         range: 12,
         bands,
@@ -1400,7 +1401,7 @@ mod tests {
             ]
         });
         let state = EqState::normalize_from_value(&raw);
-        assert_eq!(state.preamp, 60.0);
+        assert_eq!(state.preamp, 30.0);
         assert_eq!(state.range, 12);
         assert_eq!(state.bands[0].kind, "PK");
         assert_eq!(state.bands[0].frequency, 1.0);

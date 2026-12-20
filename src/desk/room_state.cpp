@@ -206,7 +206,8 @@ Range Desk::range(C id) const
     switch (id) {
     case C::Frequency: return {1,maxHz(),1,L"%.0f Hz",true};
     case C::Quality: return {.01f,100,.01f,L"%.2f",true};
-    case C::Gain: case C::Output: return {-60,60,.1f,L"%+.3f dB"};
+    case C::Gain: return {-60,60,.1f,L"%+.3f dB"};
+    case C::Output: return {-30,30,.1f,L"%+.3f dB"};
     case C::InputGain: return {-60,12,.5f,L"%+.1f dB"};
     case C::RoomPreamp: return {-60,0,.1f,L"%.1f dB"};
     case C::Lowpass: return {40,200,1,L"%.0f Hz"};

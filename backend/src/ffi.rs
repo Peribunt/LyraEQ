@@ -1389,7 +1389,7 @@ mod tests {
         let default_eq = call_backend("eq.default", Value::Null);
         assert_eq!(default_eq["ok"], true);
         let normalized = call_backend("eq.normalize", json!({ "preamp": 999.0 }));
-        assert_eq!(normalized["result"]["preamp"], 60.0);
+        assert_eq!(normalized["result"]["preamp"], 30.0);
         let config = call_backend(
             "eq.generate_config",
             json!({ "preamp": -2.0, "bands": [] }),

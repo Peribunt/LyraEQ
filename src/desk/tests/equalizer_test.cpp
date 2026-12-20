@@ -65,6 +65,9 @@ int main()
     assert(peace.output == -2.5f && peace.bands.size() == 2 && !peace.bands[1].on);
     assert(peace.bands[0].db == 60 && peace.bands[0].q == .01f);
     assert(shapes[peace.bands[0].shape].type == BiQuad::HIGH_SHELF);
+    assert(Equalizer::parse("Preamp: 99 dB\nFilter: ON PK Fc 100 Hz Gain 3 dB Q 1\n").output == 30.f);
+    assert(Equalizer::parse("Preamp: -99 dB\nFilter: ON PK Fc 100 Hz Gain 3 dB Q 1\n").output == -30.f);
+    assert(Equalizer::parse("[General]\nPreAmp=99\n[Frequencies2]\nFrequency3=360\n").output == 30.f);
 
     bool rejected = false;
     try { Equalizer::parse("Channel: L `expression`\nFilter: ON PK Fc 120 Hz Gain 3 dB Q 1\n"); }

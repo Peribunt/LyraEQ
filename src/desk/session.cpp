@@ -49,7 +49,7 @@ JsonObject legacy(const fs::path& file)
 Equalizer oldCurve(const JsonObject& obj)
 {
     Equalizer eq;
-    eq.output = float(std::clamp(obj.GetNamedNumber(L"preamp",0.),-60.,60.));
+    eq.output = float(std::clamp(obj.GetNamedNumber(L"preamp",0.),-30.,30.));
     int scale = int(obj.GetNamedNumber(L"range",12.));
     if (scale==24 || scale==48) eq.range = scale;
     auto mode = obj.GetNamedString(L"curve_mode",obj.GetNamedString(L"curveMode",L""));
