@@ -488,28 +488,38 @@ void checkEffects(Circuit& circuit,const fs::path& dir,const Endpoint& output,co
     effects.crossfeed = CrossfeedFilter::ChuMoy;
     effects.crossfeedChannels = 0;
     text = chain(effects);
+    require(text.find("Copy: L=0.5*L+0.5*R R=0.5*L+0.5*R\r\n")!=std::string::npos &&
+            text.find("Copy: L2=")==std::string::npos && text.find("Filter: ON LP")==std::string::npos,
+            "Mono crossfeed channels did not produce true mono");
+
+    effects.crossfeedChannels = 50;
+    text = chain(effects);
     const auto crossStart = text.find("Channel: L R\r\n");
     require(crossStart!=std::string::npos &&
-            text.find("Copy: L2=-6dB*L R2=-6dB*R\r\n")!=std::string::npos &&
+            text.find("Copy: L2=L R2=R\r\n")!=std::string::npos &&
             text.find("Filter: ON LP Fc 700 Hz\r\n")!=std::string::npos &&
             text.find("Delay: 0.26 ms\r\n")!=std::string::npos &&
-            text.find("Copy: L=L+R2 R=R+L2\r\n")!=std::string::npos &&
+            text.find("Copy: L=0.625*L+0.125*R+0.125297*R2 R=0.625*R+0.125*L+0.125297*L2\r\n")!=std::string::npos &&
             crossStart<text.find("Fc 1300 Hz"), "Chu Moy crossfeed before EQ was not generated");
 
     effects.order = EffectOrder::After;
     effects.crossfeed = CrossfeedFilter::JanMeier;
     text = chain(effects);
-    require(text.find("Copy: L2=-9.5dB*L R2=-9.5dB*R\r\n")!=std::string::npos &&
+    require(text.find("Copy: L2=L R2=R\r\n")!=std::string::npos &&
             text.find("Filter: ON LP Fc 650 Hz\r\n")!=std::string::npos &&
             text.find("Delay: 0.32 ms\r\n")!=std::string::npos &&
-            text.find("Copy: L2=")>text.find("Fc 1300 Hz"), "Jan Meier crossfeed after EQ was not generated");
+            text.find("Copy: L2=L R2=R\r\n")>text.find("Fc 1300 Hz"), "Jan Meier crossfeed after EQ was not generated");
 
     effects.crossfeedChannels = 100;
-    require(chain(effects).find("Copy: L2=")==std::string::npos,
+    text = chain(effects);
+    require(text.find("Copy: L2=")==std::string::npos &&
+            text.find("Copy: L=0.5*L+0.5*R R=0.5*L+0.5*R\r\n")==std::string::npos,
             "Stereo crossfeed channels still generated a crossfeed path");
     effects.crossfeed = CrossfeedFilter::Off;
     effects.crossfeedChannels = 0;
-    require(chain(effects).find("Copy: L2=")==std::string::npos,
+    text = chain(effects);
+    require(text.find("Copy: L2=")==std::string::npos &&
+            text.find("Copy: L=0.5*L+0.5*R R=0.5*L+0.5*R\r\n")==std::string::npos,
             "Disabled crossfeed still generated a crossfeed path");
 
     Effects saved;

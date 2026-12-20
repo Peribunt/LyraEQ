@@ -233,18 +233,21 @@ std::string crossfeedConfig(const Effects& effects)
     } else {
         cutoff = 650; feedDb = 9.5; delayMs = .32;
     }
-    const float amount = std::clamp((100.f-effects.crossfeedChannels)/100.f,0.f,1.f);
-    if (amount<=.0001f) return {};
+    const double mono = std::clamp((100.-effects.crossfeedChannels)/100.,0.,1.);
+    if (mono<=.0001) return {};
+    if (mono>=.9999)
+        return "Copy: L=0.5*L+0.5*R R=0.5*L+0.5*R\r\nChannel: all\r\n";
     const double feedLinear = std::pow(10.,-feedDb/20.);
-    const double gainDb = -feedDb+20.*std::log10(amount);
-    const double preampDb = -20.*std::log10(1.+amount*feedLinear);
+    const double direct = 1.-mono+.5*mono*mono;
+    const double opposite = .5*mono*mono;
+    const double filtered = mono*(1.-mono)*feedLinear;
     std::string out = "Channel: L R\r\n";
-    out += "Preamp: "+effectNumber(preampDb)+" dB\r\n";
-    out += "Copy: L2="+effectNumber(gainDb)+"dB*L R2="+effectNumber(gainDb)+"dB*R\r\n";
+    out += "Copy: L2=L R2=R\r\n";
     out += "Channel: L2 R2\r\n";
     out += "Filter: ON LP Fc "+effectNumber(cutoff)+" Hz\r\n";
     out += "Delay: "+effectNumber(delayMs)+" ms\r\n";
-    out += "Copy: L=L+R2 R=R+L2\r\n";
+    out += "Copy: L="+effectNumber(direct)+"*L+"+effectNumber(opposite)+"*R+"+effectNumber(filtered)+"*R2"
+         +" R="+effectNumber(direct)+"*R+"+effectNumber(opposite)+"*L+"+effectNumber(filtered)+"*L2\r\n";
     out += "Channel: L R\r\n";
     out += "Channel: all\r\n";
     return out;

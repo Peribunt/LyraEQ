@@ -78,6 +78,6 @@ void Desk::effectsPanel()
     canvas.text(L"Mono",box(crossfeedCard.left+pad,y,110,22),12,enabled?soft:muted,500);
     canvas.text(L"Stereo",box(crossfeedCard.right-pad-110,y,110,22),12,enabled?soft:muted,500,2);
     y += 30;
-    canvas.text(L"Mono uses maximum crossfeed; Stereo leaves channels separate.",
+    canvas.text(L"Mono sums both channels equally; Stereo leaves channels separate.",
                 box(crossfeedCard.left+pad,y,crossWidth,24),12,muted);
 }

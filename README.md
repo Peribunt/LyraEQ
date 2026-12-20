@@ -148,8 +148,8 @@ See [ui.h](src/ui/include/ui/ui.h) and the [interactive gallery](src/ui/examples
 
 - **Effect order:** **Before EQ** or **After EQ** places the crossfeed stage relative to the main equalizer.
 - **Reverse channels:** **Off**, **Before EQ** or **After EQ** swaps left and right with Equalizer APO `Copy` routing.
-- **Crossfeed filter:** **Off**, **Chu Moy** (700 Hz, −6 dB feed, 0.26 ms delay) or **Jan Meier** (650 Hz, −9.5 dB feed, 0.32 ms delay). Crossfeed uses filtered, delayed copies of the opposite channel with preamp headroom compensation.
-- **Crossfeed channels:** drag from **Mono** (maximum crossfeed) to **Stereo** (channels separate). The setting is saved with the Desk session.
+- **Crossfeed filter:** **Off**, **Chu Moy** (700 Hz, −6 dB feed, 0.26 ms delay) or **Jan Meier** (650 Hz, −9.5 dB feed, 0.32 ms delay). Intermediate slider positions blend filtered, delayed copies of the opposite channel with the direct signal.
+- **Crossfeed channels:** drag from **Mono** (true mono sum, `0.5·L + 0.5·R` on both channels) to **Stereo** (zero crossfeed, channels unchanged). The setting is saved with the Desk session.
 
 ### Room controls reference
 
