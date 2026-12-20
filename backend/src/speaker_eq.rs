@@ -9,20 +9,33 @@
 
 use crate::dsp::{response_at, Band};
 use crate::headphone_eq::{
-    fnv1a64, http_get_text, percent_encode_segment, HeadphoneCorrection, HeadphoneCurve,
+    fnv1a64, http_download_file, http_get_bytes_with_auth, http_get_text,
+    http_get_text_with_auth, percent_encode_segment, HeadphoneCorrection, HeadphoneCurve,
     HeadphoneEntry, WooferConfig,
 };
 use crate::room_audio;
 use crate::room_data::RoomState;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::env;
 use std::fs;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const CATALOG_URL: &str = "https://www.spinorama.org/json/metadata.json";
-const SPEAKERS_BASE_URL: &str = "https://www.spinorama.org/speakers/";
-const GRAPH_FILE: &str = "On Axis.json";
+const API_BASE_URL: &str = "https://api.spinorama.org/v1";
+const DEMO_API_BASE_URL: &str = "https://api.spinorama.org/demo/v1";
+const MIRROR_MEASUREMENTS_BASE_URL: &str =
+    "https://raw.githubusercontent.com/alankila/spinorama-html/main/measurements";
+const OVSKA_MEASUREMENTS_BASE_URL: &str =
+    "https://raw.githubusercontent.com/ovska/spin/claude/spin-loudspeaker-viewer-10ffhm/public/data";
+const API_KEY_FILE: &str = "spinorama-api-key.txt";
+const API_KEY_ENV: &str = "SPINORAMA_API_KEY";
+const GRAPH_MEASUREMENT: &str = "On Axis";
 const GRAPH_NAMES: [&str; 3] = ["On Axis", "Listening Window", "Estimated In-Room Response"];
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const FIT_SAMPLE_RATE: f64 = 48000.0;
 const BAND_Q: f64 = 4.3;
 const MAX_CORRECTION_DB: f64 = 18.0;
@@ -145,24 +158,59 @@ fn is_high_quality(measurement: &Value) -> bool {
         .unwrap_or(false)
 }
 
+fn speaker_curve_api_url(base: &str, entry: &SpeakerEntry) -> String {
+    format!(
+        "{}/speaker/{}/version/{}/measurements/{}?measurement_format=json",
+        base,
+        percent_encode_segment(&entry.name),
+        percent_encode_segment(&entry.measurement),
+        percent_encode_segment(GRAPH_MEASUREMENT)
+    )
+}
+
 /// URL of the measured on-axis graph for a Spinorama speaker entry.
 pub fn speaker_curve_url(entry: &SpeakerEntry) -> String {
-    let name = format!(
-        "{} {}",
-        sanitize_filename(&entry.brand),
-        sanitize_filename(&entry.model)
-    );
-    let origin = entry
-        .origin
-        .strip_prefix("Vendors-")
-        .unwrap_or(&entry.origin);
+    speaker_curve_api_url(API_BASE_URL, entry)
+}
+
+/// Demo API URL used when no personal Spinorama API key is configured.
+pub fn speaker_curve_demo_url(entry: &SpeakerEntry) -> String {
+    speaker_curve_api_url(DEMO_API_BASE_URL, entry)
+}
+
+/// Public Spinorama build mirror containing the raw measurement ZIP archive.
+pub fn speaker_curve_mirror_url(entry: &SpeakerEntry) -> String {
     format!(
-        "{}{}/{}/{}/{}",
-        SPEAKERS_BASE_URL,
-        percent_encode_segment(&name),
-        percent_encode_segment(origin),
-        percent_encode_segment(&entry.measurement),
-        percent_encode_segment(GRAPH_FILE)
+        "{}/{}/{}.zip",
+        MIRROR_MEASUREMENTS_BASE_URL,
+        percent_encode_segment(&entry.name),
+        percent_encode_segment(&entry.measurement)
+    )
+}
+
+fn ovska_slug(name: &str) -> String {
+    let mut slug = String::with_capacity(name.len());
+    let mut pending_dash = false;
+    for character in name.chars() {
+        if character.is_ascii_alphanumeric() {
+            if pending_dash && !slug.is_empty() {
+                slug.push('-');
+            }
+            pending_dash = false;
+            slug.push(character.to_ascii_lowercase());
+        } else {
+            pending_dash = true;
+        }
+    }
+    slug
+}
+
+/// Public Spinorama build mirror containing compact `.spb` speaker curves.
+pub fn speaker_curve_ovska_url(entry: &SpeakerEntry) -> String {
+    format!(
+        "{}/{}.spb",
+        OVSKA_MEASUREMENTS_BASE_URL,
+        percent_encode_segment(&ovska_slug(&entry.name))
     )
 }
 
@@ -365,10 +413,30 @@ fn decode_plotly_array(value: Option<&Value>) -> Result<Vec<f64>, String> {
     Err("graph trace array had no bdata or data field".to_string())
 }
 
+fn normalize_graph_value(text: &str) -> Result<Value, String> {
+    let mut value: Value =
+        serde_json::from_str(text).map_err(|error| format!("parse speaker graph JSON: {}", error))?;
+    for _ in 0..4 {
+        if let Some(error) = value.get("error").and_then(Value::as_str) {
+            return Err(format!("Spinorama API error: {}", error));
+        }
+        if value.get("data").and_then(Value::as_array).is_some() {
+            return Ok(value);
+        }
+        value = if let Some(inner) = value.as_str() {
+            serde_json::from_str(inner).map_err(|error| format!("parse speaker graph JSON: {}", error))?
+        } else if let Some(first) = value.as_array().and_then(|array| array.first()) {
+            first.clone()
+        } else {
+            return Err("speaker graph JSON has no data traces".to_string());
+        };
+    }
+    Err("speaker graph JSON nesting is too deep".to_string())
+}
+
 /// Decode the Spinorama Plotly graph JSON into an on-axis FR curve.
 pub fn parse_graph_curve(text: &str) -> Result<(Vec<f64>, Vec<f64>), String> {
-    let root: Value =
-        serde_json::from_str(text).map_err(|error| format!("parse speaker graph JSON: {}", error))?;
+    let root = normalize_graph_value(text)?;
     let traces = root
         .get("data")
         .and_then(Value::as_array)
@@ -399,6 +467,10 @@ pub fn parse_graph_curve(text: &str) -> Result<(Vec<f64>, Vec<f64>), String> {
             pairs.push((frequency, level));
         }
     }
+    finish_curve_pairs(pairs)
+}
+
+fn finish_curve_pairs(mut pairs: Vec<(f64, f64)>) -> Result<(Vec<f64>, Vec<f64>), String> {
     pairs.sort_by(|left, right| left.0.total_cmp(&right.0));
     let mut frequencies: Vec<f64> = Vec::new();
     let mut levels: Vec<f64> = Vec::new();
@@ -417,10 +489,315 @@ pub fn parse_graph_curve(text: &str) -> Result<(Vec<f64>, Vec<f64>), String> {
     Ok((frequencies, levels))
 }
 
+fn parse_measurement_number(text: &str) -> Option<f64> {
+    let normalized = text.trim().trim_matches('"').replace(',', "");
+    normalized.parse::<f64>().ok()
+}
+
+fn parse_on_axis_columns(text: &str) -> Result<(Vec<f64>, Vec<f64>), String> {
+    let mut pairs: Vec<(f64, f64)> = Vec::new();
+    for line in text.lines() {
+        let mut fields = line.split('\t');
+        let Some(frequency_text) = fields.next() else {
+            continue;
+        };
+        let Some(level_text) = fields.next() else {
+            continue;
+        };
+        let Some(frequency) = parse_measurement_number(frequency_text) else {
+            continue;
+        };
+        let Some(level) = parse_measurement_number(level_text) else {
+            continue;
+        };
+        if frequency.is_finite()
+            && level.is_finite()
+            && (20.0..=20000.0).contains(&frequency)
+        {
+            pairs.push((frequency, level));
+        }
+    }
+    finish_curve_pairs(pairs)
+}
+
+fn parse_whitespace_on_axis(text: &str) -> Result<(Vec<f64>, Vec<f64>), String> {
+    let mut pairs: Vec<(f64, f64)> = Vec::new();
+    for line in text.lines() {
+        let mut fields = line.split_whitespace();
+        let Some(frequency_text) = fields.next() else {
+            continue;
+        };
+        let Some(level_text) = fields.next() else {
+            continue;
+        };
+        let Some(frequency) = parse_measurement_number(frequency_text) else {
+            continue;
+        };
+        let Some(level) = parse_measurement_number(level_text) else {
+            continue;
+        };
+        if frequency.is_finite()
+            && level.is_finite()
+            && (20.0..=20000.0).contains(&frequency)
+        {
+            pairs.push((frequency, level));
+        }
+    }
+    finish_curve_pairs(pairs)
+}
+
+fn resolve_spb_array(
+    value: &Value,
+    lengths: &[usize],
+    offsets: &[usize],
+    payload: &[u8],
+) -> Result<Vec<f64>, String> {
+    if let Some(index) = value.get("$f32").and_then(Value::as_u64) {
+        let index = index as usize;
+        let length = *lengths
+            .get(index)
+            .ok_or_else(|| "Spinorama .spb array index was out of range.".to_string())?;
+        let offset = *offsets
+            .get(index)
+            .ok_or_else(|| "Spinorama .spb array offset was out of range.".to_string())?;
+        let start = offset
+            .checked_mul(4)
+            .ok_or_else(|| "Spinorama .spb array offset overflowed.".to_string())?;
+        let end = start
+            .checked_add(
+                length
+                    .checked_mul(4)
+                    .ok_or_else(|| "Spinorama .spb array length overflowed.".to_string())?,
+            )
+            .ok_or_else(|| "Spinorama .spb array end overflowed.".to_string())?;
+        let slice = payload
+            .get(start..end)
+            .ok_or_else(|| "Spinorama .spb payload was truncated.".to_string())?;
+        return Ok(slice
+            .chunks_exact(4)
+            .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) as f64)
+            .collect());
+    }
+    if let Some(array) = value.as_array() {
+        return Ok(array
+            .iter()
+            .map(|item| item.as_f64().unwrap_or(f64::NAN))
+            .collect());
+    }
+    Err("Spinorama .spb curve was not an array.".to_string())
+}
+
+fn parse_spb_curve(bytes: &[u8]) -> Result<(Vec<f64>, Vec<f64>), String> {
+    if bytes.len() < 4 {
+        return Err("Spinorama .spb file was truncated.".to_string());
+    }
+    let header_length = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+    if header_length == 0 || 4usize.saturating_add(header_length) > bytes.len() {
+        return Err("Spinorama .spb header length was invalid.".to_string());
+    }
+    let root: Value = serde_json::from_slice(&bytes[4..4 + header_length])
+        .map_err(|error| format!("parse Spinorama .spb header: {}", error))?;
+    let header = root
+        .get("header")
+        .ok_or_else(|| "Spinorama .spb file has no header.".to_string())?;
+    let lengths: Vec<usize> = root
+        .get("lengths")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "Spinorama .spb file has no lengths.".to_string())?
+        .iter()
+        .map(|value| value.as_u64().map(|length| length as usize))
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| "Spinorama .spb lengths were invalid.".to_string())?;
+    let mut offsets = Vec::with_capacity(lengths.len());
+    let mut total = 0usize;
+    for length in &lengths {
+        offsets.push(total);
+        total = total
+            .checked_add(*length)
+            .ok_or_else(|| "Spinorama .spb payload length overflowed.".to_string())?;
+    }
+    let payload_offset = (4usize + header_length + 3) & !3;
+    if payload_offset > bytes.len() {
+        return Err("Spinorama .spb payload offset was invalid.".to_string());
+    }
+    let payload = &bytes[payload_offset..];
+    if payload.len() < total.saturating_mul(4) {
+        return Err("Spinorama .spb payload was truncated.".to_string());
+    }
+    let frequencies = resolve_spb_array(
+        header
+            .get("freqHz")
+            .ok_or_else(|| "Spinorama .spb file has no frequency grid.".to_string())?,
+        &lengths,
+        &offsets,
+        payload,
+    )?;
+    let on_axis_value = header
+        .get("cea2034")
+        .and_then(|value| value.get("onAxis"))
+        .or_else(|| {
+            header
+                .get("horizontal")
+                .and_then(|value| value.get("On Axis"))
+        })
+        .ok_or_else(|| "Spinorama .spb file has no on-axis curve.".to_string())?;
+    let levels = resolve_spb_array(on_axis_value, &lengths, &offsets, payload)?;
+    let count = frequencies.len().min(levels.len());
+    let mut pairs: Vec<(f64, f64)> = Vec::with_capacity(count);
+    for index in 0..count {
+        let frequency = frequencies[index];
+        let level = levels[index];
+        if frequency.is_finite()
+            && level.is_finite()
+            && (20.0..=20000.0).contains(&frequency)
+        {
+            pairs.push((frequency, level));
+        }
+    }
+    finish_curve_pairs(pairs)
+}
+
+fn load_curve_from_ovska(entry: &SpeakerEntry) -> Result<(Vec<f64>, Vec<f64>), String> {
+    let bytes = http_get_bytes_with_auth(&speaker_curve_ovska_url(entry), None)?;
+    parse_spb_curve(&bytes)
+}
+
+fn load_curve_from_zip_mirror(entry: &SpeakerEntry) -> Result<(Vec<f64>, Vec<f64>), String> {
+    let url = speaker_curve_mirror_url(entry);
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let zip_path = env::temp_dir().join(format!(
+        "lyra-spinorama-{}-{}.zip",
+        std::process::id(),
+        stamp
+    ));
+    http_download_file(&url, &zip_path, None)?;
+    let result = (|| {
+        for archive_name in ["CEA2034.txt", "SPL Horizontal.txt"] {
+            let Ok(output) = Command::new("tar.exe")
+                .arg("-xf")
+                .arg(&zip_path)
+                .arg("-O")
+                .arg(archive_name)
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+            else {
+                continue;
+            };
+            if !output.status.success() || output.stdout.is_empty() {
+                continue;
+            }
+            let text = String::from_utf8_lossy(&output.stdout);
+            if let Ok(curve) = parse_on_axis_columns(&text) {
+                return Ok(curve);
+            }
+        }
+        if let Ok(listing) = Command::new("tar.exe")
+            .arg("-tf")
+            .arg(&zip_path)
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            let listing = String::from_utf8_lossy(&listing.stdout);
+            if let Some(entry) = listing.lines().find(|line| {
+                let lower = line.to_ascii_lowercase();
+                lower.ends_with("_h 0.txt")
+                    || lower.ends_with(" h 0.txt")
+                    || lower.ends_with("on axis.txt")
+            }) {
+                if let Ok(output) = Command::new("tar.exe")
+                    .arg("-xf")
+                    .arg(&zip_path)
+                    .arg("-O")
+                    .arg(entry.trim())
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output()
+                {
+                    if output.status.success() && !output.stdout.is_empty() {
+                        let text = String::from_utf8_lossy(&output.stdout);
+                        if let Ok(curve) = parse_whitespace_on_axis(&text) {
+                            return Ok(curve);
+                        }
+                    }
+                }
+            }
+        }
+        Err("Spinorama measurement archive contained no on-axis curve.".to_string())
+    })();
+    let _ = fs::remove_file(&zip_path);
+    result
+}
+
+fn load_curve_from_mirror(entry: &SpeakerEntry) -> Result<(Vec<f64>, Vec<f64>), String> {
+    if let Ok(curve) = load_curve_from_ovska(entry) {
+        return Ok(curve);
+    }
+    load_curve_from_zip_mirror(entry)
+}
+
 pub fn cached_curve(data_dir: &Path, id: &str) -> Option<SpeakerCurve> {
     fs::read_to_string(curve_path(data_dir, id))
         .ok()
         .and_then(|text| serde_json::from_str::<SpeakerCurve>(&text).ok())
+}
+
+fn spinorama_api_key(data_dir: &Path) -> Option<String> {
+    env::var(API_KEY_ENV)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            fs::read_to_string(data_dir.join(API_KEY_FILE))
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+        })
+}
+
+fn spinorama_key_required_message() -> String {
+    format!(
+        "Spinorama now requires a personal API key for full-catalog speaker curves. Request one at https://api.spinorama.org/docs and set {} or save it to {} in the Lyra data folder. The 10-speaker Spinorama demo set remains available without a key.",
+        API_KEY_ENV, API_KEY_FILE
+    )
+}
+
+fn spinorama_download_error(error: String, has_key: bool) -> String {
+    if error.contains("401") || error.contains("403") {
+        if has_key {
+            return format!(
+                "Spinorama API rejected the configured API key ({}). Check {} or {} and request a key at https://api.spinorama.org/docs.",
+                error, API_KEY_ENV, API_KEY_FILE
+            );
+        }
+        return spinorama_key_required_message();
+    }
+    if !has_key && error.contains("404") {
+        return spinorama_key_required_message();
+    }
+    error
+}
+
+fn fetch_api_curve(
+    entry: &SpeakerEntry,
+    token: Option<&str>,
+) -> Result<(Vec<f64>, Vec<f64>), String> {
+    let url = if token.is_some() {
+        speaker_curve_url(entry)
+    } else {
+        speaker_curve_demo_url(entry)
+    };
+    let text = http_get_text_with_auth(&url, token)
+        .map_err(|error| spinorama_download_error(error, token.is_some()))?;
+    if token.is_none() {
+        if let Ok(value) = serde_json::from_str::<Value>(&text) {
+            if let Some(error) = value.get("error").and_then(Value::as_str) {
+                return Err(format!("Spinorama API error: {}", error));
+            }
+        }
+    }
+    parse_graph_curve(&text)
 }
 
 pub fn load_curve(
@@ -433,9 +810,23 @@ pub fn load_curve(
             return Ok(curve);
         }
     }
-    let url = speaker_curve_url(entry);
-    let text = http_get_text(&url)?;
-    let (frequencies, on_axis_db) = parse_graph_curve(&text)?;
+    let api_key = spinorama_api_key(data_dir);
+    let (frequencies, on_axis_db) = match fetch_api_curve(entry, api_key.as_deref()) {
+        Ok(curve) => curve,
+        Err(api_error) => match load_curve_from_mirror(entry) {
+            Ok(curve) => curve,
+            Err(mirror_error) => {
+                if api_key.is_some() {
+                    return Err(api_error);
+                }
+                return Err(format!(
+                    "{} Fallback measurement mirror also failed: {}",
+                    spinorama_key_required_message(),
+                    mirror_error
+                ));
+            }
+        },
+    };
     let curve = SpeakerCurve {
         entry: entry.clone(),
         frequencies,
@@ -1019,14 +1410,26 @@ mod tests {
         assert!(vendor.display_name.contains("Vendor Monitor"));
         assert_eq!(
             speaker_curve_url(vendor),
-            "https://www.spinorama.org/speakers/Vendor%20Monitor/Vendor/vendor/On%20Axis.json"
+            "https://api.spinorama.org/v1/speaker/Vendor%20Monitor/version/vendor/measurements/On%20Axis?measurement_format=json"
+        );
+        assert_eq!(
+            speaker_curve_demo_url(vendor),
+            "https://api.spinorama.org/demo/v1/speaker/Vendor%20Monitor/version/vendor/measurements/On%20Axis?measurement_format=json"
+        );
+        assert_eq!(
+            speaker_curve_mirror_url(vendor),
+            "https://raw.githubusercontent.com/alankila/spinorama-html/main/measurements/Vendor%20Monitor/vendor.zip"
+        );
+        assert_eq!(
+            speaker_curve_ovska_url(vendor),
+            "https://raw.githubusercontent.com/ovska/spin/claude/spin-loudspeaker-viewer-10ffhm/public/data/vendor-monitor.spb"
         );
         let studio = entries.iter().find(|entry| entry.name == "Test Studio One").unwrap();
         assert_eq!(studio.measurement, "asr");
         assert_eq!(studio.shape, "bookshelves");
         assert_eq!(
             speaker_curve_url(studio),
-            "https://www.spinorama.org/speakers/Test%20Studio%20One/ASR/asr/On%20Axis.json"
+            "https://api.spinorama.org/v1/speaker/Test%20Studio%20One/version/asr/measurements/On%20Axis?measurement_format=json"
         );
     }
 
@@ -1052,6 +1455,69 @@ mod tests {
         let (plain_frequencies, plain_levels) = parse_graph_curve(plain).unwrap();
         assert_eq!(plain_frequencies, vec![20.0, 100.0, 20000.0]);
         assert_eq!(plain_levels, vec![70.0, 80.0, 60.0]);
+
+        let inner = serde_json::to_string(&serde_json::json!({
+            "data": [{"name": "On Axis", "x": [20, 100, 20000], "y": [70, 80, 60]}]
+        }))
+        .unwrap();
+        let api = serde_json::to_string(&vec![inner]).unwrap();
+        let (api_frequencies, api_levels) = parse_graph_curve(&api).unwrap();
+        assert_eq!(api_frequencies, vec![20.0, 100.0, 20000.0]);
+        assert_eq!(api_levels, vec![70.0, 80.0, 60.0]);
+        let error = parse_graph_curve(r#"{"error":"Speaker KEF R3 is not part of the demo set!"}"#).unwrap_err();
+        assert!(error.contains("not part of the demo set"));
+    }
+
+    #[test]
+    fn raw_measurement_parser_reads_cea2034_and_spl_horizontal() {
+        let cea = "\"CEA2034\"\n\
+            \"On Axis\"\t\t\"Listening Window\"\n\
+            \"Frequency [Hz]\"\t\"SPL\"\t\"Frequency [Hz]\"\t\"SPL\"\n\
+            20.5078\t55.0272\t20.5078\t54.8145\n\
+            1,000\t80.0\t1,000\t79.5\n\
+            20,000\t60.0\t20,000\t59.0\n";
+        let (frequencies, levels) = parse_on_axis_columns(cea).unwrap();
+        assert_eq!(frequencies, vec![20.5078, 1000.0, 20000.0]);
+        assert_eq!(levels, vec![55.0272, 80.0, 60.0]);
+
+        let spl = "\"SPL Horizontal\"\n\
+            \"On-Axis\"\t\t\"10°\"\t\t\"-10°\"\n\
+            \"Frequency / Hz\"\t\"SPL\"\t\"Frequency / Hz\"\t\"SPL\"\n\
+            20.5078\t49.9495\t20.5078\t49.8839\n\
+            1000\t75.0\t1000\t74.5\n\
+            20000\t55.0\t20000\t54.0\n";
+        let (frequencies, levels) = parse_on_axis_columns(spl).unwrap();
+        assert_eq!(frequencies, vec![20.5078, 1000.0, 20000.0]);
+        assert_eq!(levels, vec![49.9495, 75.0, 55.0]);
+
+        let vacs = "Freq[Hz]     dBSPL  Phase[Deg]\n\
+            2.0507813e+01 5.9063309e+01 1.7078473e+02\n\
+            1.0000000e+03 8.0000000e+01 0.0e+00\n";
+        let (frequencies, levels) = parse_whitespace_on_axis(vacs).unwrap();
+        assert_eq!(frequencies.len(), 2);
+        assert!((frequencies[0] - 20.5078125).abs() < 1e-4);
+        assert_eq!(frequencies[1], 1000.0);
+        assert!((levels[0] - 59.063309).abs() < 1e-3);
+        assert_eq!(levels[1], 80.0);
+    }
+
+    #[test]
+    fn spb_parser_reads_frequency_and_on_axis_curves() {
+        let header = r#"{"header":{"freqHz":{"$f32":0},"cea2034":{"onAxis":{"$f32":1}}},"lengths":[3,3]}"#;
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&(header.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(header.as_bytes());
+        while bytes.len() % 4 != 0 {
+            bytes.push(0);
+        }
+        for value in [20.5f32, 1000.0, 20000.0, 70.0, 80.5, 60.25] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        let (frequencies, levels) = parse_spb_curve(&bytes).unwrap();
+        assert_eq!(frequencies, vec![20.5, 1000.0, 20000.0]);
+        assert_eq!(levels, vec![70.0, 80.5, 60.25]);
+        let truncated = parse_spb_curve(&bytes[..bytes.len() - 4]).unwrap_err();
+        assert!(truncated.contains("truncated"));
     }
 
     fn synthetic_headphone() -> HeadphoneCurve {

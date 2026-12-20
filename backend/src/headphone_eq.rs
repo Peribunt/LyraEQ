@@ -133,16 +133,26 @@ fn percent_encode_path(path: &str) -> String {
 }
 
 pub(crate) fn http_get_text(url: &str) -> Result<String, String> {
-    let output = Command::new("curl.exe")
-        .args([
-            "-fsSL",
-            "--max-time",
-            "45",
-            "-A",
-            "LyraEQ-HeadphoneCorrection/1.0",
-            url,
-        ])
-        .creation_flags(CREATE_NO_WINDOW)
+    http_get_text_with_auth(url, None)
+}
+
+pub(crate) fn http_get_bytes_with_auth(
+    url: &str,
+    bearer_token: Option<&str>,
+) -> Result<Vec<u8>, String> {
+    let mut command = Command::new("curl.exe");
+    command.args([
+        "-fsSL",
+        "--max-time",
+        "45",
+        "-A",
+        "LyraEQ-HeadphoneCorrection/1.0",
+    ]);
+    if let Some(token) = bearer_token {
+        command.arg("-H").arg(format!("Authorization: Bearer {}", token));
+    }
+    command.arg(url).creation_flags(CREATE_NO_WINDOW);
+    let output = command
         .output()
         .map_err(|error| format!("could not start curl.exe: {}", error))?;
     if !output.status.success() {
@@ -153,7 +163,50 @@ pub(crate) fn http_get_text(url: &str) -> Result<String, String> {
             stderr.trim()
         ));
     }
-    String::from_utf8(output.stdout).map_err(|_| "downloaded data was not valid UTF-8".to_string())
+    Ok(output.stdout)
+}
+
+pub(crate) fn http_get_text_with_auth(
+    url: &str,
+    bearer_token: Option<&str>,
+) -> Result<String, String> {
+    let bytes = http_get_bytes_with_auth(url, bearer_token)?;
+    String::from_utf8(bytes).map_err(|_| "downloaded data was not valid UTF-8".to_string())
+}
+
+pub(crate) fn http_download_file(
+    url: &str,
+    destination: &Path,
+    bearer_token: Option<&str>,
+) -> Result<(), String> {
+    let mut command = Command::new("curl.exe");
+    command.args([
+        "-fsSL",
+        "--max-time",
+        "90",
+        "-A",
+        "LyraEQ-HeadphoneCorrection/1.0",
+    ]);
+    if let Some(token) = bearer_token {
+        command.arg("-H").arg(format!("Authorization: Bearer {}", token));
+    }
+    command
+        .arg("-o")
+        .arg(destination)
+        .arg(url)
+        .creation_flags(CREATE_NO_WINDOW);
+    let output = command
+        .output()
+        .map_err(|error| format!("could not start curl.exe: {}", error))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "download failed ({}): {}",
+            output.status.code().unwrap_or(-1),
+            stderr.trim()
+        ));
+    }
+    Ok(())
 }
 
 pub fn parse_catalog(markdown: &str) -> Vec<HeadphoneEntry> {

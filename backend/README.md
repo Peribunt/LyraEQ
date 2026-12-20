@@ -86,7 +86,15 @@ Speaker-target headphone matching is exposed through `speakers.catalog`
 measurements), `speakers.curve` (downloads/caches the selected on-axis FR
 curve), and `speakers.match` (combines the headphone FR, the measured speaker
 on-axis curve, and the current Room Simulator pair's binaural response at the
-listener; optionally applies the resulting correction). Room `RoomState` supports up to four movable `woofers` (labelled `WF`,
+listener; optionally applies the resulting correction). Curves are fetched from
+the Spinorama API (`https://api.spinorama.org/v1/speaker/{name}/version/{measurement}/measurements/On%20Axis?measurement_format=json`).
+Spinorama now requires a personal API key for the full catalog: set
+`SPINORAMA_API_KEY` in the environment or save the key to
+`<data-dir>/spinorama-api-key.txt`. Without a key, the 10-speaker public demo
+set is tried first, then public Spinorama build mirrors (`ovska/spin` compact
+`.spb` curves, then `alankila/spinorama-html` raw measurement ZIPs parsed from
+`CEA2034.txt` or `SPL Horizontal.txt`). If both fail, the error explains the
+API-key requirement instead of returning a stale 404. Room `RoomState` supports up to four movable `woofers` (labelled `WF`,
 `WF2`, ... in the UI) alongside main speakers A/B. WF sources are bass-only:
 they are low-pass filtered through a 24 dB/oct filter at the room's
 `wooferLowpassHz` setting (40..200 Hz, default 80 Hz), so higher frequencies
