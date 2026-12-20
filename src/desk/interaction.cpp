@@ -282,6 +282,11 @@ void Desk::activate(Hit hit)
         if (room.autoFace) room.faceAllSpeakers();
         commit(true);
         break;
+    case C::ResetPlacement:
+        remember();
+        room.resetPlacement();
+        commit(true);
+        break;
     case C::RoomPower:
         room.enabled = !room.enabled;
         modified = true;

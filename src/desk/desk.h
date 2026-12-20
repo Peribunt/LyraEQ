@@ -23,7 +23,7 @@ enum class Control {
     Power, Plot, Node, Add, Reset, Previous, Next, Enable, Remove, ShapeMenu, Shape,
     Frequency, Gain, Quality, Output, Width, Depth, Height, Wet, Order, Time, Temperature,
     Facing, Pitch, PosX, PosY, Elevation, BeamWidth, OriginalDb, RoomPreamp, Lowpass, SpeakerGain, InputGain, ResetInputGain, Dismiss, Original,
-    AddWoofer, BypassEq, AutoFace, Units, QMode, DeleteSaved, Advanced, Page, CorrectionAction, TrackingAction, AnalysisAction,
+    AddWoofer, BypassEq, AutoFace, ResetPlacement, Units, QMode, DeleteSaved, Advanced, Page, CorrectionAction, TrackingAction, AnalysisAction,
     Theme, CheckUpdate, Releases, BandList, SelectBand, WallMenu, AllWalls, CaptureDevice, Inputs,
     CameraMenu, SetCamera, SearchField, CorrectionLink, SavedPhones, UsePhone, DeletePhone, Listen,
     HeadsetMenu, SetHeadset,
@@ -66,6 +66,7 @@ struct Room : SoundRoom {
     float pitchOffset(int speaker) const { return aim.pitch_deg[speaker]-listenerPitch(speaker); }
     void setPitchOffset(int speaker, float degrees);
     void faceAllSpeakers();
+    void resetPlacement();
     static Room preset(int index);
     static Room load(const fs::path& path);
     std::string presetText() const;

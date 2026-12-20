@@ -203,6 +203,37 @@ void Room::faceAllSpeakers()
     }
 }
 
+void Room::resetPlacement()
+{
+    const int mainCount = mains();
+    float aimOffset[LYRA_MAX_SPEAKERS], pitchOffset[LYRA_MAX_SPEAKERS];
+    for (int i=0;i<speakerCount;++i) {
+        aimOffset[i] = this->aimOffset(i);
+        pitchOffset[i] = this->pitchOffset(i);
+    }
+    auto spread = [&](int index, int count) {
+        if (count <= 1) return width * 0.5f;
+        return width * (0.25f + 0.5f * index / (count - 1));
+    };
+    for (int i=0;i<speakerCount;++i) {
+        const bool isWoofer = woofer(i);
+        const int index = isWoofer ? i - mainCount : i;
+        const int count = isWoofer ? wooferCount : mainCount;
+        speakers[i].x = std::clamp(spread(index, count), 0.f, width);
+        speakers[i].y = std::clamp(depth * (isWoofer ? 0.75f : 0.25f), 0.f, depth);
+        speakers[i].z = std::clamp(isWoofer ? 0.5f : 1.2f, 0.f, height);
+    }
+    if (autoFace) {
+        faceAllSpeakers();
+    } else {
+        for (int i=0;i<speakerCount;++i)
+            if (aim.width_deg[i]) {
+                aim.degrees[i] = std::remainder(listenerBearing(i)+aimOffset[i],360.f);
+                setPitchOffset(i,pitchOffset[i]);
+            }
+    }
+}
+
 void Desk::place(int point, Point p)
 {
     p.x = std::clamp(std::round(p.x*100)/100,0.f,room.width);

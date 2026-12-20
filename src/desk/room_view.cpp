@@ -109,7 +109,8 @@ void Desk::roomPanel()
                           hover.id==C::RemoveSpeaker ? L"Remove selected speaker" :
                           hover.id==C::Pitch ? L"− below ears  /  + above ears" :
                           hover.id==C::AutoFace ? L"Keep all speakers aimed at the listener" :
-                          hover.id==C::Facing && inspector!=1 ? (room.autoFace ? L"Auto-face is on (Listener tab)" : L"0° faces the listener") :
+                          hover.id==C::ResetPlacement ? L"Place all speakers in a symmetric ideal layout" :
+                          hover.id==C::Facing && inspector!=1 ? (room.autoFace ? L"Auto-face is on (Speakers → All)" : L"0° faces the listener") :
                           hover.id==C::Orbit ? L"Drag to orbit" : L"";
         canvas.text(hint,box(294,76,cut-585,32),12,muted);
     }
@@ -158,7 +159,7 @@ void Desk::roomPanel()
     }
     const bool directional = all ? allDirectional : speaker && room.aim.width_deg[inspector-2]>0;
     const bool woofer = speaker && room.woofer(inspector-2);
-    const int rows = all ? 8 : speaker ? (woofer?7:9) : inspector==Room::soundTab ? 7+room.speakerCount : 5+room.speakerCount;
+    const int rows = all ? 9 : speaker ? (woofer?7:9) : inspector==Room::soundTab ? 7+room.speakerCount : 5+room.speakerCount;
     const float start = speaker || all ? 152.f : 122.f;
     const float row = std::min(77.f,(height-209-start)/rows);
     const auto middle = [&](int i){ return start+(i+.5f)*row; };
@@ -225,6 +226,7 @@ void Desk::roomPanel()
         canvas.text(allPositive ? L"Polarity   +" : allNegative ? L"Polarity   −" : L"Polarity   mixed",
                     box(x,y-17,150,34),14,hot?white:soft,600);
         canvas.text(L"Applies to all",box(x+150,y-15,w-150,30),12,muted,450,2);
+        button(box(x,middle(8)-15,w,30),C::ResetPlacement,L"Reset placement");
     } else {
         field(0,C::PosX,L"From left");
         field(1,C::PosY,L"From front");
