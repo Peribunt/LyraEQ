@@ -690,24 +690,23 @@ void Desk::roomScene(float right)
             const auto hint = !audio.available ? L"Monitor an output" : !waves.sounding() ? L"Listening for audio" :
                 !waves.bpm() ? L"Finding beat" : std::to_wstring(waves.bpm())+
                 (waves.halfTime() ? L" BPM · half-time" : L" BPM");
-            canvas.text(hint,box(126,y,right-407,30),12,muted);
+            canvas.text(hint,box(126,y,right-554,30),12,muted);
         }
-        canvas.line({right-155,y+7},{right-155,y+23},border);
+        canvas.line({right-301,y+7},{right-301,y+23},border);
         for (int i=0;i<2;++i) {
-            const Rect r = box(right-(i?222.f:271.f),y,i?62.f:49.f,30);
+            const Rect r = box(right-(i?371.f:420.f),y,i?62.f:49.f,30);
             const bool hot = zone(r,C::WaveMode,i);
             const bool active = approximate==(i!=0);
             canvas.text(i?L"Approx.":L"Real",r,13,active||hot?white:muted,active?600:450,1);
             if (active) canvas.line({r.left+10,y+28},{r.right-10,y+28},soft,1.5f);
         }
     }
-    const float mirrorY = y - 36;
-    const Rect mirror = box(right-160,mirrorY,140,30);
+    const Rect mirror = box(right-293,y,140,30);
     const bool mirrorHot = zone(mirror,C::MirrorPlacement);
     if (mirrorHot || room.mirrorPlacement) canvas.fill(mirror,raised,5);
-    canvas.ring({mirror.left+18,mirrorY+15},6,soft,1.3f);
-    if (room.mirrorPlacement) canvas.circle({mirror.left+18,mirrorY+15},3.4f,white);
-    canvas.text(L"Mirror placement",box(mirror.left+34,mirrorY,mirror.right-mirror.left-34,30),13,room.mirrorPlacement?white:muted,500);
+    canvas.ring({mirror.left+18,y+15},6,soft,1.3f);
+    if (room.mirrorPlacement) canvas.circle({mirror.left+18,y+15},3.4f,white);
+    canvas.text(L"Mirror placement",box(mirror.left+34,y,mirror.right-mirror.left-34,30),13,room.mirrorPlacement?white:muted,500);
     const auto toggle = box(right-147,y,127,30);
     const bool hot = zone(toggle,C::Reflections);
     if (hot) canvas.fill(toggle,raised,5);
