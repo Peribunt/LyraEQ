@@ -38,10 +38,15 @@ enum class Control {
     Face, Orbit, Dimension, Readout, Projection, Reflections, MirrorPlacement, SelectSurface, Aim, BeamEdge, Radiation, WaveMode,
     MixerView, Routing, AppRoute, AppAuto, AppVolume,
     AppMute, WindowsMixer,
-    EffectsOrder, ReverseChannels, CrossfeedFilter, Crossfeed
+    EffectsOrder, ReverseChannels, CrossfeedFilter, Crossfeed,
+    WooferElevation, WooferGain, WooferAutoGain, WooferPolarity
 };
 
-inline bool parameter(Control id) { return (id >= Control::Frequency && id <= Control::InputGain) || id == Control::Crossfeed; }
+inline bool parameter(Control id)
+{
+    return (id >= Control::Frequency && id <= Control::InputGain) || id == Control::Crossfeed ||
+           id == Control::WooferElevation || id == Control::WooferGain;
+}
 
 struct Range {
     float low, high, step;
@@ -201,6 +206,8 @@ private:
     bool approximate = false;
     Waves waves;
     Rect surfaceBox{};
+    Rect roomScrollBox{};
+    float roomScroll = 0, roomScrollMax = 0, roomScrollStep = 30;
     Point dragOffset{}, dragVector{};
     float dragSize = 0;
     Hit editing;

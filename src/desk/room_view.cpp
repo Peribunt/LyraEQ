@@ -152,42 +152,78 @@ void Desk::roomPanel()
         button(box(end-78,121,28,28),C::AddSpeaker,L"+",room.speakerCount<LYRA_MAX_SPEAKERS);
         button(box(end-50,121,50,28),C::AddWoofer,L"+ WF",room.speakerCount<LYRA_MAX_SPEAKERS && room.wooferCount<4);
     }
+    const int mainCount = room.mains();
+    const int wooferCount = room.speakerCount - mainCount;
+    const bool hasWoofers = wooferCount > 0;
     bool allDirectional = all, allOpen = all, allPositive = all, allNegative = all;
-    if (all) for (int i=0;i<room.speakerCount;++i) {
+    if (all) for (int i=0;i<mainCount;++i) {
         if (!(room.aim.width_deg[i] > 0)) allDirectional = false;
         if (room.aim.width_deg[i] != 0) allOpen = false;
         if (room.speakers[i].polarity < 0) allPositive = false;
         if (room.speakers[i].polarity > 0) allNegative = false;
     }
-    const bool directional = all ? allDirectional : speaker && room.aim.width_deg[inspector-2]>0;
+    bool wooferPositive = hasWoofers, wooferNegative = hasWoofers;
+    if (all) for (int i=mainCount;i<room.speakerCount;++i) {
+        if (room.speakers[i].polarity < 0) wooferPositive = false;
+        if (room.speakers[i].polarity > 0) wooferNegative = false;
+    }
+    const bool directional = speaker && room.aim.width_deg[inspector-2]>0;
     const bool woofer = speaker && room.woofer(inspector-2);
-    const int rows = all ? 10 : speaker ? (woofer?8:10) : inspector==Room::soundTab ? 7+room.speakerCount : 5+room.speakerCount;
+    const int rows = all ? 17 : speaker ? (woofer?8:10) : inspector==Room::soundTab ? 7+room.speakerCount : 5+room.speakerCount;
     const float start = speaker || all ? 152.f : 122.f;
-    const float row = std::min(77.f,(height-209-start)/rows);
-    const auto middle = [&](int i){ return start+(i+.5f)*row; };
-    auto field = [&](int i, C id, const wchar_t* label) {
+    const float viewportBottom = height - 209;
+    const float viewportHeight = std::max(1.f, viewportBottom - start);
+    const float row = all ? std::min(77.f, std::max(30.f, viewportHeight / rows))
+                          : std::min(77.f, viewportHeight / rows);
+    const float contentHeight = rows * row;
+    if (all) {
+        roomScrollMax = std::max(0.f, contentHeight - viewportHeight);
+        roomScroll = std::clamp(roomScroll, 0.f, roomScrollMax);
+        roomScrollStep = row;
+        roomScrollBox = box(x, start, w, viewportHeight);
+    } else {
+        roomScroll = 0;
+        roomScrollMax = 0;
+        roomScrollBox = {};
+    }
+    const float contentStart = start - (all ? roomScroll : 0.f);
+    const auto middle = [&](int i){ return contentStart+(i+.5f)*row; };
+    auto field = [&](int i, C id, const wchar_t* label, bool enabled = true) {
         const float y = middle(i);
         const float labelWidth = w < 300 ? 74 : 94;
-        canvas.text(label,box(x,y-17,labelWidth,34),13,soft);
+        canvas.text(label,box(x,y-17,labelWidth,34),13,enabled?soft:faint);
         const auto r = range(id);
-        const bool enabled = !(id==C::Facing && inspector==1 && followingHead()) &&
+        const bool active = enabled &&
+                             !(id==C::Facing && inspector==1 && followingHead()) &&
                              !(room.autoFace && (inspector>=2 || inspector==Room::allTab) && (id==C::Facing || id==C::Pitch));
-        track(x+labelWidth,y,w-labelWidth-73,id,enabled,r.low<0?r.fraction(0):0);
+        track(x+labelWidth,y,w-labelWidth-73,id,active,r.low<0?r.fraction(0):0);
         const auto readout = box(end-72,y-14,72,28);
-        if (enabled && zone(readout,C::Readout,int(id))) canvas.fill(readout,raised,5);
+        if (active && zone(readout,C::Readout,int(id))) canvas.fill(readout,raised,5);
         if (editing==Hit{C::Readout,int(id)}) drawSize(readout);
-        else canvas.text(reading(id),readout,14,enabled?white:muted,550,2);
+        else canvas.text(reading(id),readout,14,active?white:muted,550,2);
     };
-    auto gainRows = [&](int i) {
-        const bool on = all ? room.allAutoGain() : room.autoGain[inspector-2];
-        const bool mixed = all && !on && std::any_of(room.autoGain.begin(),room.autoGain.begin()+room.speakerCount,[](bool b){return b;});
-        field(i,C::SpeakerGain,on || mixed ? L"Trim" : L"Gain");
+    auto gainRows = [&](int i, int begin, int endIndex, C gainId, C autoId, bool enabled = true) {
+        const bool on = endIndex > begin && std::all_of(room.autoGain.begin()+begin, room.autoGain.begin()+endIndex, [](bool b){return b;});
+        const bool mixed = endIndex - begin > 1 && !on &&
+                           std::any_of(room.autoGain.begin()+begin, room.autoGain.begin()+endIndex, [](bool b){return b;});
+        field(i, gainId, on || mixed ? L"Trim" : L"Gain", enabled);
         const float y = middle(i+1);
-        switchRow(box(x,y-row/2,w,row),{C::AutoGain},L"Auto gain by distance",on,accent);
-        if (mixed || (!all && on))
-            canvas.text(mixed ? L"Mixed" : number(L"%+.1f dB",room.speakerGain(inspector-2)),
-                        box(end-124,y-14,72,28),13,soft,550,2);
+        if (enabled) switchRow(box(x,y-row/2,w,row),{autoId},L"Auto gain by distance",on,accent);
+        else {
+            canvas.text(L"Auto gain by distance",box(x,y-15,w-52,30),14,faint,500);
+            canvas.fill(box(end-39,y-10,39,20),faint,10);
+            canvas.circle({end-29,y},7,background);
+        }
+        if (mixed || (endIndex - begin == 1 && on))
+            canvas.text(mixed ? L"Mixed" : number(L"%+.1f dB",room.speakerGain(begin)),
+                        box(end-124,y-14,72,28),13,enabled?soft:muted,550,2);
     };
+    auto section = [&](int i, const wchar_t* title) {
+        const float y = middle(i);
+        canvas.line({x,y-row*.36f},{end,y-row*.36f},border);
+        canvas.text(title,box(x,y-13,w,26),14,white,600);
+    };
+    clipped(box(x,start,w,viewportHeight), [&] {
     if (!inspector) swatches(x,w);
     else if (inspector==Room::soundTab) {
         field(0,C::Order,L"Order");
@@ -215,12 +251,13 @@ void Desk::roomPanel()
             canvas.text(text,box(x+80,y-15,w-80,30),14,soft,550,2);
         }
     } else if (all) {
-        switchRow(box(x,middle(0)-row/2,w,row),{C::AutoFace},L"Auto-face all speakers",room.autoFace,accent);
-        field(1,C::Elevation,L"Height");
-        field(2,C::Facing,L"Aim L / R");
-        field(3,C::Pitch,L"Aim ↓ / ↑");
-        gainRows(4);
-        const float cy = middle(6);
+        section(0,L"All Speakers");
+        switchRow(box(x,middle(1)-row/2,w,row),{C::AutoFace},L"Auto-face all speakers",room.autoFace,accent);
+        field(2,C::Elevation,L"Height");
+        field(3,C::Facing,L"Aim L / R");
+        field(4,C::Pitch,L"Aim ↓ / ↑");
+        gainRows(5, 0, mainCount, C::SpeakerGain, C::AutoGain);
+        const float cy = middle(7);
         canvas.text(L"Pattern",box(x,cy-15,74,30),14,soft);
         for (int i=0;i<2;++i) {
             const Rect r = box(end-(i?109.f:177.f),cy-15,i?109.f:66.f,30);
@@ -229,17 +266,27 @@ void Desk::roomPanel()
             if (hot || active) canvas.fill(r,raised,5);
             canvas.text(i?L"Directional":L"Open",r,14,active||hot?white:muted,active?600:450,1);
         }
-        if (allDirectional) field(7,C::BeamWidth,L"Beam width");
+        if (allDirectional) field(8,C::BeamWidth,L"Beam width");
         else {
-            canvas.text(L"Coverage",box(x,middle(7)-15,94,30),14,soft);
-            canvas.text(allOpen?L"360°":L"Mixed",box(end-76,middle(7)-15,76,30),14,white,550,2);
+            canvas.text(L"Coverage",box(x,middle(8)-15,94,30),14,soft);
+            canvas.text(allOpen?L"360°":L"Mixed",box(end-76,middle(8)-15,76,30),14,white,550,2);
         }
-        const float y = middle(8);
-        const bool hot = zone(box(x,y-16,102,32),C::Polarity);
+        const float py = middle(9);
+        const bool polarityHot = zone(box(x,py-16,102,32),C::Polarity);
         canvas.text(allPositive ? L"Polarity   +" : allNegative ? L"Polarity   −" : L"Polarity   mixed",
-                    box(x,y-17,150,34),14,hot?white:soft,600);
-        canvas.text(L"Applies to all",box(x+150,y-15,w-150,30),12,muted,450,2);
-        button(box(x,middle(9)-15,w,30),C::ResetPlacement,L"Reset placement");
+                    box(x,py-17,150,34),14,polarityHot?white:soft,600);
+        canvas.text(L"Applies to all speakers",box(x+150,py-15,w-150,30),12,muted,450,2);
+        section(10,L"All Woofers");
+        field(11,C::WooferElevation,L"Height",hasWoofers);
+        gainRows(12, mainCount, room.speakerCount, C::WooferGain, C::WooferAutoGain, hasWoofers);
+        field(14,C::Lowpass,L"Low-pass",hasWoofers);
+        const float wy = middle(15);
+        const bool wooferPolarityHot = hasWoofers && zone(box(x,wy-16,102,32),C::WooferPolarity);
+        const wchar_t* wooferPolarity = !hasWoofers ? L"Polarity" : wooferPositive ? L"Polarity   +" :
+                                        wooferNegative ? L"Polarity   −" : L"Polarity   mixed";
+        canvas.text(wooferPolarity,box(x,wy-17,150,34),14,wooferPolarityHot?white:hasWoofers?soft:muted,600);
+        canvas.text(hasWoofers ? L"Syncs all woofers" : L"No woofers",box(x+150,wy-15,w-150,30),12,muted,450,2);
+        button(box(x,middle(16)-15,w,30),C::ResetPlacement,L"Reset placement");
     } else {
         field(0,C::PosX,L"From left");
         field(1,C::PosY,L"From front");
@@ -254,14 +301,14 @@ void Desk::roomPanel()
             combo(headsetBox,{C::HeadsetMenu},label);
         } else if (woofer) {
             field(2,C::Elevation,L"Height");
-            gainRows(3);
+            gainRows(3, inspector-2, inspector-1, C::SpeakerGain, C::AutoGain);
             field(5,C::Lowpass,L"Low-pass");
             canvas.text(L"All woofers   ·   Mono   ·   24 dB/oct",box(x,middle(6)-15,w,30),13,muted);
         } else {
             field(2,C::Elevation,L"Height");
             field(3,C::Facing,L"Aim L / R");
             field(4,C::Pitch,L"Aim ↓ / ↑");
-            gainRows(5);
+            gainRows(5, inspector-2, inspector-1, C::SpeakerGain, C::AutoGain);
             const float cy = middle(7);
             canvas.text(L"Pattern",box(x,cy-15,74,30),14,soft);
             for (int i=0;i<2;++i) {
@@ -291,6 +338,14 @@ void Desk::roomPanel()
             if (inspector==1) canvas.text(std::wstring(room.label(i))+L" path",box(x,y-15,94,30),13,muted);
             canvas.text(number(imperial?L"%.2f ft   ·   ":L"%.2f m   ·   ",display(C::Width,distance))+number(L"%.2f ms",ms),box(x+90,y-15,w-90,30),14,soft,450,2);
         }
+    }
+    });
+    if (all && roomScrollMax > 0) {
+        const float trackX = end + 10, trackTop = start + 4, trackHeight = viewportHeight - 8;
+        canvas.fill(box(trackX, trackTop, 3, trackHeight), border, 1.5f);
+        const float thumbHeight = std::max(18.f, trackHeight * viewportHeight / contentHeight);
+        const float thumbTop = trackTop + (trackHeight - thumbHeight) * (roomScroll / roomScrollMax);
+        canvas.fill(box(trackX, thumbTop, 3, thumbHeight), soft, 1.5f);
     }
 }
 

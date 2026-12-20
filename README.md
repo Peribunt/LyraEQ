@@ -34,7 +34,7 @@
 </td>
 <td width="50%" valign="top">
   <img src="assets/features/desk-speakers.png" alt="Lyra Desk Plan view showing direct and reflected paths from a rear woofer" width="100%">
-  <br><b>Plan view &amp; All speakers</b> — inspect direct and reflected paths, sync every speaker from the All tab, auto-face the listener, reset placement or mirror speakers while dragging.
+  <br><b>Plan view &amp; All speakers</b> — inspect direct and reflected paths, sync speakers and woofers from the All tab, auto-face the listener, reset placement or mirror speakers while dragging.
 </td>
 </tr>
 <tr>
@@ -155,7 +155,7 @@ See [ui.h](src/ui/include/ui/ui.h) and the [interactive gallery](src/ui/examples
 
 - **Room → Speakers:** **+** adds a main, **+ WF** adds a woofer and **−** or **Delete** removes the selected source. Keep at least one main; combine up to six virtual sources including up to four woofers. One main plays mono; multiple mains alternate left/right. Extra mains start at −6 dB.
 - **WF** sources sum left and right, with a shared 40–200 Hz low-pass at 24 dB/octave (80 Hz by default). They are simulated sources, not additional Windows outputs.
-- **Speakers → All** syncs height, aim, gain, pattern, beam width and polarity. **Auto-face all speakers** keeps every source aimed at the listener; **Reset placement** snaps to a symmetric front-main / rear-woofer layout; **Mirror placing** in the room footer mirrors a dragged speaker across the room center (L↔R, L2↔R2, WF↔WF2, WF3↔WF4).
+- **Speakers → All** separates **All Speakers** and **All Woofers**. **All Speakers** syncs height, aim, gain, pattern, beam width and polarity for the main speakers; **All Woofers** syncs height, gain, auto gain, low-pass and polarity across every woofer, and newly added woofers inherit the existing woofer configuration. **Auto-face all speakers** keeps every source aimed at the listener; **Reset placement** snaps to a symmetric front-main / rear-woofer layout; **Mirror placing** in the room footer mirrors a dragged speaker across the room center (L↔R, L2↔R2, WF↔WF2, WF3↔WF4).
 - **Aim L / R**, **Aim ↓ / ↑** and **Beam width** (30°–160°) affect the visualization only; the release audio processor uses omnidirectional speakers.
 - **Room → Sound:** **Room trim** attenuates only the simulated output (−60 to 0 dB). **Bypass EQ for room only** sends the unfiltered signal to the room while keeping main EQ on original channels; the dry channels are delayed to match the room's direct-arrival latency before mixing. **Mix original channels** keeps the room at 100% and adds original post-EQ channels at −60 to +6 dB. Headphone correction follows the mix.
 - **Room → Listener:** headphone model selection changes the rendered head, not the acoustic model or EQ. The listener uses a cropped, simplified version of [SMK’s public-domain 3D scan of the head of *David*](https://commons.wikimedia.org/wiki/File:Michelangelo_Buonarroti,_Hoved_fra_statuen_af_David,_,_KAS2232,_Statens_Museum_for_Kunst,_3D_model.stl) (Statens Museum for Kunst, KAS2232).

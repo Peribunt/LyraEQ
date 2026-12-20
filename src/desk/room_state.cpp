@@ -75,6 +75,8 @@ void Room::addSpeaker(bool sub)
     if (speakerCount>=LYRA_MAX_SPEAKERS || (sub && wooferCount>=4)) return;
     const int i = sub ? speakerCount : mains();
     const bool compensate = allAutoGain();
+    const bool syncWoofer = sub && wooferCount > 0;
+    const int wooferSource = syncWoofer ? speakerCount - wooferCount : -1;
     for (int j=speakerCount;j>i;--j) copySpeaker(j,j-1);
     autoGain[i] = compensate;
     ++speakerCount;
@@ -92,10 +94,22 @@ void Room::addSpeaker(bool sub)
         }
     }
     if (sub) ++wooferCount;
-    aim.degrees[i] = listenerBearing(i);
-    aim.pitch_deg[i] = listenerPitch(i);
-    aim.width_deg[i] = 0;
-    lastWidth[i] = 80;
+    if (syncWoofer) {
+        const auto& source = speakers[wooferSource];
+        speakers[i].z = source.z;
+        speakers[i].gain_db = source.gain_db;
+        speakers[i].polarity = source.polarity;
+        autoGain[i] = autoGain[wooferSource];
+        aim.degrees[i] = aim.degrees[wooferSource];
+        aim.pitch_deg[i] = aim.pitch_deg[wooferSource];
+        aim.width_deg[i] = aim.width_deg[wooferSource];
+        lastWidth[i] = lastWidth[wooferSource];
+    } else {
+        aim.degrees[i] = listenerBearing(i);
+        aim.pitch_deg[i] = listenerPitch(i);
+        aim.width_deg[i] = 0;
+        lastWidth[i] = 80;
+    }
     if (autoFace) faceAllSpeakers();
 }
 
@@ -209,6 +223,7 @@ void Desk::switchRoom(Room next)
     roomView = true;
     advanced = mixerView = effectsView = false;
     inspector = 0;
+    roomScroll = 0;
     pending = false;
     refresh();
 }
@@ -363,6 +378,8 @@ Range Desk::range(C id) const
     case C::PosX: return {0,room.width,.01f,L"%.2f m"};
     case C::PosY: return {0,room.depth,.01f,L"%.2f m"};
     case C::Elevation: return {0,room.height,.01f,L"%.2f m"};
+    case C::WooferElevation: return {0,room.height,.01f,L"%.2f m"};
+    case C::WooferGain: return {-24,24,.1f,L"%+.1f dB"};
     case C::Crossfeed: return {0,100,1,L"%.0f%%"};
     default: return {-24,24,.1f,L"%+.1f dB"};
     }
@@ -398,7 +415,7 @@ float Desk::value(C id) const
         if (inspector==Room::allTab) {
             float sum = 0;
             int count = 0;
-            for (int i=0;i<room.speakerCount;++i)
+            for (int i=0;i<room.mains();++i)
                 if (room.aim.width_deg[i] > 0) { sum += room.aim.width_deg[i]; ++count; }
             return count ? sum/count : room.lastWidth[0];
         }
@@ -409,18 +426,30 @@ float Desk::value(C id) const
     case C::Elevation: {
         if (inspector==Room::allTab) {
             float sum = 0;
-            for (int i=0;i<room.speakerCount;++i) sum += room.speakers[i].z;
-            return sum/room.speakerCount;
+            for (int i=0;i<room.mains();++i) sum += room.speakers[i].z;
+            return sum/room.mains();
         }
         return room.speakers[inspector-2].z;
     }
     case C::SpeakerGain: {
         if (inspector==Room::allTab) {
             float sum = 0;
-            for (int i=0;i<room.speakerCount;++i) sum += room.speakers[i].gain_db;
-            return sum/room.speakerCount;
+            for (int i=0;i<room.mains();++i) sum += room.speakers[i].gain_db;
+            return sum/room.mains();
         }
         return room.speakers[inspector-2].gain_db;
+    }
+    case C::WooferElevation: {
+        float sum = 0;
+        int count = 0;
+        for (int i=room.mains();i<room.speakerCount;++i) { sum += room.speakers[i].z; ++count; }
+        return count ? sum/count : 0.f;
+    }
+    case C::WooferGain: {
+        float sum = 0;
+        int count = 0;
+        for (int i=room.mains();i<room.speakerCount;++i) { sum += room.speakers[i].gain_db; ++count; }
+        return count ? sum/count : 0.f;
     }
     default: return room.speakers[inspector-2].gain_db;
     }
@@ -469,7 +498,7 @@ void Desk::setValue(C id, float v)
         if (inspector==1) room.facing_deg = v;
         else if (!room.autoFace) {
             if (inspector==Room::allTab) {
-                for (int i=0;i<room.speakerCount;++i)
+                for (int i=0;i<room.mains();++i)
                     room.aim.degrees[i] = std::remainder(room.listenerBearing(i)+v,360.f);
             } else room.aim.degrees[inspector-2] = std::remainder(room.listenerBearing(inspector-2)+v,360.f);
         }
@@ -477,13 +506,13 @@ void Desk::setValue(C id, float v)
     case C::Pitch:
         if (!room.autoFace) {
             if (inspector==Room::allTab) {
-                for (int i=0;i<room.speakerCount;++i) room.setPitchOffset(i,v);
+                for (int i=0;i<room.mains();++i) room.setPitchOffset(i,v);
             } else room.setPitchOffset(inspector-2,v);
         }
         break;
     case C::BeamWidth:
         if (inspector==Room::allTab) {
-            for (int i=0;i<room.speakerCount;++i) room.aim.width_deg[i] = v;
+            for (int i=0;i<room.mains();++i) room.aim.width_deg[i] = v;
         } else room.aim.width_deg[inspector-2] = v;
         break;
     case C::PosX:
@@ -497,8 +526,8 @@ void Desk::setValue(C id, float v)
     case C::Elevation: {
         if (inspector==Room::allTab) {
             float offset[LYRA_MAX_SPEAKERS];
-            for (int i=0;i<room.speakerCount;++i) offset[i] = room.pitchOffset(i);
-            for (int i=0;i<room.speakerCount;++i) {
+            for (int i=0;i<room.mains();++i) offset[i] = room.pitchOffset(i);
+            for (int i=0;i<room.mains();++i) {
                 room.speakers[i].z = v;
                 if (room.aim.width_deg[i]) room.setPitchOffset(i,offset[i]);
             }
@@ -513,10 +542,17 @@ void Desk::setValue(C id, float v)
         if (room.mirrorPlacement && inspector>=2) room.mirrorSpeaker(i);
         break;
     }
+    case C::WooferElevation:
+        for (int i=room.mains();i<room.speakerCount;++i) room.speakers[i].z = v;
+        if (room.autoFace) room.faceAllSpeakers();
+        break;
     case C::SpeakerGain:
         if (inspector==Room::allTab) {
-            for (int i=0;i<room.speakerCount;++i) room.speakers[i].gain_db = v;
+            for (int i=0;i<room.mains();++i) room.speakers[i].gain_db = v;
         } else room.speakers[inspector-2].gain_db = v;
+        break;
+    case C::WooferGain:
+        for (int i=room.mains();i<room.speakerCount;++i) room.speakers[i].gain_db = v;
         break;
     default: break;
     }

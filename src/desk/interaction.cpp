@@ -327,12 +327,25 @@ void Desk::activate(Hit hit)
     case C::BypassEq:
         if (!routingActive()) { remember(); room.bypassEq = !room.bypassEq; commit(true); }
         break;
-    case C::AutoGain:
+    case C::AutoGain: {
         remember();
-        if (inspector==Room::allTab) std::fill_n(room.autoGain.begin(),room.speakerCount,!room.allAutoGain());
-        else room.autoGain[inspector-2] = !room.autoGain[inspector-2];
+        if (inspector==Room::allTab) {
+            const int mains = room.mains();
+            const bool all = std::all_of(room.autoGain.begin(),room.autoGain.begin()+mains,[](bool on){ return on; });
+            std::fill_n(room.autoGain.begin(),mains,!all);
+        } else room.autoGain[inspector-2] = !room.autoGain[inspector-2];
         commit(true);
         break;
+    }
+    case C::WooferAutoGain: {
+        if (room.speakerCount <= room.mains()) break;
+        remember();
+        const int mains = room.mains();
+        const bool all = std::all_of(room.autoGain.begin()+mains,room.autoGain.begin()+room.speakerCount,[](bool on){ return on; });
+        std::fill_n(room.autoGain.begin()+mains,room.speakerCount-mains,!all);
+        commit(true);
+        break;
+    }
     case C::AutoFace:
         remember();
         room.autoFace = !room.autoFace;
@@ -359,7 +372,7 @@ void Desk::activate(Hit hit)
         room.original = !room.original;
         commit(true);
         break;
-    case C::Inspector: inspector = hit.index; break;
+    case C::Inspector: inspector = hit.index; roomScroll = 0; break;
     case C::HeadsetMenu: menu = C::HeadsetMenu; break;
     case C::SetHeadset:
         headsetChoice = Headphones(hit.index);
@@ -402,11 +415,11 @@ void Desk::activate(Hit hit)
         const bool wantDirectional = hit.index != 0;
         if (inspector == Room::allTab) {
             bool same = true;
-            for (int i=0;i<room.speakerCount;++i)
+            for (int i=0;i<room.mains();++i)
                 if ((room.aim.width_deg[i] > 0) != wantDirectional) { same = false; break; }
             if (same) break;
             remember();
-            for (int i=0;i<room.speakerCount;++i) {
+            for (int i=0;i<room.mains();++i) {
                 auto& width = room.aim.width_deg[i];
                 if (!wantDirectional) {
                     if (width) room.lastWidth[i] = width;
@@ -429,11 +442,24 @@ void Desk::activate(Hit hit)
         remember();
         if (inspector == Room::allTab) {
             bool allPositive = true;
-            for (int i=0;i<room.speakerCount;++i)
+            for (int i=0;i<room.mains();++i)
                 if (room.speakers[i].polarity < 0) { allPositive = false; break; }
             const int target = allPositive ? -1 : 1;
-            for (int i=0;i<room.speakerCount;++i) room.speakers[i].polarity = target;
+            for (int i=0;i<room.mains();++i) room.speakers[i].polarity = target;
         } else room.speakers[inspector-2].polarity *= -1;
+        commit(true);
+        break;
+    case C::WooferPolarity:
+        if (room.speakerCount <= room.mains()) break;
+        remember();
+        {
+            const int mains = room.mains();
+            bool allPositive = true;
+            for (int i=mains;i<room.speakerCount;++i)
+                if (room.speakers[i].polarity < 0) { allPositive = false; break; }
+            const int target = allPositive ? -1 : 1;
+            for (int i=mains;i<room.speakerCount;++i) room.speakers[i].polarity = target;
+        }
         commit(true);
         break;
     case C::Preset: case C::Reset:
@@ -714,6 +740,11 @@ void Desk::wheel(float delta)
         return;
     }
     if (pressed.id != C::None || menu != C::None) return;
+    if (roomView && inspector == Room::allTab && roomScrollMax > 0 && ui::contains(roomScrollBox, mouse)) {
+        roomScroll = std::clamp(roomScroll - delta * roomScrollStep, 0.f, roomScrollMax);
+        refresh();
+        return;
+    }
     if (advanced) {
         if (page==0) scrollCorrection(-int(std::copysign(3.f,delta)));
         return;

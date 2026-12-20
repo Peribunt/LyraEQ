@@ -14,7 +14,7 @@ C editedParameter(Hit hit)
 
 static bool lengthField(C id)
 {
-    return (id>=C::Width && id<=C::Height) || id==C::PosX || id==C::PosY || id==C::Elevation;
+    return (id>=C::Width && id<=C::Height) || id==C::PosX || id==C::PosY || id==C::Elevation || id==C::WooferElevation;
 }
 
 float Desk::display(C id,float v) const
