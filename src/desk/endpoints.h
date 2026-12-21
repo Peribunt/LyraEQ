@@ -41,7 +41,7 @@ class InputMonitor {
 public:
     InputMonitor();
     ~InputMonitor();
-    void start(const Endpoint& input, const Endpoint& output);
+    void start(const Endpoint& input, const Endpoint& output, bool rawOutput = false);
     void stop();
     std::wstring poll();
     bool running() const;
@@ -50,11 +50,13 @@ public:
     void setGainDb(float db);
     const std::wstring& source() const { return inputId; }
     const std::wstring& destination() const { return outputId; }
+    bool rawOutput() const { return raw; }
 private:
     struct Stream;
     std::unique_ptr<Stream> stream;
     std::wstring inputId, outputId;
     float gain = defaultGainDb;
+    bool raw = false;
 };
 
 // UI thread. Levels and peak holds are linear (1 = 0 dBFS).

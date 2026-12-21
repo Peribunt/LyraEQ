@@ -4,6 +4,7 @@
 #include "live_config.h"
 #include "routing_setup.h"
 #include "setup/diagnostics.h"
+#include <algorithm>
 #include <shellapi.h>
 #include <utility>
 
@@ -60,6 +61,19 @@ void Desk::startRouting(std::wstring_view outputId)
     routeDeadline = GetTickCount64()+20000;
     routeCheck = 0;
     refresh();
+}
+
+void Desk::syncRoutingRelay()
+{
+    if (!routingActive()) return;
+    const bool raw = !bypass && room.enabled && room.bypassEq;
+    if (routingRelay.rawOutput()==raw) return;
+    const auto input = std::find_if(audio.inputs.begin(),audio.inputs.end(),
+        [&](const Endpoint& endpoint){ return endpoint.id==routeCapture; });
+    const auto output = std::find_if(audio.devices.begin(),audio.devices.end(),
+        [&](const Endpoint& endpoint){ return endpoint.id==routeOutput; });
+    if (input==audio.inputs.end() || output==audio.devices.end()) return;
+    routingRelay.start(*input,*output,raw);
 }
 
 void Desk::stopRouting(bool closing)
@@ -193,7 +207,7 @@ void Desk::routingTick(bool devicesChanged)
             return;
         }
         routingRelay.setGainDb(0.f);
-        routingRelay.start(*path.capture,*path.output);
+        routingRelay.start(*path.capture,*path.output,!bypass && room.enabled && room.bypassEq);
         routePhase = Phase::Starting;
         routeCheck = 0;
         refresh();

@@ -58,6 +58,7 @@ void Desk::apply()
     pending = false;
     dirty = true;
     audio.apply(eq,bypass,room.active(),effects);
+    syncRoutingRelay();
 }
 
 void Desk::commit(bool acoustic)
@@ -325,7 +326,9 @@ void Desk::activate(Hit hit)
         }
         break;
     case C::BypassEq:
-        if (!routingActive()) { remember(); room.bypassEq = !room.bypassEq; commit(true); }
+        remember();
+        room.bypassEq = !room.bypassEq;
+        commit(true);
         break;
     case C::AutoGain: {
         remember();

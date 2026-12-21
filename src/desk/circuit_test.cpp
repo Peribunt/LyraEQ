@@ -123,10 +123,13 @@ void checkRouted(Circuit& circuit,const fs::path& dir,const Endpoint& cable,cons
     const auto config = routed(&room);
     const auto music = playback(config,cable), physical = playback(config,output);
     const auto none = std::string::npos;
-    require(once(music,"DynamicConvolution:") && music.find("LyraEQRoom -7.5\r\n")!=none &&
-            music.find("Preamp:")==none && music.find("Fc 1300 Hz")==none && music.find("GraphicEQ:")==none &&
-            music.find("Copy:")==none && music.find("Headphone correction")==none,
-            "Music must mix the original in Room without EQ or correction");
+    require(once(music,"DynamicConvolution:") && music.find("LyraEQRoom\r\n")!=none &&
+            music.find("Copy: LROOM=L RROOM=R")!=none && music.find("Channel: LROOM RROOM")!=none &&
+            music.find("Fc 1300 Hz")!=none && music.find("Copy: L=LROOM+")!=none &&
+            music.find("Fc 1300 Hz")<music.find("Delay: ") &&
+            music.find("Preamp: -11")>music.find("Copy: L=LROOM+") &&
+            once(music,"Headphone correction"),
+            "Routed bypass must keep Room wet un-EQed and equalize, delay and correct the dry channels");
     require(once(physical,"Preamp: -6") && once(physical,"Fc 1300 Hz") && once(physical,"Preamp: -11") &&
             physical.find("Fc 1300 Hz")<physical.find("Preamp: -11") && physical.find("DynamicConvolution:")==none,
             "Shared output must apply EQ then correction exactly once");
@@ -134,13 +137,19 @@ void checkRouted(Circuit& circuit,const fs::path& dir,const Endpoint& cable,cons
     require(physical==playback(normal,output) && routed(nullptr)==normal,
             "Disabling Room changed shared EQ or left processing on Music");
     room.bypassEq = false;
-    require(routed(&room)==config,"Room EQ bypass changed the downstream mix");
+    const auto shared = routed(&room);
+    const auto sharedMusic = playback(shared,cable);
+    require(sharedMusic.find("LyraEQRoom -7.5\r\n")!=none &&
+            sharedMusic.find("Preamp:")==none && sharedMusic.find("Fc 1300 Hz")==none &&
+            sharedMusic.find("Copy:")==none && sharedMusic.find("Headphone correction")==none &&
+            shared!=config,
+            "Disabling room EQ bypass changed the shared routed Music path");
     auto filter = roomFilter(music);
     filter->initialize(48000,256,{L"L",L"R"});
     const auto initial = arrival(*filter);
     room.listener_x = 6;
     const auto uncorrected = routed(&room,false);
-    require(playback(uncorrected,cable)==music && arrival(*filter)>initial+150,
+    require(playback(uncorrected,cable)==sharedMusic && arrival(*filter)>initial+150,
             "Routed Room did not follow the live Music mapping");
     require(playback(uncorrected,output)==playback(circuit.build(dir,{output},eq,false,nullptr,{},nullptr,nullptr,false),output),
             "Disabling correction changed shared EQ or retained correction");
@@ -152,11 +161,27 @@ void checkRouted(Circuit& circuit,const fs::path& dir,const Endpoint& cable,cons
     std::ifstream params(dir/L"LyraEQ"/L"room-params-v2.bin",std::ios::binary);
     require(params.seekg(12).read(reinterpret_cast<char*>(&trim),sizeof trim) &&
             std::abs(trim-room.preampDb+6.0206f)<.001f &&
-            playback(mix,cable).find("DynamicConvolution: LyraEQRoom -6.0")!=none && playback(mix,output)==physical,
+            playback(mix,cable).find("DynamicConvolution: LyraEQRoom\r\n")!=none &&
+            playback(mix,cable).find("Copy: L=LROOM+0.500000*L R=RROOM+0.500000*R")!=none &&
+            playback(mix,output)==physical,
             "Routed crossfade lost Room trim, dry gain or shared EQ");
     room.mix = 0;
     require(routed(&room)==normal,"Zero Room mix did not leave only the shared output chain");
+    room.original = false;
+    room.bypassEq = true;
     room.mix = 1;
+    const auto wetOnly = routed(&room);
+    const auto wetMusic = playback(wetOnly,cable);
+    require(wetMusic.find("DynamicConvolution:")!=none && wetMusic.find("Fc 1300 Hz")==none &&
+            wetMusic.find("Copy:")==none && once(wetMusic,"Headphone correction") &&
+            playback(wetOnly,output)==physical,
+            "Routed room-only bypass without original channels must omit main EQ");
+    room.original = true;
+    room.mix = 1;
+    const auto noCorrection = routed(&room,false);
+    require(playback(noCorrection,cable).find("Headphone correction")==none &&
+            playback(noCorrection,output).find("Headphone correction")==none,
+            "Disabling correction leaked into routed room bypass");
     room.listener_x = 2;
     room.listener_y = 1;
     room.speakers[0] = {2,1,1.2f,-3,1};

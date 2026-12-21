@@ -131,7 +131,11 @@ When original-channel mix is enabled, generated routing uses `Copy:`/`Channel:`
 to apply the main EQ curve and preamp to the dry/original channels only, delays
 the dry path to match the room filter's direct-arrival latency, mixes them with
 the un-EQed room output, and keeps headphone correction active after the mix;
-with original-channel mix disabled the main EQ curve is omitted.
+with original-channel mix disabled the main EQ curve is omitted. The same
+routing is used on **Lyra Music** when app routing is active: the relay opens a
+raw render stream to the physical output so the room-bypassed Music chain is
+not equalized a second time, while Media and system sounds keep the physical
+output's EQ and correction.
 
 Room changes no longer synthesize BRIRs or rewrite config. Whenever the room
 state changes, Studio publishes a compact 512-byte snapshot to

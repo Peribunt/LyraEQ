@@ -685,7 +685,7 @@ void Desk::analysisPanel()
     const Mix mix(room);
     const auto routing = std::wstring(L"Preview   ·   ")+(mix.wet>0?number(L"Room %+.1f dB",20*std::log10(mix.wet)):L"Room muted")+
         (mix.dry>0?number(L"   ·   Original %+.1f dB",20*std::log10(mix.dry)):L"   ·   Original off")+
-        (bypass?L"   ·   EQ and correction bypassed":routingActive()?L"   ·   Shared EQ":room.bypassEq?L"   ·   EQ on original only":L"   ·   EQ on");
+        (bypass?L"   ·   EQ and correction bypassed":room.bypassEq?L"   ·   EQ on original only":L"   ·   EQ on");
     canvas.text(routing,box(42,footer+68,w-28,21),12,soft,400);
     const auto hint = bypass ? L"WAV   ·   Stereo float32, uncorrected impulse only" :
         L"WAV   ·   Stereo float32 impulse with active headphone correction, without mix or main EQ";

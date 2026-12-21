@@ -141,6 +141,7 @@ private:
     void startRouting(std::wstring_view outputId);
     void stopRouting(bool closing);
     void routingTick(bool devicesChanged);
+    void syncRoutingRelay();
     AppMixer mixer;
     bool mixerView = false;
     bool mixerEnabled() const { return routingActive() && !audio.noSync; }

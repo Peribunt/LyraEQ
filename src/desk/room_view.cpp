@@ -231,8 +231,7 @@ void Desk::roomPanel()
         field(2,C::Temperature,w<300?L"Temp.":L"Temperature");
         const float originalY = middle(3);
         switchRow(box(x,originalY-15,w,30),{C::Original},L"Mix original channels",room.original,white);
-        if (routingActive()) canvas.text(L"Shared EQ follows Room",box(x,middle(4)-row/2,w,row),13,muted);
-        else switchRow(box(x,middle(4)-row/2,w,row),{C::BypassEq},L"Bypass EQ for room only",room.bypassEq,accent);
+        switchRow(box(x,middle(4)-row/2,w,row),{C::BypassEq},L"Bypass EQ for room only",room.bypassEq,accent);
         field(5,C::RoomPreamp,L"Room trim");
         canvas.line({x,middle(5)+row/2},{end,middle(5)+row/2},border);
         canvas.text(L"First reflections",box(x,middle(6)-15,145,30),14,white,550);

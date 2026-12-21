@@ -32,6 +32,7 @@ void Desk::mixerPanel()
         routePhase==RoutePhase::Starting ? L"Starting Lyra Music…" :
         busy ? L"Setting up Lyra Music and Lyra Media…" :
         active && bypass ? L"Routing on  ·  Processing bypassed" :
+        active && room.enabled && room.bypassEq ? L"Room EQ bypassed  ·  Original channels keep EQ" :
         active && !audio.connected ? L"Applying shared EQ…" :
         L"Shared EQ and headphone correction  ·  Room for Music only";
     const std::wstring_view hint = audio.noSync ? L"" : busy ? L"Approve the Windows setup prompt if shown." :

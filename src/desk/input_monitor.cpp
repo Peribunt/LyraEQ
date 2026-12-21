@@ -19,13 +19,25 @@ struct Event {
 };
 
 // Use normal shared playback so Windows runs the selected output's APO once.
-// The microphone's recording path and the Windows default are left untouched.
-HRESULT open(IMMDeviceEnumerator* devices, const std::wstring& id, ComPtr<IAudioClient>& client)
+// A raw stream is used only for routed Music when the room bypasses EQ: the
+// cable already carries the complete Music chain, so the physical output's
+// APO must not process the relay a second time.
+HRESULT open(IMMDeviceEnumerator* devices, const std::wstring& id, ComPtr<IAudioClient>& client, bool raw)
 {
     ComPtr<IMMDevice> device;
     HRESULT hr = devices->GetDevice(id.c_str(),&device);
     if (FAILED(hr)) return hr;
-    return device->Activate(__uuidof(IAudioClient),CLSCTX_ALL,nullptr,&client);
+    hr = device->Activate(__uuidof(IAudioClient),CLSCTX_ALL,nullptr,&client);
+    if (FAILED(hr) || !raw) return hr;
+    ComPtr<IAudioClient2> client2;
+    hr = client.As(&client2);
+    if (FAILED(hr)) return hr;
+    AudioClientProperties properties{};
+    properties.cbSize = sizeof properties;
+    properties.bIsOffload = FALSE;
+    properties.eCategory = AudioCategory_Other;
+    properties.Options = AUDCLNT_STREAMOPTIONS_RAW;
+    return client2->SetClientProperties(&properties);
 }
 
 float amplitude(float db) { return std::pow(10.f,db/20.f); }
@@ -43,7 +55,7 @@ void monitorSamples(float* dst, const float* src, UINT32 frames, UINT32 channels
     }
 }
 
-HRESULT listen(HANDLE stop, const std::wstring& input, const std::wstring& output,
+HRESULT listen(HANDLE stop, const std::wstring& input, const std::wstring& output, bool rawOutput,
                const std::atomic<float>& gain, std::atomic<bool>& running)
 {
     const HRESULT init = CoInitializeEx(nullptr,COINIT_MULTITHREADED);
@@ -55,7 +67,7 @@ HRESULT listen(HANDLE stop, const std::wstring& input, const std::wstring& outpu
     Event ready;
     if (!ready.value) return HRESULT_FROM_WIN32(GetLastError());
     ComPtr<IAudioClient> mic,sink;
-    if (FAILED(hr=open(devices.Get(),input,mic)) || FAILED(hr=open(devices.Get(),output,sink))) return hr;
+    if (FAILED(hr=open(devices.Get(),input,mic,false)) || FAILED(hr=open(devices.Get(),output,sink,rawOutput))) return hr;
     WAVEFORMATEX* native = nullptr;
     if (FAILED(hr=mic->GetMixFormat(&native))) return hr;
     const UINT32 rate = native->nSamplesPerSec;
@@ -130,19 +142,20 @@ struct InputMonitor::Stream {
 InputMonitor::InputMonitor() = default;
 InputMonitor::~InputMonitor() = default;
 
-void InputMonitor::start(const Endpoint& input, const Endpoint& output)
+void InputMonitor::start(const Endpoint& input, const Endpoint& output, bool rawOutput)
 {
     stop();
     stream = std::make_unique<Stream>(gain);
     inputId=input.id;
     outputId=output.id;
+    raw=rawOutput;
     if (!stream->stop.value) return;
-    stream->result = std::async(std::launch::async,[s=stream.get(),in=inputId,out=outputId,cable=input.vb==VbRole::CableOutput] {
+    stream->result = std::async(std::launch::async,[s=stream.get(),in=inputId,out=outputId,rawOutput,cable=input.vb==VbRole::CableOutput] {
         // A newly attached APO can invalidate the first WASAPI clients while
         // Windows Audio finishes restarting. Reopen only the same cable pair.
         const auto deadline = GetTickCount64()+5000;
         for (;;) {
-            const auto hr = listen(s->stop.value,in,out,s->level,s->running);
+            const auto hr = listen(s->stop.value,in,out,rawOutput,s->level,s->running);
             s->running = false;
             if (!cable || hr!=AUDCLNT_E_DEVICE_INVALIDATED || GetTickCount64()>=deadline) return hr;
             if (WaitForSingleObject(s->stop.value,250)!=WAIT_TIMEOUT) return S_OK;
@@ -166,6 +179,7 @@ void InputMonitor::stop()
     stream.reset();
     inputId.clear();
     outputId.clear();
+    raw=false;
 }
 
 std::wstring InputMonitor::poll()

@@ -331,6 +331,21 @@ std::string publishRoom(LyraStudio* session,const SoundRoom& room,double dryGain
     return snippet;
 }
 
+std::string separateDrySnippet(const SoundRoom& room,std::string snippet,const std::string& filters,
+                               double dryGain,int sampleRate)
+{
+    if (!(dryGain>0)) return snippet;
+    const auto gain = std::to_string(dryGain);
+    auto dryFilters = filters;
+    // A per-band reset to 'all' would include the virtual wet channels.
+    for (size_t i=0;(i=dryFilters.find("Channel: all\r\n",i))!=std::string::npos;)
+        dryFilters.replace(i,12,"Channel: L R");
+    const double delayMs = dryAlignmentDelayMs(room,sampleRate);
+    return "Copy: LROOM=L RROOM=R\r\nChannel: LROOM RROOM\r\n"+snippet+
+           "Channel: L R\r\n"+dryFilters+"Channel: L R\r\nDelay: "+effectNumber(delayMs)+" ms\r\n"+
+           "Copy: L=LROOM+"+gain+"*L R=RROOM+"+gain+"*R\r\n";
+}
+
 void compose(std::string& result,const Outputs& outputs,const Equalizer& eq,const SoundRoom* room,
              LyraStudio* session,bool media,const std::string* correction,const Effects& effects)
 {
@@ -346,17 +361,8 @@ void compose(std::string& result,const Outputs& outputs,const Equalizer& eq,cons
     if (!bypassEq) route(result,outputs.devices,filters);
     if (room) {
         auto snippet = publishRoom(session,*room,dryGain,media,bypassEq);
-        if (bypassEq && dryGain) {
-            const auto gain = std::to_string(dryGain);
-            auto dryFilters = filters;
-            // A per-band reset to 'all' would include the virtual wet channels.
-            for (size_t i=0;(i=dryFilters.find("Channel: all\r\n",i))!=std::string::npos;)
-                dryFilters.replace(i,12,"Channel: L R");
-            const double delayMs = dryAlignmentDelayMs(*room,outputs.stereoRate);
-            snippet = "Copy: LROOM=L RROOM=R\r\nChannel: LROOM RROOM\r\n"+snippet+
-                      "Channel: L R\r\n"+dryFilters+"Channel: L R\r\nDelay: "+effectNumber(delayMs)+" ms\r\n"+
-                      "Copy: L=LROOM+"+gain+"*L R=RROOM+"+gain+"*R\r\n";
-        }
+        if (bypassEq)
+            snippet = separateDrySnippet(*room,std::move(snippet),filters,dryGain,outputs.stereoRate);
         route(result,outputs.stereo,snippet);
         if (bypassEq && !outputs.eqOnly.empty()) route(result,outputs.eqOnly,filters);
     }
@@ -412,16 +418,33 @@ std::string Circuit::buildRouted(const std::filesystem::path& data,const Endpoin
     if (correctionEnabled && !correction) reloadCorrection(data);
     try {
         std::string result;
-        if (room) {
-            if (!music) music = studio::live(data,studio::Mapping::Music);
-            // Both wet and dry reach the same downstream EQ, even with bypassEq.
-            route(result,{cable.guid.begin(),cable.guid.end()},publishRoom(music,*room,originalGain(*room),false));
-        }
+        const std::string cableId(cable.guid.begin(),cable.guid.end());
         const std::string id(output.guid.begin(),output.guid.end());
         const std::string before = effectsBefore(effects);
         const std::string after = effectsAfter(effects);
+        const std::string filters = eqConfig(eq);
+        if (room) {
+            if (!music) music = studio::live(data,studio::Mapping::Music);
+            if (room->bypassEq) {
+                // The relay renders raw so Music skips the physical output APO;
+                // carry the complete Music chain on the cable, with EQ applied
+                // only to the original channels and headphone correction last.
+                const double dryGain = originalGain(*room);
+                auto snippet = publishRoom(music,*room,dryGain,false,true);
+                snippet = separateDrySnippet(*room,std::move(snippet),filters,dryGain,cable.rate);
+                if (!before.empty()) route(result,cableId,before);
+                route(result,cableId,snippet);
+                if (!after.empty()) route(result,cableId,after);
+                if (correctionEnabled && !correction->empty()) route(result,cableId,*correction);
+            } else {
+                // Both wet and dry reach the physical output's shared EQ and
+                // correction through the relay; the cable only renders Room.
+                route(result,cableId,publishRoom(music,*room,originalGain(*room),false));
+            }
+        }
+        // Media and system sounds still use the physical output's APO.
         if (!before.empty()) route(result,id,before);
-        route(result,id,eqConfig(eq));
+        route(result,id,filters);
         if (!after.empty()) route(result,id,after);
         if (correctionEnabled && !correction->empty()) route(result,id,*correction);
         result += "Device: all\r\n";
