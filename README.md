@@ -57,6 +57,18 @@
   <br><b>Head tracking</b> — optional Argus webcam tracking with a 468-point face mesh, PnP head pose, calibration and live listener facing.
 </td>
 </tr>
+<tr>
+<td><img src="assets/features/desk-effects.png" alt="Effects" width="100%"></td>
+<td><img src="assets/features/desk-mixer.png" alt="Mixer" width="100%"></td>
+</tr>
+<tr>
+<td><img src="assets/features/desk-all-speakers.png" alt="All speakers" width="100%"></td>
+<td><img src="assets/features/desk-sound.png" alt="Room sound" width="100%"></td>
+</tr>
+<tr>
+<td><img src="assets/features/desk-spinorama.png" alt="Spinorama" width="100%"></td>
+<td><img src="assets/features/desk-preferences.png" alt="Preferences" width="100%"></td>
+</tr>
 </table>
 
 ## Performance
