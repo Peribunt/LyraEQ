@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
-#include "beats.h"
 #include <memory>
 #include <string>
 #include <string_view>
@@ -22,6 +21,12 @@ struct Endpoint {
 // Active endpoints, with the Windows default first in each list.
 struct Endpoints { std::vector<Endpoint> playback, inputs; };
 Endpoints scanEndpoints();
+
+// The caller has initialized COM. Query only the current user's active Windows
+// default, without opening a stream or falling back to another playback device.
+Endpoint defaultPlayback();
+int installedPlaybackIndex(const std::vector<Endpoint>& playback, std::wstring_view guid);
+bool acceptInstalledPlayback(std::vector<std::wstring>& selected, const Endpoint& target);
 
 // VB-CABLE setup can promote its new endpoints for every Windows role.
 class AudioDefaults {
@@ -65,11 +70,10 @@ public:
     Meter();
     ~Meter();
     void monitor(const Endpoint* endpoint);
-    void tick(bool trackBeats);
+    void tick();
     void reset();
 
     float left = 0, right = 0, holdL = 0, holdR = 0;
-    Levels levels;
     bool clipL = false, clipR = false, tap = false, available = false;
     std::wstring status = L"No output";
 

@@ -10,6 +10,7 @@ namespace fs = std::filesystem;
 // this wParam to request a full shutdown (older builds always quit).
 inline constexpr unsigned quitDesk = 1;
 inline constexpr wchar_t uninstallKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\LyraDesk";
+inline constexpr wchar_t firstPlayback[] = L"FirstPlayback";
 inline fs::path dataOverride, configOverride;
 fs::path dataFolder();
 fs::path configDirectory();
@@ -29,6 +30,7 @@ void restore(const fs::path& dir);
 struct UninstallOptions {
     bool keepCable = true, keepApo = false;
 };
+// --attach also provisions the engine, in the same elevated transaction.
 // Returns true when Windows needs a restart to complete the change.
-bool setupEngine(const fs::path& folder, const UninstallOptions* removal = nullptr);
+bool setupEngine(const fs::path& folder, const UninstallOptions* removal, const std::wstring& playback = {});
 }

@@ -399,7 +399,6 @@ std::wstring frequency(double hz) { return hz>=1000 ? number(L"%.0fk",hz/1000) :
 
 void earChart(Canvas& canvas,Rect r,const Metrics& m,std::vector<Point>& line)
 {
-    canvas.fill(r,panel,9);
     canvas.text(L"Ear resonance  /  dB",box(r.left+15,r.top+5,190,26),14,white,550);
     const auto [low,peak] = std::minmax_element(m.ear.begin(),m.ear.end(),[](Point a,Point b){ return a.y<b.y; });
     canvas.text(number(L"Peak  %+.1f dB",peak->y)+number(L" at %.0f Hz",peak->x),{r.left+205,r.top+5,r.right-15,r.top+31},12,soft,450,2);
@@ -431,7 +430,6 @@ void earChart(Canvas& canvas,Rect r,const Metrics& m,std::vector<Point>& line)
 template<class Value,class Label>
 void bars(Canvas& canvas,Rect r,const wchar_t* title,int count,Value value,Label label,bool seconds)
 {
-    canvas.fill(r,panel,9);
     canvas.text(title,box(r.left+15,r.top+5,r.right-r.left-30,26),14,white,550);
     if (!count) {
         canvas.text(L"Direct path only",r,13,soft,450,1);
@@ -586,9 +584,10 @@ void Desk::analysisPanel()
     const auto button = [&](float x,float y,float span,int index,std::wstring_view label,bool enabled=true,bool selected=false) {
         action(box(x,y,span,30),Control::AnalysisAction,index,label,enabled,selected);
     };
-    button(28,128,98,Overview,L"Overview",true,state.tab==Overview);
-    button(132,128,90,Bands,L"Bands",true,state.tab==Bands);
-    button(228,128,108,Paths,L"Reflections",true,state.tab==Paths);
+    check(box(28,124,108,38),{Control::AnalysisAction,Overview},L"Overview",state.tab==Overview,true);
+    check(box(136,124,96,38),{Control::AnalysisAction,Bands},L"Bands",state.tab==Bands,true);
+    check(box(232,124,114,38),{Control::AnalysisAction,Paths},L"Reflections",state.tab==Paths,true);
+    canvas.line({28,top-1},{end,top-1},border);
     if (followingHead()) {
         canvas.text(number(L"Analysis pose: %+.1f°",state.snapshot.facing_deg),{346,128,end-135,158},13,soft,500,2);
         button(end-120,128,120,Measure,L"Update pose",!busy);
@@ -597,7 +596,6 @@ void Desk::analysisPanel()
             {346,128,end,158},12,muted,400,2);
     }
     if (!state.metrics || changedRoom) {
-        canvas.fill({28,top,end,bottom},panel,9);
         canvas.text(busy?L"Analyzing the room…":L"Room analysis unavailable",{28,top,end,bottom},15,soft,500,1);
         if (!busy) button(width/2-52,(top+bottom)/2+22,104,Measure,L"Retry");
         return;
@@ -616,16 +614,15 @@ void Desk::analysisPanel()
         const float row = std::clamp((bottom-top)*.18f,44.f,70.f);
         for (int i=0;i<10;++i) {
             const float x = 28+(i%5)*w/5, y = top+(i/5)*row;
-            if (i%5) canvas.line({x,y+4},{x,y+row-4},border);
             canvas.text(labels[i],box(x,y,w/5,row*.42f),12,muted,450,1);
             canvas.text(values[i],box(x,y+row*.39f,w/5,row*.58f),16,white,550,1);
         }
         const float y = top+2*row+9;
-        earChart(canvas,{28,y,width/2-5,bottom},m,state.line);
-        bars(canvas,{width/2+5,y,end,bottom},L"RT60 by octave  /  seconds",int(m.bands.size()),
+        const float split = 28+w*.58f;
+        earChart(canvas,{28,y,split-5,bottom},m,state.line);
+        bars(canvas,{split+5,y,end,bottom},L"RT60 by octave  /  seconds",int(m.bands.size()),
             [&](int i){ return m.bands[i].sabine; },[&](int i){ return frequency(m.bands[i].hz); },true);
     } else if (state.tab==Bands) {
-        canvas.fill({28,top,end,bottom},panel,9);
         const float row = (bottom-top-14)/(m.bands.size()+1);
         const std::wstring headers[] = {L"Band (Hz)",L"Absorption",L"Reflection",L"Sabine (s)",L"Eyring (s)",L"Decay (dB/s)",L"Bounces to −60 dB"};
         tableRow(box(34,top+7,w-12,row),0,headers);
@@ -638,7 +635,6 @@ void Desk::analysisPanel()
         }
     } else {
         const float cut = 28+w*.6f;
-        canvas.fill({28,top,cut-5,bottom},panel,9);
         canvas.text(number(L"Listener   ·   %.0f paths",m.paths)+number(L"   ·   %.0f reflections",m.reflections)+
             number(L"   ·   %.0f / s",m.rate),box(43,top+4,cut-62,28),14,white,550);
         const float row = std::min(44.f,(bottom-top-74)/(m.sources.size()+1));
@@ -658,13 +654,13 @@ void Desk::analysisPanel()
             [&](int n){ return m.orders[n]; },[](int n){ return std::to_wstring(n+1); },false);
     }
 
-    canvas.fill({28,footer,end,height-90},panel,9);
+    canvas.line({28,footer},{end,footer},border);
     const float y = footer+10;
-    canvas.text(L"BRIR",box(41,y,44,30),14,white,600);
-    button(85,y,45,All,L"All",!busy,state.source<0);
+    canvas.text(L"BRIR",box(28,y,44,30),14,white,600);
+    button(72,y,45,All,L"All",!busy,state.source<0);
     for (int i=0;i<room.speakerCount;++i)
-        button(135+i*46.f,y,42,All+1+i,room.label(i),!busy,state.source==i);
-    const float right = end-12;
+        button(122+i*46.f,y,42,All+1+i,room.label(i),!busy,state.source==i);
+    const float right = end;
     button(right-515,y,96,Compute,L"Compute",!busy && !state.ir);
     button(right-407,y,61,Click,L"Click",!busy);
     button(right-340,y,97,Noise,L"Noise burst",!busy);
@@ -681,14 +677,14 @@ void Desk::analysisPanel()
             number(L"    ·    %.0f paths/ear",(ir.channels+1)/2)+number(L"    ·    %.2f s",double(ir.samples.size())/sampleRate)+
             number(L" (%.0f samples at 48 kHz)",double(ir.samples.size()));
     }
-    canvas.text(detail,box(42,footer+44,w-28,24),13,white,450);
+    canvas.text(detail,box(28,footer+44,w,24),13,white,450);
     const Mix mix(room);
     const auto routing = std::wstring(L"Preview   ·   ")+(mix.wet>0?number(L"Room %+.1f dB",20*std::log10(mix.wet)):L"Room muted")+
         (mix.dry>0?number(L"   ·   Original %+.1f dB",20*std::log10(mix.dry)):L"   ·   Original off")+
         (bypass?L"   ·   EQ and correction bypassed":room.bypassEq?L"   ·   EQ on original only":L"   ·   EQ on");
-    canvas.text(routing,box(42,footer+68,w-28,21),12,soft,400);
+    canvas.text(routing,box(28,footer+68,w,21),12,soft,400);
     const auto hint = bypass ? L"WAV   ·   Stereo float32, uncorrected impulse only" :
         L"WAV   ·   Stereo float32 impulse with active headphone correction, without mix or main EQ";
-    canvas.text(state.status.empty()?std::wstring_view(hint):std::wstring_view(state.status),box(42,footer+89,w-28,21),12,
+    canvas.text(state.status.empty()?std::wstring_view(hint):std::wstring_view(state.status),box(28,footer+89,w,21),12,
         state.status.empty()?muted:white,450);
 }

@@ -246,9 +246,9 @@ void Audio::scan()
     state->nextScan = GetTickCount64()+(state->appRouting ? 1000 : 5000);
 }
 
-bool Audio::tick(bool trackBeats)
+bool Audio::tick()
 {
-    Meter::tick(trackBeats);
+    Meter::tick();
     if (!monitorInput.source().empty()) {
         if (!canListen()) monitorInput.stop();
         else if (auto error=monitorInput.poll(); !error.empty()) message = std::move(error);

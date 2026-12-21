@@ -212,7 +212,6 @@ void Desk::activate(Hit hit)
         if (hit.id==C::Monitor) {
             audio.watch(hit.index);
             updateHeadset();
-            waves.clear();
             dirty = true;
         } else if (hit.id==C::Detach) audio.setup(hit.index,false);
         else {
@@ -303,7 +302,16 @@ void Desk::activate(Hit hit)
     case C::AnalysisAction: analysisAction(hit.index); break;
     case C::Units: imperial = hit.index!=0; preferences(true); break;
     case C::Theme: theme = hit.index; preferences(true); break;
-    case C::CheckUpdate: checkUpdate(hit.index!=0); break;
+    case C::CheckUpdate: checkUpdate(false); break;
+    case C::StartupCheck: toggleStartupCheck(); break;
+    case C::DismissUpdate: updateNotice = false; break;
+    case C::InstallUpdate:
+        if (updateNotice && !updateJob.valid() && !update.available.tag.empty() && !audio.installing()) {
+            downloading = true;
+            update.message = L"Downloading and verifying the installer…";
+            updateJob = releases::install(update.available,installedDesk);
+        }
+        break;
     case C::Releases: ShellExecuteW(window,L"open",L"https://github.com/Peribunt/LyraEQ/releases",nullptr,nullptr,SW_SHOWNORMAL); break;
     case C::Inputs: menu = C::Inputs; scroll = 0; audio.scan(); break;
     case C::ResetInputGain:
@@ -413,8 +421,7 @@ void Desk::activate(Hit hit)
         std::fill_n(room.material,4,room.material[surface]);
         commit(true);
         break;
-    case C::Reflections: reflections = !reflections; waves.clear(); modified = true; break;
-    case C::WaveMode: approximate = hit.index!=0; waves.clear(); modified = true; break;
+    case C::Reflections: reflections = !reflections; modified = true; break;
     case C::Readout: case C::Dimension: editSize(hit); break;
     case C::Projection:
         camera = {};

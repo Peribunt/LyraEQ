@@ -24,6 +24,11 @@ add_custom_command(OUTPUT "${dist}/LyraLive.exe"
 add_custom_target(LyraLive DEPENDS "${dist}/LyraLive.exe")
 add_dependencies(LyraDesk LyraLive)
 if(BUILD_TESTING)
+    add_executable(setup_playback_test setup/playback_test.cpp)
+    target_include_directories(setup_playback_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_options(setup_playback_test PRIVATE /UNDEBUG)
+    target_link_libraries(setup_playback_test PRIVATE DeskRouting DeskCircuit)
+    add_test(NAME live_setup_playback COMMAND setup_playback_test)
     add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/live_test.exe"
         COMMAND cmd /d /c call "${root}/tools/build_live.cmd" "${CMAKE_CURRENT_BINARY_DIR}" --test
         DEPENDS ${live_sources} VERBATIM)

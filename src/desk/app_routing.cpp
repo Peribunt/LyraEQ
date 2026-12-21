@@ -235,7 +235,6 @@ void Desk::routingTick(bool devicesChanged)
         menu = Control::None;
         audio.watch(int(path.output-audio.devices.data()));
         updateHeadset();
-        waves.clear();
         modified = true;
         apply();
         refresh();

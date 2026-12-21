@@ -9,7 +9,7 @@
 namespace setup {
 std::wstring describe(const wchar_t* operation,const std::exception& error)
 {
-    std::wstring report = std::wstring(L"Lyra Desk ")+version+L" | "+operation+L"\n\n";
+    std::wstring report = std::wstring(L"Lyra Desk ")+releases::version+L" | "+operation+L"\n\n";
     if (auto failure = dynamic_cast<const Failure*>(&error)) return report+failure->reason;
     if (auto file = dynamic_cast<const fs::filesystem_error*>(&error)) {
         std::wstring action = L"File system operation failed.\n"+file->path1().native();
@@ -55,7 +55,7 @@ bool registered(const fs::path& directory)
     return true;
 }
 
-void registerApp(const Package& package)
+void registerApp(const Package& package, const std::wstring& playback)
 {
     HKEY key;
     auto result = RegCreateKeyExW(HKEY_CURRENT_USER,keyName,0,nullptr,0,KEY_WRITE,nullptr,&key,nullptr);
@@ -74,10 +74,11 @@ void registerApp(const Package& package)
     text(L"InstallLocation",package.directory.native());
     text(L"DisplayIcon",(package.directory/L"LyraDesk.exe").native());
     text(L"UninstallString",L"\""+(package.directory/L"Uninstall.exe").native()+L"\"");
-    text(L"DisplayVersion",version);
+    text(L"DisplayVersion",releases::version);
     number(L"EstimatedSize",(package.bytes+1023)/1024);
     number(L"NoModify",1);
     number(L"NoRepair",1);
+    if (!playback.empty()) text(live::firstPlayback,playback);
     if (result!=ERROR_SUCCESS) {
         if (!package.installed) RegDeleteKeyW(HKEY_CURRENT_USER,keyName);
         fileFailure(result,L"Could not save the current user's uninstall registration.",keyName);
@@ -233,10 +234,11 @@ Package::Package(bool removing)
     if (!removing) for (const auto& file : files) bytes += SizeofResource(nullptr,resource(file));
 }
 
-void Package::deploy(bool createDesktop, const live::UninstallOptions* removal,
-                     std::atomic<unsigned>& progress, bool& restartRequired) const
+Playback Package::deploy(const InstallOptions& options, const live::UninstallOptions* removal,
+                         std::atomic<unsigned>& progress, bool& restartRequired) const
 {
     const bool removing = removal!=nullptr;
+    PlaybackPlan playback;
     if (registered(directory)!=installed || (removing && !installed))
         throw std::runtime_error("The installation has changed. Reopen setup.");
     const auto attributes = GetFileAttributesW(directory.c_str());
@@ -262,9 +264,9 @@ void Package::deploy(bool createDesktop, const live::UninstallOptions* removal,
     }
     if (removing) {
         const auto config = live::configDirectory();
-        auto options = *removal;
-        if (!options.keepCable && !lyra::routing::installed()) options.keepCable = true;
-        restartRequired |= live::setupEngine(directory,&options);
+        auto uninstall = *removal;
+        if (!uninstall.keepCable && !lyra::routing::installed()) uninstall.keepCable = true;
+        restartRequired |= live::setupEngine(directory,&uninstall);
         live::restore(config);
     }
     progress = 10;
@@ -309,15 +311,18 @@ void Package::deploy(bool createDesktop, const live::UninstallOptions* removal,
         }
     };
     link(start,L"start.lnk",!removing);
-    link(desktop,L"desktop.lnk",!removing && createDesktop);
+    link(desktop,L"desktop.lnk",!removing && options.shortcut);
     progress = 90;
     if (removing) {
         // This also forgets the cable provenance, even when the driver stays.
         const auto result = RegDeleteKeyW(HKEY_CURRENT_USER,keyName);
         if (result!=ERROR_SUCCESS && result!=ERROR_FILE_NOT_FOUND) fileFailure(result,L"Could not remove the uninstall registration.",keyName);
     } else {
-        restartRequired |= live::setupEngine(directory);
-        registerApp(*this);
+        // Resolve as the installing user, not the account approving UAC.
+        // The helper confirms this exact endpoint and rechecks it at commit.
+        playback = options.playback(installed);
+        restartRequired |= live::setupEngine(directory,nullptr,playback.status==Playback::Attach ? playback.guid : L"");
+        registerApp(*this,playback.guid);
     }
     changes.committed = true;
     if (removing) {
@@ -328,6 +333,7 @@ void Package::deploy(bool createDesktop, const live::UninstallOptions* removal,
     }
     SHChangeNotify(SHCNE_UPDATEDIR,SHCNF_PATHW,start.parent_path().c_str(),nullptr);
     progress = 100;
+    return playback.status;
 }
 
 void Package::launch() const

@@ -12,7 +12,9 @@ void Canvas::releaseDevice()
     clearCamera();
     finishes.clear();
     for (auto& view : models) for (auto& model : view) model.image.Reset();
+    for (auto& shadow : shadows) shadow.image.Reset();
     radiance.Reset();
+    occlusion.Reset();
     coverage.Reset();
     ui::Canvas::releaseDevice();
 }
@@ -106,6 +108,74 @@ bool Canvas::beginMirror(const std::vector<Point>& pane, float opacity)
 void Canvas::endMirror()
 {
     context->PopLayer();
+}
+
+// Project the falloff with the plane so shadow width stays in room units.
+void Canvas::contactShadow(Point a, Point b, Point inward)
+{
+    if (!occlusion) {
+        const D2D1_GRADIENT_STOP stops[] = {
+            {0,D2D1::ColorF(0u,.43f)}, {.2f,D2D1::ColorF(0u,.18f)},
+            {.55f,D2D1::ColorF(0u,.05f)}, {1,D2D1::ColorF(0u,0.f)}
+        };
+        Ptr<ID2D1GradientStopCollection> collection;
+        if (FAILED(context->CreateGradientStopCollection(stops,4,collection.GetAddressOf())) ||
+            FAILED(context->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties({0,0},{0,1}),
+                collection.Get(),occlusion.GetAddressOf()))) {
+            frameFailed = true;
+            return;
+        }
+    }
+    context->SetTransform(D2D1::Matrix3x2F(b.x-a.x,b.y-a.y,inward.x,inward.y,a.x,a.y));
+    context->FillRectangle(D2D1::RectF(0,0,1,1),occlusion.Get());
+    context->SetTransform(D2D1::Matrix3x2F::Identity());
+}
+
+void Canvas::stand(Point base, Point center, float tilt, float scale, bool woofer)
+{
+    // A turned foot and column for the monitors, a broad isolation plinth
+    // under bass cabinets. In floor reflections the foot is above the column.
+    const float rise = (base.y-center.y)/scale;
+    if (std::abs(rise)<(woofer?10:15)) return;
+    const float dir = std::copysign(1.f,rise);
+    const float radius = woofer?10.8f:12.f;
+    const float depth = radius*std::abs(std::sin(tilt));
+    const float shaft = woofer?8.5f:2.25f;
+    context->SetTransform(D2D1::Matrix3x2F(scale,0,0,dir*scale,base.x,base.y));
+    auto disk = [&](float y,float r,Color color) {
+        context->FillEllipse(D2D1::Ellipse({0,y},r,depth*r/radius),solid(color,1));
+    };
+    disk(0,radius,0x111113);
+    disk(-1.2f,radius,0x888681);
+    disk(-1.9f,radius-.2f,0x38383a);
+    disk(-2.2f,shaft+1,0x161618);
+    const float top = -std::abs(rise);
+    fill({-shaft,top,shaft,-2},0x1b1b1e);
+    fill({-shaft+.45f,top,0,-2},0x3b3b3d);
+    fill({-shaft+.9f,top,1.6f-shaft,-2},0x797978);
+    if (!woofer) {
+        fill({-3,-8,3,-2},0x242426,1);
+        fill({-3,-8,3,-7},0xb3a993);
+    }
+    context->SetTransform(D2D1::Matrix3x2F::Identity());
+}
+
+void Canvas::standShadow(Point base, Point u, Point v, Point tip, bool woofer)
+{
+    context->SetTransform(D2D1::Matrix3x2F(u.x,u.y,v.x,v.y,base.x,base.y));
+    // Contact is darkest under the foot. The pole's shadow spreads as
+    // the separation from the floor increases.
+    for (int i=1;i<=6;++i) {
+        const float r = (woofer?.18f:.12f)+.034f*i;
+        context->FillEllipse(D2D1::Ellipse({0,0},r,r*.78f),solid(0,.102f-.012f*i));
+    }
+    const float distance = std::hypot(tip.x,tip.y);
+    if (distance>.02f) {
+        const Point side{-.012f*tip.y/distance,.012f*tip.x/distance};
+        for (int i=-4;i<=4;++i)
+            line({0,0},{tip.x+side.x*i,tip.y+side.y*i},0,woofer?.29f:.058f,.045f-.007f*std::abs(i));
+    }
+    context->SetTransform(D2D1::Matrix3x2F::Identity());
 }
 
 void Canvas::illuminate(Point center, Point u, Point v, float radius, float intensity)

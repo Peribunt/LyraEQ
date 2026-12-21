@@ -189,7 +189,7 @@ VbRole deviceRole(IMMDevice* device, IPropertyStore* store, const Endpoint& endp
     return adapterRole(device, capture, card, label, endpoint.name);
 }
 
-void describe(IMMDevice* device, Endpoint& endpoint, bool installed, bool capture)
+ComPtr<IPropertyStore> identify(IMMDevice* device, Endpoint& endpoint, bool installed, bool capture)
 {
     ComPtr<IPropertyStore> store;
     if (SUCCEEDED(device->OpenPropertyStore(STGM_READ, &store))) {
@@ -215,11 +215,18 @@ void describe(IMMDevice* device, Endpoint& endpoint, bool installed, bool captur
     Property connection(store.Get(), PKEY_Device_DeviceDesc);
     const Name label = connection.vt==VT_LPWSTR ? connection.pwszVal : L"";
     endpoint.vb = deviceRole(device, store.Get(), endpoint, capture, label);
+    if (!capture)
+        endpoint.needsNameUpdate = (endpoint.vb==VbRole::CableInput && (!same(label,L"Lyra Music") || !hasMusicIcon(endpoint.guid))) ||
+                                   (endpoint.physical() && label==L"Lyra Media" && ownsMediaLabel(endpoint.guid));
+    return store;
+}
+
+void describe(IMMDevice* device, Endpoint& endpoint, bool installed, bool capture)
+{
+    const auto store = identify(device, endpoint, installed, capture);
     if (capture) return; // Don't activate the microphone until Listen is selected.
     if (endpoint.attached && endpoint.vb==VbRole::CableInput)
         endpoint.needsCableRepair = needsCableRepair(endpoint.guid);
-    endpoint.needsNameUpdate = (endpoint.vb==VbRole::CableInput && (!same(label,L"Lyra Music") || !hasMusicIcon(endpoint.guid))) ||
-                               (endpoint.physical() && label==L"Lyra Media" && ownsMediaLabel(endpoint.guid));
 
     ComPtr<IAudioClient> client;
     WAVEFORMATEX* format = nullptr;
@@ -341,6 +348,16 @@ bool assigned(const std::wstring& guid, bool& effectsOff, bool capture)
         if (RegGetValueW(fx.handle, nullptr, name, RRF_RT_REG_SZ, nullptr, value, &size) == ERROR_SUCCESS &&
             (!_wcsicmp(value, preMix) || !_wcsicmp(value, postMix))) return true;
     }
+    // Device Selector can also put APOs in a composite effects list. A
+    // registration anywhere in that chain must not be replaced by Setup.
+    for (auto name : {L"{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},13", L"{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},14",
+                      L"{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},15"}) {
+        if (RegGetValueW(fx.handle,nullptr,name,RRF_RT_REG_MULTI_SZ,nullptr,nullptr,&size)!=ERROR_SUCCESS) continue;
+        std::vector<wchar_t> list(size/sizeof(wchar_t)+2);
+        if (RegGetValueW(fx.handle,nullptr,name,RRF_RT_REG_MULTI_SZ,nullptr,list.data(),&size)!=ERROR_SUCCESS) continue;
+        for (auto value = list.data(); *value; value += wcslen(value)+1)
+            if (!_wcsicmp(value,preMix) || !_wcsicmp(value,postMix)) return true;
+    }
     return false;
 }
 
@@ -422,7 +439,6 @@ struct Loopback {
     ComPtr<IAudioClient> client;
     ComPtr<IAudioCaptureClient> capture;
     int channels = 0;
-    OutputEnergy energy;
     ~Loopback() { if (capture) client->Stop(); }
 
     HRESULT start(const std::wstring& id)
@@ -446,7 +462,6 @@ struct Loopback {
         WAVEFORMATEX stereo{WAVE_FORMAT_IEEE_FLOAT, 2, mix->nSamplesPerSec, mix->nSamplesPerSec * 8, 8, 32, 0};
         auto* format = native ? mix : &stereo;
         channels = format->nChannels;
-        energy.setRate(format->nSamplesPerSec);
         const DWORD flags = AUDCLNT_STREAMFLAGS_LOOPBACK | (native ? 0 : AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM);
         hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 1000000, 0, format, nullptr);
         CoTaskMemFree(mix);
@@ -455,7 +470,7 @@ struct Loopback {
         return FAILED(hr) ? hr : client->Start();
     }
 
-    HRESULT read(Peaks& peaks, bool track)
+    HRESULT read(Peaks& peaks)
     {
         for (;;) {
             BYTE* data;
@@ -470,8 +485,6 @@ struct Loopback {
                     const float l = std::abs(sample[0]), r = std::abs(sample[channels > 1 ? 1 : 0]);
                     if (std::isfinite(l)) peaks.left = std::max(peaks.left, l);
                     if (std::isfinite(r)) peaks.right = std::max(peaks.right, r);
-                    if (track && std::isfinite(l) && std::isfinite(r))
-                        energy.add(sample[0],sample[channels > 1 ? 1 : 0]);
                 }
             }
             hr = capture->ReleaseBuffer(frames);
@@ -567,6 +580,45 @@ bool AudioDefaults::restoreAfterCableInstall(const Endpoints& active) const
     return restored;
 }
 
+Endpoint defaultPlayback()
+{
+    ComPtr<IMMDeviceEnumerator> devices;
+    ComPtr<IMMDevice> device;
+    DWORD state;
+    if (FAILED(enumerate(devices)) || FAILED(devices->GetDefaultAudioEndpoint(eRender,eConsole,&device)) ||
+        FAILED(device->GetState(&state)) || state!=DEVICE_STATE_ACTIVE) return {};
+
+    Endpoint output;
+    output.id = deviceId(device.Get());
+    // Check device assignments independently of engine version/registration.
+    // The helper may need to repair the engine without touching this output.
+    if (output.id.empty() || !identify(device.Get(),output,true,false)) return {};
+    output.normal = true;
+    return output;
+}
+
+int installedPlaybackIndex(const std::vector<Endpoint>& playback, std::wstring_view guid)
+{
+    for (int i=0;i<int(playback.size());++i) {
+        const auto& d = playback[i];
+        if (d.physical() && d.attached && !d.effectsOff && same(d.guid,guid)) return i;
+    }
+    return -1;
+}
+
+// A saved selection survives uninstall; the live config does not. Renew
+// consent for that same device without toggling it off or adding duplicates.
+bool acceptInstalledPlayback(std::vector<std::wstring>& selected, const Endpoint& target)
+{
+    if (selected.empty()) selected.push_back(target.guid);
+    else {
+        const auto saved = std::find_if(selected.begin(),selected.end(),[&](const auto& id){ return same(id,target.guid); });
+        if (saved==selected.end()) return false;
+        *saved = target.guid;
+    }
+    return true;
+}
+
 Endpoints scanEndpoints()
 {
     Apartment com;
@@ -583,8 +635,6 @@ struct Meter::State {
     unsigned request = 0;
     bool quit = false, clearing = false, tapping = false;
     Peaks pending;
-    bool tracking = false;
-    Levels levels;
     HRESULT result = E_PENDING;
 
     // UI thread only.
@@ -611,7 +661,6 @@ struct Meter::State {
             if (quit) return;
             const auto current = request;
             const auto device = id, key = guid;
-            bool track = tracking;
             lock.unlock();
 
             // Only this thread opens, drains, stops and releases the stream.
@@ -623,17 +672,13 @@ struct Meter::State {
             for (;;) {
                 Peaks peaks;
                 const bool matched = key.size() == 38 && tap.poll(key, peaks);
-                Levels block;
-                if (matched && !track) {
+                if (matched) {
                     stream.reset();
                     retry = 0;
                 } else if (SUCCEEDED(com.hr)) {
                     if (!stream && GetTickCount64() >= retry) hr = stream.emplace().start(device);
                     if (stream) {
-                        // Keep post-APO peaks intact. Only Real needs PCM for the bass band.
-                        Peaks loop;
-                        if (SUCCEEDED(hr)) hr = stream->read(matched ? loop : peaks,track);
-                        if (track) block = stream->energy.take();
+                        if (SUCCEEDED(hr)) hr = stream->read(peaks);
                         if (FAILED(hr)) {
                             stream.reset();
                             retry = GetTickCount64() + 1000;
@@ -646,15 +691,8 @@ struct Meter::State {
                 tapping = matched;
                 result = matched ? S_OK : hr;
                 if (!clearing) pending.merge(peaks);
-                if (track && tracking) {
-                    if (!stream && matched) block = {peaks.left,peaks.right,0};
-                    levels.left = std::max(levels.left,block.left);
-                    levels.right = std::max(levels.right,block.right);
-                    levels.bass = std::max(levels.bass,block.bass);
-                }
                 clearing = false;
                 if (changed.wait_for(publish, FAILED(result) ? 100ms : 16ms, obsolete)) break;
-                track = tracking;
             }
         }
     }
@@ -676,13 +714,11 @@ void Meter::monitor(const Endpoint* endpoint)
         state->guid = endpoint ? endpoint->guid.c_str() : L"";
         ++state->request;
         state->pending = {};
-        state->levels = {};
         state->clearing = state->tapping = false;
         state->displayed = state->result = E_PENDING;
     }
     state->changed.notify_one();
     left = right = holdL = holdR = 0;
-    levels = {};
     clipL = clipR = tap = available = false;
     status = endpoint ? L"Connecting" : L"No output";
     state->last = GetTickCount64();
@@ -698,7 +734,7 @@ void Meter::reset()
     state->clearing = true;
 }
 
-void Meter::tick(bool trackBeats)
+void Meter::tick()
 {
     if (!state) return;
     Peaks peaks;
@@ -708,8 +744,6 @@ void Meter::tick(bool trackBeats)
         std::lock_guard lock(state->mutex);
         if (state->id.empty()) return;
         peaks = std::exchange(state->pending, {});
-        state->tracking = trackBeats;
-        levels = std::exchange(state->levels,{});
         hr = state->result;
         matched = state->tapping;
     }

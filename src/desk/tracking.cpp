@@ -418,45 +418,45 @@ void Desk::trackingPanel()
                         bool enabled = true, bool selected = false) {
         action(box(left,top,span,32),C::TrackingAction,id,text,enabled,selected);
     };
-    card(box(28,128,settingsWidth,h),12,false);
-    canvas.text(L"Argus  /  Webcam",box(48,146,settingsWidth-194,34),19,white,600);
+    constexpr float left = 28;
+    const float edge = settingsWidth+8;
+    canvas.line({x-8,132},{x-8,128+h},border);
+    canvas.text(L"Webcam tracking",box(left,146,settingsWidth-174,34),19,white,550);
     buttonAt(settingsWidth-126,147,134,Toggle,t.closing.valid() ? L"Stopping…" : t.active() ? L"Stop camera" : L"Start camera",
              !t.closing.valid() && (t.active() || t.available()),t.active());
     canvas.text(t.active() ? L"Tracking stays on when you leave this page." : L"Camera access lasts only for this session.",
-                box(48,186,settingsWidth-40,23),13,soft);
-    canvas.line({48,222},{settingsWidth+8,222},border);
+                box(left,186,edge-left,23),13,soft);
+    canvas.line({left,222},{edge,222},border);
     const bool edit = !t.step;
     auto adjust = [&](int line, std::wstring_view label, std::wstring_view value, int down,
                       bool lower, bool higher, std::wstring_view minus, std::wstring_view plus) {
         const float y = 222+(line+.5f)*row-16;
         const float right = settingsWidth+8;
-        canvas.text(label,box(48,y,settingsWidth-267,32),14,soft,500);
+        canvas.text(label,box(left,y,settingsWidth-247,32),14,soft,500);
         if (!minus.empty()) buttonAt(right-222,y,43,down-1,minus,edit && lower);
         buttonAt(right-174,y,30,down,L"−",edit && lower);
         canvas.text(value,box(right-143,y,64,32),15,white,600,1);
         buttonAt(right-78,y,30,down+1,L"+",edit && higher);
         if (!plus.empty()) buttonAt(right-43,y,43,down+2,plus,edit && higher);
     };
-    cameraBox = box(48,222+row*.5f-17,settingsWidth-126,34);
+    cameraBox = box(left,222+row*.5f-17,settingsWidth-106,34);
     const bool hot=edit && !t.devices.empty() && zone(cameraBox,C::CameraMenu);
-    canvas.fill(cameraBox,hot || menu==C::CameraMenu ? raised : background,6);
+    if (hot || menu==C::CameraMenu) canvas.fill(cameraBox,raised,6);
     const auto label=t.available() ? std::to_wstring(t.camera+1)+L"   "+t.devices[t.camera].name :
         t.scan.valid() ? L"Looking for cameras…" : L"No camera found";
-    canvas.text(label,box(59,cameraBox.top,settingsWidth-175,34),13,t.available() ? white : muted,500);
+    canvas.text(label,box(left+3,cameraBox.top,settingsWidth-144,34),13,t.available() ? white : muted,500);
     icon(C::ShapeMenu,{cameraBox.right-16,cameraBox.top+17},muted);
     buttonAt(settingsWidth-70,cameraBox.top+1,78,RefreshDevices,L"Refresh",edit && !t.scan.valid());
     adjust(1,L"Horizontal FOV",number(L"%.1f°",t.fov),FovDown,t.fov>10,t.fov<170,L"−10",L"+10");
     adjust(2,L"Yaw multiplier",number(L"%.2f×",t.multiplier),GainDown,t.multiplier>.25,t.multiplier<4,L"−0.5",L"+0.5");
     const float invertY = 222+3.5f*row-16;
-    const float half = (settingsWidth-48)/2;
-    buttonAt(48,invertY,half,Invert,t.invert ? L"Invert yaw: On" : L"Invert yaw: Off",edit,t.invert);
-    buttonAt(56+half,invertY,half,FlipPreview,t.flipPreview ? L"Flip preview: On" : L"Flip preview: Off",true,t.flipPreview);
-    canvas.line({48,222+4*row},{settingsWidth+8,222+4*row},border);
+    const float half = (edge-left)/2;
+    check(box(left,invertY,half,32),{C::TrackingAction,Invert},L"Invert yaw",t.invert,false,edit);
+    check(box(left+half,invertY,half,32),{C::TrackingAction,FlipPreview},L"Flip preview",t.flipPreview);
+    canvas.line({left,222+4*row},{edge,222+4*row},border);
     canvas.text(t.devices.size()>16 ? L"Argus supports the first 16 cameras." :
-                L"Cameras detected: "+std::to_wstring(t.devices.size()),box(48,233+4*row,settingsWidth-40,24),13,soft);
-    canvas.text(L"The first good pose sets center after each start.",box(48,257+4*row,settingsWidth-40,24),13,muted);
-
-    card(box(x,128,w,h),12,false);
+                L"Cameras detected: "+std::to_wstring(t.devices.size()),box(left,233+4*row,edge-left,24),13,soft);
+    canvas.text(L"The first good pose sets center after each start.",box(left,257+4*row,edge-left,24),13,muted);
     const wchar_t* status = L"Camera off";
     switch (t.status) {
     case Status::Starting: status = L"Starting camera and loading Argus…"; break;
@@ -475,7 +475,6 @@ void Desk::trackingPanel()
     const float info = x+w-215, span = x+w-info-16;
     const Rect preview{x+20,186,info-20,bottom-171};
     const Point dial{(preview.left+preview.right)/2,(preview.top+preview.bottom)/2};
-    canvas.fill(preview,background,8);
     const auto frame=t.previewing ? t.preview.latest() : nullptr;
     const auto error=t.previewing ? t.preview.error() : std::wstring{};
     if (!t.previewing || !error.empty() || !canvas.cameraFrame(preview,frame ? frame->pixels.data() : nullptr,
@@ -486,8 +485,16 @@ void Desk::trackingPanel()
         }
         else if (t.active()) canvas.text(L"Waiting for video…",preview,14,muted,500,1);
         else {
-            const float radius = std::min(85.f,(preview.bottom-preview.top)*.38f);
-            canvas.ring(dial,radius,raised,2);
+            const float radius = std::min({112.f,(preview.bottom-preview.top)*.38f,(preview.right-preview.left)*.39f});
+            canvas.ring(dial,radius,raised,1.5f);
+            for (int i=0;i<36;++i) {
+                const float a = i*.1745329252f, dx = std::sin(a), dy = -std::cos(a);
+                const float inner = radius-(i%9 ? 5.f : 10.f);
+                canvas.line({dial.x+dx*inner,dial.y+dy*inner},{dial.x+dx*radius,dial.y+dy*radius},i%9 ? raised : muted);
+            }
+            canvas.text(L"0°",box(dial.x-20,dial.y-radius-22,40,20),12,muted,500,1);
+            canvas.text(L"L",box(dial.x-radius-22,dial.y-10,20,20),12,muted,500,1);
+            canvas.text(L"R",box(dial.x+radius+2,dial.y-10,20,20),12,muted,500,1);
             const float angle = room.facing_deg*.01745329252f;
             const Point tip{dial.x+(radius-7)*std::sin(angle),dial.y-(radius-7)*std::cos(angle)};
             canvas.line(dial,tip,accent,2);

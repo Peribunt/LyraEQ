@@ -73,7 +73,7 @@ public:
     void reloadCorrection();
     bool noSync = false;
     bool needsRoomUpdate = false;
-    bool tick(bool trackBeats);
+    bool tick();
     bool chosen(const Endpoint& output) const;
     bool installing() const;
     bool updating() const;

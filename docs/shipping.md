@@ -28,12 +28,21 @@ see [Desk controls](../README.md#lyra-desk-controls) and the
   **CABLE In 16ch** playback endpoint on that same adapter. If you already
   set up routing with an older version, switch **App routing** off and on
   once to apply these changes.
-- Device setup is separate. Select the output in Desk and choose **Set up…**
-  to attach Equalizer APO. Device changes and driver removal require elevation
-  and restart Windows Audio and its running dependent services. Finish calls
-  and recordings first.
+- On first install, **Set up APO on the Windows default output** is checked
+  (recommended). Setup asks for approval to attach Equalizer APO to your
+  Windows default playback device. Check the device name in the prompt.
+  Desk selects the newly configured output on first launch. Clear the box to
+  set up devices later without skipping the engine check. Updates never
+  attach a new device. Setup preserves other devices and existing APO
+  assignments, even if audio enhancements are turned off for those assignments.
+- If there’s no active default output, or it’s a virtual routing device,
+  Setup won’t substitute a different device. Select an output in Desk and
+  choose **Set up…** when ready. Audio changes require elevation and restart
+  Windows Audio and its running dependent services. Finish calls and
+  recordings first.
 - Setup checks the active Equalizer APO, FFTW, FFTW threads and sndfile DLLs
-  against the bundled versions. A match needs no audio restart. When missing,
+  against the bundled versions. A matching, fully registered engine needs
+  no audio restart unless a device is being configured. When missing,
   the engine is installed in `%ProgramFiles%\Lyra Desk Audio`. An existing
   engine is updated in place, with a sibling backup before upgrading a
   non-Lyra installation. The **Update audio…** command uses the same check.
@@ -51,8 +60,9 @@ see [Desk controls](../README.md#lyra-desk-controls) and the
 ## Updating from Studio
 
 Desk setup is per-user. It does not remove an older system-wide Lyra EQ
-installation or change devices during setup. Close Studio before switching to
-Desk, and do not let both apps write the same Equalizer APO configuration.
+installation. Clear **Set up APO on the Windows default output** if you want to
+keep device assignments unchanged. Close Studio before switching to Desk,
+and do not let both apps write the same Equalizer APO configuration.
 On first launch Desk reads compatible Studio EQ and room settings, then saves
 its own `desk.state` file.
 

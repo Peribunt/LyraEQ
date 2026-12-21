@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "view.h"
 #include "room_geometry.h"
+#include "finishes.h"
 
 using C = Control;
 using namespace view;
@@ -11,6 +12,17 @@ Point operator*(Point p, float f) { return {p.x*f,p.y*f}; }
 float det(Point a, Point b) { return a.x*b.y-a.y*b.x; }
 float length(Point a) { return std::hypot(a.x,a.y); }
 Point mix(Point a, Point b, float t) { return a+(b-a)*t; }
+
+constexpr float wooferScale = 1.28f;
+float modelScale(const RoomCamera& camera)
+{
+    return std::max(.65f,camera.scale/(camera.topDown()?85.f:68.f));
+}
+float modelRadius(const RoomCamera& camera,bool woofer)
+{
+    const float size = camera.topDown()?19.f:woofer?21.f*wooferScale:22.f;
+    return std::max(14.f,size*modelScale(camera));
+}
 
 struct WaveStyle {
     Color color;
@@ -23,9 +35,8 @@ WaveStyle reflectedWave(int material, bool bass)
 {
     const auto& loss = acoustics::absorption[material];
     const float low = float(1-loss[0]);
-    const float mid = float(1-(loss[1]+loss[2]+loss[3])/3);
     const float high = float(1-(loss[4]+loss[5]+loss[6])/3);
-    const float power = bass ? low : .15f*low+.45f*mid+.4f*high;
+    const float power = bass ? low : float(acoustics::reflectivity(material));
     const float scatter = float(acoustics::scattering(material));
     const float softness = bass ? .85f : std::min(1.f,1-high+.6f*scatter);
     const Color color = scatter>=.35f ? 0x81e5cd : bass || high<.65f ? 0xffbe7a :
@@ -243,12 +254,8 @@ void Desk::wavefronts(int index, float phase, float intensity, const LyraRoom& s
                 ring(camera.project(s.x,s.y,plane),X,Y,s.x,s.y,w,d,slice,contact,bz*gap,bx,by,style);
         }
     };
-    if (approximate) {
-        for (float age=phase*.68f;age<1;age+=.68f)
-            draw(diagonal*age,1-age*age);
-    } else for (const auto& pulse : waves) {
-        draw(pulse.distance,std::sqrt(pulse.source(index,room.mains()))*pulse.fade);
-    }
+    for (float age=phase*.68f;age<1;age+=.68f)
+        draw(diagonal*age,1-age*age);
 }
 
 void Desk::coverage(int speaker)
@@ -309,8 +316,8 @@ void Desk::coverage(int speaker)
         const Point edge = p+offset;
         float distance = length(offset);
         const Point ray = offset*(1/distance);
-        const float clearance = std::max(25.f,22*camera.scale/(plan?85.f:68.f)+10);
         for (int i=1;i<=room.speakerCount+1;++i) {
+            const float clearance = modelRadius(camera,i>1 && room.woofer(i-2))+10;
             const auto pos = location(i);
             const Point delta = camera.project(pos.x,pos.y,i==1 ? 1.2f : room.speakers[i-2].z)-p;
             const float normal = det(delta,ray);
@@ -352,15 +359,11 @@ void Desk::drawModel(int i, int face)
         if (mirror==1) yaw = 2*RoomCamera::overhead-yaw;
         if (mirror==2) tilt = -tilt;
     }
-    const float scale = std::max(.65f,camera.scale/(camera.topDown()?85.f:68.f));
-    if (i!=1 && std::abs(base.y-p.y)>18*scale) {
-        canvas.fill(box(base.x-11*scale,base.y-4*scale,22*scale,6*scale),background,3*scale);
-        canvas.fill(box(base.x-10*scale,base.y-4*scale,20*scale,4*scale),faint,2*scale);
-        canvas.line(base,p,background,4*scale);
-        canvas.line(base-Point{1,0}*scale,p-Point{1,0}*scale,soft,scale,.65f);
-    }
+    const bool woofer = i>1 && room.woofer(i-2);
+    const float scale = modelScale(camera)*(woofer?wooferScale:1);
+    if (i>1) canvas.stand(base,p,tilt,scale,woofer);
     const float pitch = i==1 ? 0.f : room.aim.pitch_deg[i-2]*.01745329252f;
-    canvas.roomModel(p,i-1,yaw+angle,tilt,scale,local,pitch,mirror,i==1?headset:Headphones::None);
+    canvas.roomModel(p,i-1,yaw+angle,tilt,scale,local,pitch,mirror,i==1?headset:Headphones::None,woofer);
 }
 
 void Desk::roomLighting(int face, int material)
@@ -374,13 +377,14 @@ void Desk::roomLighting(int face, int material)
     const auto u = camera.axis[axis==0 ? 1 : 0], v = camera.axis[axis==2 ? 1 : 2];
     const auto center = camera.project(l.x,l.y,l.z)+camera.axis[axis]*distance;
     polygon = {q.a,q.b,q.c,q.d};
+    const auto& finish = roomFinishes[material];
     const bool glass = material==LYRA_GLASS;
     if (!canvas.beginMirror(polygon,1)) return;
-    if (glass) {
-        // Reflect the camera and geometry across this pane. Masking keeps
-        // reflected objects out of neighbouring panes and the open cutaway.
+    const auto bulb = center+camera.axis[axis]*distance;
+    if (finish.mirror>0) {
+        // Glossy finishes return a faint image, strongest at grazing angles.
         const float cosine = std::abs(det(u,v))/(camera.scale*camera.scale);
-        const float reflection = .32f+.46f*std::pow(1-cosine,5.f);
+        const float reflection = finish.mirror*(1+1.44f*std::pow(1-cosine,5.f));
         if (canvas.beginMirror(polygon,reflection)) {
             // Mirror the camera basis once, then project adjacent planes in
             // world space. This also works for a wall seen exactly edge-on.
@@ -400,25 +404,59 @@ void Desk::roomLighting(int face, int material)
             }
             for (int i=2;i<=room.speakerCount+1;++i) drawModel(i,face);
             drawModel(1,face);
-            const auto bulb = center+camera.axis[axis]*distance;
-            canvas.illuminate(bulb,{1,0},{0,1},camera.scale*.85f,1);
-            canvas.circle(bulb,camera.scale*.078f,white);
+            if (glass) canvas.circle(bulb,camera.scale*.078f,white);
             canvas.endMirror();
         }
     }
     const float radius = std::sqrt(distance*distance+.6f);
-    canvas.illuminate(center,u,v,4*radius,(glass?.36f:1.3f)/(radius*radius+2));
+    canvas.illuminate(center,u,v,4*radius,2.1f*finish.diffuse/(radius*radius+2));
+    if (finish.gloss>0) {
+        // A rough finish spreads the lamp reflection over a wider footprint.
+        const float spread = .65f+2.4f*(1-finish.gloss);
+        canvas.illuminate(bulb,{1,0},{0,1},camera.scale*spread,.62f*finish.gloss);
+    }
+    if (!glass) {
+        // Only the two walls still present in the cutaway can shade a corner.
+        const int adjacent = axis==0 ? camera.end : camera.side;
+        if (room.material[adjacent]!=LYRA_GLASS) {
+            if (adjacent%2) canvas.contactShadow(q.b,q.c,u*(-.34f));
+            else canvas.contactShadow(q.a,q.d,u*.34f);
+        }
+        if (face==LYRA_FLOOR) {
+            if (room.material[camera.end]!=LYRA_GLASS) {
+                if (camera.end%2) canvas.contactShadow(q.d,q.c,v*(-.34f));
+                else canvas.contactShadow(q.a,q.b,v*.34f);
+            }
+        } else if (room.material[LYRA_FLOOR]!=LYRA_GLASS) canvas.contactShadow(q.d,q.c,v*.34f);
+    }
     if (face==LYRA_FLOOR) {
         for (int i=1;i<=room.speakerCount+1;++i) {
             const auto pos = location(i);
             const float z = i==1?1.2f:room.speakers[i-2].z;
-            if (z>=l.z) continue;
-            const float k = l.z/(l.z-z);
-            const auto shadow = camera.project(l.x+(pos.x-l.x)*k,l.y+(pos.y-l.y)*k,0);
+            const Point toward{l.x-pos.x,l.y-pos.y};
+            const float rise = l.z-z;
+            const float k = l.z/std::max(.25f,rise);
             const auto base = camera.project(pos.x,pos.y,0);
-            if (i!=1) canvas.line(base,shadow,0,.055f*camera.scale,.19f);
-            const float r = camera.scale*.15f*k;
-            canvas.fill(box(shadow.x-r,shadow.y-r*.45f,r*2,r*.9f),0,r*.4f,.16f);
+            const bool woofer = i>1 && room.woofer(i-2);
+            const float unit = modelScale(camera)*(woofer?wooferScale:1)/camera.scale;
+            if (i!=1) {
+                const float pole = std::max(0.f,z-(woofer?12:16)*unit);
+                canvas.standShadow(base,u,v,toward*(-pole/std::max(.25f,l.z-pole)),woofer);
+            }
+            if (rise<=0) continue;
+            // View the actual mesh from the lamp. Undo foreshortening in
+            // its down axis to lay that silhouette onto the floor plane.
+            const float yaw = std::atan2(toward.x,toward.y);
+            const float tilt = std::atan2(rise,length(toward));
+            const float c = std::cos(yaw), s = std::sin(yaw);
+            const float span = 48*unit*k;
+            const Point shadow = base-(u*toward.x+v*toward.y)*(k-1);
+            const Point across = (u*c-v*s)*span;
+            const Point down = (u*s+v*c)*(span/std::max(.1f,std::sin(tilt)));
+            const float angle = (i==1 ? room.facing_deg : room.aim.degrees[i-2])*.01745329252f;
+            const float pitch = i==1 ? 0.f : room.aim.pitch_deg[i-2]*.01745329252f;
+            const float opacity = (i==1 ? .28f : .38f)*std::min(1.f,2*rise/l.z);
+            canvas.modelShadow(shadow,across,down,i-1,yaw+angle,tilt,pitch,i==1?headset:Headphones::None,woofer,opacity);
         }
     }
     canvas.endMirror();
@@ -473,8 +511,8 @@ void Desk::roomScene(float right)
         const int mat = material(i);
         const float across = i<2 ? room.depth : room.width;
         const float down = i==LYRA_FLOOR ? room.depth : room.height;
-        canvas.material(mat,q.a,q.b,q.d,across,down,i<2?.74f:1.f);
-        poly(q,0,.09f);
+        canvas.material(mat,q.a,q.b,q.d,across,down,1);
+        poly(q,0,i<2?.24f:.09f);
         if (!top) roomLighting(i,mat);
         if (i==LYRA_FLOOR) {
             const float step = std::max(room.width,room.depth)>10 ? 2.f : 1.f;
@@ -510,14 +548,9 @@ void Desk::roomScene(float right)
         canvas.line(bulb-Point{.08f,0}*camera.scale,bulb+Point{.08f,0}*camera.scale,white,.045f*camera.scale);
     }
     const Point ear = point(room.listener_x,room.listener_y,1.2f);
-    const bool live = animating();
-    const bool preview = live && approximate;
+    const bool preview = animating();
     const float pulse = preview ? std::fmod((GetTickCount64()%4800)/4800.f*(top?2:3),1.f) : 0;
     const float speed = float(acoustics::soundSpeed(room));
-    // In Real mode an orbit may span several beats, including a quiet gap.
-    // Keep one actual bounce per main visible without manufacturing pulses.
-    const bool orbiting = changed && (pressed.id==C::Orbit || pressed.id==C::Face);
-    const bool showBounce = live && !approximate && room.order && (orbiting || pressed.id==C::RoomPoint);
     const bool solo = inspector>=2 && inspector<room.speakerCount+2;
     for (int i=0;i<room.speakerCount;++i) {
         const float alpha = solo && inspector!=i+2 ? .33f : 1;
@@ -525,11 +558,11 @@ void Desk::roomScene(float right)
             // Isolate the selected source in larger layouts. The other tabs
             // show the whole array with a shared brightness budget.
             if (room.speakerCount>2 && solo && inspector!=i+2) continue;
-            if (live && (approximate || !waves.empty())) {
+            if (preview) {
                 const float level = !solo && room.speakerCount>2 ? 2.f/room.speakerCount : alpha;
                 wavefronts(i,pulse,level,*space,selected);
             }
-            if (!showBounce || (solo ? inspector!=i+2 : i>=std::min(2,room.mains()))) continue;
+            continue;
         }
         const auto& s = room.speakers[i];
         const Point source = point(s.x,s.y,s.z);
@@ -537,21 +570,6 @@ void Desk::roomScene(float right)
         if (reflections && room.order) {
             LyraReflection paths[LYRA_SURFACES];
             if (lyra_room_reflections_3d(space,&room.aim,i,paths)!=LYRA_OK) continue;
-            if (!top) {
-                int best = 0;
-                for (int face=1;face<LYRA_SURFACES;++face)
-                    if (paths[face].weight>paths[best].weight) best = face;
-                const auto& path = paths[best];
-                if (path.weight>0) {
-                    const auto hit = point(path.x,path.y,path.z);
-                    const auto color = reflectedWave(material(best),room.woofer(i)).color;
-                    const float opacity = std::min(.58f,level*std::sqrt(path.weight));
-                    canvas.line(source,hit,white,1,opacity*.65f);
-                    canvas.line(hit,ear,color,1.25f,opacity);
-                    canvas.circle(hit,2.2f,color,opacity);
-                }
-                continue;
-            }
             for (int face=0;face<LYRA_SURFACES;++face) {
                 const auto& r = paths[face];
                 if (!r.weight) continue;
@@ -576,22 +594,15 @@ void Desk::roomScene(float right)
                     }
                 }
                 canvas.circle(hit,highlight?3.5f:2.f,style.color,std::min(1.f,2*intensity));
-                if (live && (highlight || inspector==i+2)) {
+                if (preview && (highlight || inspector==i+2)) {
                     const float path = r.delay_ms*speed*.001f;
                     const float t = std::clamp(std::hypot(r.x-s.x,r.y-s.y,r.z-s.z)/path,.001f,.999f);
-                    auto marker = [&](float f, float level) {
-                        const auto p = f<t ? mix(source,hit,f/t) : mix(hit,ear,(f-t)/(1-t));
-                        const Color color = f<t ? white : style.color;
-                        const float opacity = level*std::min(1.f,brightness*(f<t ? 1 : style.pressure));
-                        canvas.circle(p,5+level*4,color,.16f*opacity);
-                        canvas.circle(p,2.3f,color,opacity);
-                    };
-                    if (preview) marker(std::fmod(pulse*2+face*.17f,1.f),1);
-                    else for (const auto& wave : waves) {
-                        const float strength = wave.source(i,room.mains());
-                        if (strength && wave.distance<path)
-                            marker(wave.distance/path,std::sqrt(strength)*wave.fade);
-                    }
+                    const float f = std::fmod(pulse*2+face*.17f,1.f);
+                    const auto p = f<t ? mix(source,hit,f/t) : mix(hit,ear,(f-t)/(1-t));
+                    const Color color = f<t ? white : style.color;
+                    const float opacity = std::min(1.f,brightness*(f<t ? 1 : style.pressure));
+                    canvas.circle(p,9,color,.16f*opacity);
+                    canvas.circle(p,2.3f,color,opacity);
                 }
             }
         }
@@ -600,19 +611,10 @@ void Desk::roomScene(float right)
         if (preview) {
             canvas.ring(source,18+pulse*30,white,1.2f,(1-pulse)*.36f*direct);
             canvas.circle(mix(source,ear,std::fmod(pulse*3,1.f)),2.3f,white,direct);
-        } else if (live && !waves.empty()) {
-            const float path = room.distance(i);
-            for (const auto& wave : waves) {
-                const float strength = wave.source(i,room.mains());
-                if (!strength) continue;
-                const float level = direct*std::sqrt(strength)*wave.fade;
-                if (wave.distance<3) canvas.ring(source,18+wave.distance*10,white,1.2f,(1-wave.distance/3)*level);
-                if (wave.distance<path) canvas.circle(mix(source,ear,wave.distance/path),3,white,level);
-            }
         }
     }
     for (int i=0;i<room.mains();++i) coverage(i);
-    const float scale = std::max(.65f,camera.scale/(top ? 85.f : 68.f));
+    const float scale = modelScale(camera);
     // Rotate in the head's horizontal plane before projecting the entire arc.
     // Normalizing the foreshortened centre ray exaggerates yaw near the horizon.
     const float heading = camera.yaw+room.facing_deg*.01745329252f;
@@ -649,21 +651,14 @@ void Desk::roomScene(float right)
         const int i = *it;
         const auto pos = location(i);
         const auto p = point(pos.x,pos.y,i==1?1.2f:room.speakers[i-2].z);
-        const float radius = std::max(14.f,(top && i!=1 ? 19.f : 22.f)*scale);
+        const bool woofer = i>1 && room.woofer(i-2);
+        const float radius = modelRadius(camera,woofer);
         const bool hot = zone(around(p,radius),C::RoomPoint,i);
-        if (!top) {
-            const auto base = point(pos.x,pos.y,0);
-            auto foot = [&](float half,float y,float h,Color color,float opacity) {
-                canvas.fill(box(base.x-half*scale,base.y+y*scale,2*half*scale,h*scale),color,h*scale*.5f,opacity);
-            };
-            foot(15,-5,10,0,.22f);
-            foot(11,-3,6,0,.34f);
-        }
         if (hot || inspector==i) {
             canvas.circle(p,radius+2,white,.12f);
             canvas.ring(p,radius,white,1,.75f);
         }
-        const bool canTurn = i==1 ? !followingHead() : inspector==i && !room.woofer(i-2) && !room.autoFace;
+        const bool canTurn = i==1 ? !followingHead() : inspector==i && !woofer && !room.autoFace;
         Point forward{}, tip{};
         if (canTurn) {
             if (i==1) {
@@ -678,10 +673,19 @@ void Desk::roomScene(float right)
         if (i!=1) {
             const auto label = room.label(i-2);
             if (top) {
-                canvas.fill(around(p,13*scale),white,4*scale);
-                canvas.text(label,around(p,13*scale),std::round((room.woofer(i-2)?10:14)*scale),background,700,1);
+                if (woofer) {
+                    canvas.circle(p,15*scale,white);
+                    canvas.ring(p,13*scale,background,scale,.65f);
+                } else {
+                    canvas.fill(around(p,13*scale),white,5*scale);
+                    const auto heading = camera.beamAxes(room.aim.degrees[i-2],0).forward;
+                    const Point side{-heading.y,heading.x};
+                    const auto nose = p+heading*(10*scale);
+                    canvas.line(nose-side*(3*scale),nose+side*(3*scale),background,1.6f*scale);
+                }
+                canvas.text(label,around(p,15*scale),std::round((woofer?10:14)*scale),background,700,1);
             } else {
-                Point badge = p-Point{0,19*scale+9};
+                Point badge = p-Point{0,radius+9};
                 if (canTurn && std::abs(tip.x-badge.x)<24 && std::abs(tip.y-badge.y)<19)
                     badge.x += forward.x>0 ? -26 : 26;
                 canvas.fill(box(badge.x-14,badge.y-9,28,18),background,4);
@@ -744,7 +748,7 @@ void Desk::roomScene(float right)
             }
             const Quad sample{a,a+u,a+u+v,a+v};
             canvas.fill(r,active?raised:background,5,active?.96f:.82f);
-            canvas.material(material(face),sample.a,sample.b,sample.d,1.4f,1,1);
+            canvas.material(material(face),sample.a,sample.b,sample.d,.60f,.40f,1);
             outline(sample,active?white:soft,1,.9f);
             canvas.text(surfaces[face],{r.left+62,r.top,r.right,r.bottom},14,active?white:soft,550);
         }
@@ -759,22 +763,6 @@ void Desk::roomScene(float right)
         const bool current = top==(i==1);
         if (hot || current) canvas.fill(r,raised,5);
         canvas.text(i?L"Plan":L"3D",r,13,current||hot?white:muted,550,1);
-    }
-    if (reflections) {
-        if (!approximate) {
-            const auto hint = !audio.available ? L"Monitor an output" : !waves.sounding() ? L"Listening for audio" :
-                !waves.bpm() ? L"Finding beat" : std::to_wstring(waves.bpm())+
-                (waves.halfTime() ? L" BPM · half-time" : L" BPM");
-            canvas.text(hint,box(126,y,right-554,30),12,muted);
-        }
-        canvas.line({right-301,y+7},{right-301,y+23},border);
-        for (int i=0;i<2;++i) {
-            const Rect r = box(right-(i?371.f:420.f),y,i?62.f:49.f,30);
-            const bool hot = zone(r,C::WaveMode,i);
-            const bool active = approximate==(i!=0);
-            canvas.text(i?L"Approx.":L"Real",r,13,active||hot?white:muted,active?600:450,1);
-            if (active) canvas.line({r.left+10,y+28},{r.right-10,y+28},soft,1.5f);
-        }
     }
     const Rect mirror = box(right-293,y,140,30);
     const bool mirrorHot = zone(mirror,C::MirrorPlacement);

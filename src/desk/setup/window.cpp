@@ -14,17 +14,21 @@ namespace {
 using namespace view;
 constexpr int width = 692, height = 432;
 constexpr UINT finished = WM_APP+1;
-enum Action { none, minimize, closeWindow, desktop, keepCable, keepApo, details, cancel, primary };
+enum Action { none, minimize, closeWindow, desktop, defaultOutput, keepCable, keepApo, details, cancel, primary };
 const Rect reportButton = box(37,251,157,38);
 const Rect button = box(width-196,361,160,44), back = box(width-302,361,94,44);
 const Rect option = box(31,272,247,40);
+const Rect defaultOption = box(31,218,354,50);
 const Rect cableOption = box(31,202,354,50), apoOption = box(31,258,354,50);
 using lyra::routing::CableStatus;
 using ui::contains;
 
 struct Wizard {
     const Package& package;
-    bool removing, shortcut;
+    bool removing, update;
+    const bool firstInstall = !removing && !package.installed;
+    InstallOptions install{package.shortcut,firstInstall};
+    Playback playback = Playback::Skip;
     HWND window = nullptr;
     float dpi = 96;
     ui::Canvas canvas;
@@ -59,6 +63,7 @@ struct Wizard {
         if (!error.empty() && contains(reportButton,p)) return details;
         if (!done && error.empty()) {
             if (!removing && contains(option,p)) return desktop;
+            if (firstInstall && contains(defaultOption,p)) return defaultOutput;
             if (removing && contains(cableOption,p)) return keepCable;
             if (removing && contains(apoOption,p)) return keepApo;
         }
@@ -69,9 +74,10 @@ struct Wizard {
         if (action==minimize) { ShowWindow(window,SW_MINIMIZE); return; }
         if (busy()) return;
         if (action==cancel || action==closeWindow) { DestroyWindow(window); return; }
-        if (action==desktop || action==keepCable || action==keepApo) {
+        if (action==desktop || action==defaultOutput || action==keepCable || action==keepApo) {
             focus = action;
-            auto& checked = action==desktop ? shortcut : action==keepCable ? removal.keepCable : removal.keepApo;
+            auto& checked = action==desktop ? install.shortcut : action==defaultOutput ? install.attachDefault :
+                            action==keepCable ? removal.keepCable : removal.keepApo;
             checked = !checked;
             redraw();
             return;
@@ -91,13 +97,20 @@ struct Wizard {
             DestroyWindow(window);
             return;
         }
+        if (firstInstall && !error.empty()) {
+            // Let the user opt out of device setup after a cancellation or failure.
+            error.clear();
+            focus = primary;
+            redraw();
+            return;
+        }
         error.clear();
         progress = 0;
         worker = std::thread([this] {
             const auto hr = CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
             try {
                 require(hr,L"Initialize the Windows setup worker");
-                package.deploy(shortcut,removing?&removal:nullptr,progress,restartRequired);
+                playback = package.deploy(install,removing?&removal:nullptr,progress,restartRequired);
             } catch (const std::exception& e) {
                 error = describe(removing?L"Uninstall":package.installed?L"Update":L"Install",e);
             }
@@ -180,13 +193,15 @@ struct Wizard {
             working ? (removing?L"Removing Lyra Desk":L"Installing Lyra Desk") :
             done ? (removing?L"Lyra Desk removed":L"Lyra Desk is ready") :
             removing ? L"Remove Lyra Desk?" : package.installed?L"Update Lyra Desk":L"Install Lyra Desk";
-        const bool choosing = removing && !working && !failed && !done;
-        canvas.text(heading,box(35,choosing?84:105,365,52),34,white,600);
+        const bool choosing = !working && !failed && !done;
+        const bool fresh = choosing && firstInstall;
+        canvas.text(heading,box(35,choosing && (removing || firstInstall)?84:105,365,52),34,white,600);
         const auto line1 = removing ? (done ? L"The app and its shortcuts are gone." : L"Desk will close before the app is removed.") :
+            done && playback==Playback::Attach ? L"Equalizer APO is set up on the default output." :
             done ? L"Open the app now or from the Start menu." :
             package.installed && !working ? L"Desk will close before the update." :
+            working && progress>=90 ? L"Checking audio setup and applying changes…" :
             engine==live::EngineStatus::Current ? L"Equalizer APO is already up to date." :
-            working && progress>=90 ? L"Waiting for audio setup approval…" :
             engine==live::EngineStatus::Update ? L"Update Equalizer APO in place." : L"Check for Equalizer APO and install if missing.";
         if (failed) {
             const auto first = error.find(L"\n\n")+2;
@@ -194,7 +209,7 @@ struct Wizard {
             canvas.text(L"Open the report for details or to copy it for support.",box(37,192,357,26),14,soft);
             canvas.fill(reportButton,hover==details?raised:panel,7);
             canvas.text(L"View error details",reportButton,14,white,550,1);
-        } else if (choosing) {
+        } else if (choosing && removing) {
             canvas.text(L"Desk will close. Your presets and audio files stay.",box(37,139,355,26),15,soft,450);
             canvas.text(L"Lyra’s audio changes will be undone.",box(37,165,355,26),14,soft);
             checkbox(keepCable,cableOption,removal.keepCable,L"Keep VB-CABLE",
@@ -206,11 +221,24 @@ struct Wizard {
                      removal.keepApo ? L"Leave the engine installed without Lyra’s settings." :
                      L"Remove only Lyra’s private, unshared engine.");
         } else {
-            canvas.text(line1,box(37,166,358,26),15,soft,450);
-            canvas.text(removing && done && !routesRestored ? L"Check remaining app outputs in Windows Mixer." :
-                        removing ? L"Your presets and audio files stay where they are." :
-                        !done && engine!=live::EngineStatus::Current ? L"Audio changes require approval and restart playback." :
-                        L"Choose playback outputs in Desk after setup.",box(37,192,363,26),14,soft);
+            canvas.text(line1,box(37,fresh?137:166,358,26),15,soft,450);
+            const wchar_t* note = L"Choose playback outputs in Desk after setup.";
+            if (removing) note = done && !routesRestored ? L"Check remaining app outputs in Windows Mixer." :
+                                 L"Your presets and audio files stay where they are.";
+            else if (!done) {
+                if (install.attachDefault || engine!=live::EngineStatus::Current)
+                    note = L"Audio changes need approval and pause playback.";
+                else if (package.installed) note = L"Your playback device settings will stay the same.";
+            } else {
+                switch (playback) {
+                case Playback::Attach: case Playback::Reconnect: note = L"Desk will connect to the default or saved output."; break;
+                case Playback::Existing: note = L"APO already present. Choose Use output in Desk."; break;
+                case Playback::Disabled: note = L"APO kept. Enable audio enhancements in Windows."; break;
+                case Playback::Unavailable: note = L"No usable default output. Choose one in Desk."; break;
+                case Playback::Skip: if (package.installed) note = L"Your playback device settings were preserved."; break;
+                }
+            }
+            canvas.text(note,box(37,fresh?162:192,363,26),14,soft);
         }
         if (!working && !failed) {
             if (done) {
@@ -221,8 +249,11 @@ struct Wizard {
                             box(76,249,300,40),15,white,550);
                 if (restartRequired) canvas.text(L"Windows won’t restart automatically.",box(76,285,300,24),14,soft);
             } else if (!removing) {
-                canvas.text(package.directory.native(),box(37,228,350,26),13,muted);
-                ui::draw::toggle(canvas,defaults,{37,281},motion.sample(shortcutKnob,shortcut?1.f:0.f),hover==desktop);
+                canvas.text(package.directory.native(),box(37,fresh?186:228,350,26),13,muted);
+                if (fresh) checkbox(defaultOutput,defaultOption,install.attachDefault,L"Set up APO on the Windows default output",
+                                    install.attachDefault ? L"Recommended  ·  Also select it in Desk" :
+                                                            L"Set up a playback device later in Desk.");
+                ui::draw::toggle(canvas,defaults,{37,281},motion.sample(shortcutKnob,install.shortcut?1.f:0.f),hover==desktop);
                 canvas.text(L"Create a desktop shortcut",box(89,272,201,40),14,hover==desktop?white:soft,500);
             }
         } else if (working) {
@@ -231,7 +262,7 @@ struct Wizard {
         }
         canvas.line({0,334.5f},{width,334.5f},border);
         wchar_t detail[80];
-        swprintf_s(detail,L"Windows x64     ·     v%s",version);
+        swprintf_s(detail,L"Windows x64     ·     v%s",releases::version);
         std::wstring info = detail;
         if (!removing && !done) {
             swprintf_s(detail,L"     ·     %.1f MB",package.bytes/1048576.);
@@ -243,11 +274,11 @@ struct Wizard {
                 if (hover==cancel) canvas.fill(back,raised,8);
                 canvas.text(done?L"Close":L"Cancel",back,15,hover==cancel?white:soft,500,1);
             }
-            const auto label = done ? (removing?L"Finish":L"Open Lyra Desk") : failed?L"Retry" :
+            const auto label = done ? (removing?L"Finish":L"Open Lyra Desk") : failed?(firstInstall?L"Back to setup":L"Retry") :
                                removing?L"Uninstall":package.installed?L"Update":L"Install";
             ui::draw::button(canvas,defaults,button,label,{true,false,hover==primary,down==primary},ui::ButtonStyle::Primary);
             if (keyboard) {
-                auto r = focus==details?reportButton:focus==desktop?option:focus==keepCable?cableOption:
+                auto r = focus==details?reportButton:focus==desktop?option:focus==defaultOutput?defaultOption:focus==keepCable?cableOption:
                          focus==keepApo?apoOption:focus==primary?button:back;
                 canvas.outline({r.left-3,r.top-3,r.right+3,r.bottom+3},soft,10);
             }
@@ -318,8 +349,9 @@ struct Wizard {
             if (wp==VK_ESCAPE) activate(cancel);
             else if (wp==VK_RETURN || wp==VK_SPACE) activate(focus);
             else if (wp==VK_TAB) {
-                const int count = !error.empty()?3:done?(removing?1:2):removing?4:3;
-                const Action order[] = {primary,cancel,!error.empty()?details:removing?keepCable:desktop,keepApo};
+                const int count = !error.empty()?3:done?(removing?1:2):removing || firstInstall?4:3;
+                const Action order[] = {primary,cancel,!error.empty()?details:removing?keepCable:firstInstall?defaultOutput:desktop,
+                                        removing?keepApo:desktop};
                 int i = 0;
                 while (i<count && order[i]!=focus) ++i;
                 focus = order[(i+(GetKeyState(VK_SHIFT)<0?count-1:1))%count];
@@ -329,6 +361,7 @@ struct Wizard {
         case finished:
             worker.join(); updateTimer(); done = error.empty(); focus = primary; hover = none; redraw();
             if (!done) showError(window,error);
+            else if (update && !restartRequired) activate(primary);
             return 0;
         case WM_CLOSE: if (!busy()) DestroyWindow(window); return 0;
         case WM_DESTROY: PostQuitMessage(!done?1:restartRequired?ERROR_SUCCESS_REBOOT_REQUIRED:0); return 0;
@@ -349,7 +382,7 @@ LRESULT CALLBACK dispatch(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp)
 }
 }
 
-int showWizard(HINSTANCE instance,int show,const Package& package,bool removing)
+int showWizard(HINSTANCE instance,int show,const Package& package,bool removing,bool update)
 {
     WNDCLASSEXW wc{sizeof wc};
     wc.hInstance = instance;
@@ -361,7 +394,7 @@ int showWizard(HINSTANCE instance,int show,const Package& package,bool removing)
         const auto code = GetLastError();
         throw Failure(windowsError(L"Register the setup window class",code));
     }
-    Wizard wizard{package,removing,package.shortcut};
+    Wizard wizard{package,removing,update};
     RECT work{};
     SystemParametersInfoW(SPI_GETWORKAREA,0,&work,0);
     const int scale = GetDpiForSystem(), w = MulDiv(width,scale,96), h = MulDiv(height,scale,96);
@@ -374,6 +407,7 @@ int showWizard(HINSTANCE instance,int show,const Package& package,bool removing)
     }
     const auto frame = DWMNCRP_DISABLED;
     DwmSetWindowAttribute(window,DWMWA_NCRENDERING_POLICY,&frame,sizeof frame);
+    if (update) wizard.activate(primary);
     ShowWindow(window,show);
     MSG msg;
     while (GetMessageW(&msg,nullptr,0,0)>0) { TranslateMessage(&msg); DispatchMessageW(&msg); }

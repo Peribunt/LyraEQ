@@ -7,9 +7,9 @@
 #include "audio.h"
 #include "mixer.h"
 #include "routing_setup.h"
+#include "releases.h"
 #include "lyra_engine.h"
 #include "scene.h"
-#include "waves.h"
 #include "correction.h"
 #include "tracking.h"
 #include "analysis.h"
@@ -29,13 +29,14 @@ enum class Control {
     Frequency, Gain, Quality, Output, Width, Depth, Height, Wet, Order, Time, Temperature,
     Facing, Pitch, PosX, PosY, Elevation, BeamWidth, OriginalDb, RoomPreamp, Lowpass, SpeakerGain, InputGain, ResetInputGain, Dismiss, Original,
     AddWoofer, BypassEq, AutoFace, AutoGain, ResetPlacement, Units, QMode, DeleteSaved, Advanced, Page, CorrectionAction, TrackingAction, AnalysisAction,
-    Theme, CheckUpdate, Releases, BandList, SelectBand, WallMenu, AllWalls, CaptureDevice, Inputs,
+    Theme, CheckUpdate, Releases, StartupCheck, InstallUpdate, DismissUpdate, UpdatePanel,
+    BandList, SelectBand, WallMenu, AllWalls, CaptureDevice, Inputs,
     CameraMenu, SetCamera, SearchField, CorrectionLink, SavedPhones, UsePhone, DeletePhone, Listen,
     HeadsetMenu, SetHeadset,
     Outputs, Device, Monitor, Detach, UpdateRoomDriver, Refresh, Restore, Mode, Scale, Channel, Flatten,
     CopyCurve, PasteCurve, Hold, Split, Library, LoadSaved, SetChannel, SaveAs,
     EqView, EffectsView, RoomView, RoomPower, RoomPoint, Inspector, AddSpeaker, RemoveSpeaker, Surface, Material, Polarity,
-    Face, Orbit, Dimension, Readout, Projection, Reflections, MirrorPlacement, SelectSurface, Aim, BeamEdge, Radiation, WaveMode,
+    Face, Orbit, Dimension, Readout, Projection, Reflections, MirrorPlacement, SelectSurface, Aim, BeamEdge, Radiation,
     MixerView, Routing, AppRoute, AppAuto, AppVolume,
     AppMute, WindowsMixer,
     EffectsOrder, ReverseChannels, CrossfeedFilter, Crossfeed,
@@ -112,7 +113,7 @@ using Hit = ui::Hit<Control>;
 
 class Desk : public ui::Window<Control, Canvas> {
 public:
-    bool start(const fs::path& path,bool noSync,bool checkUpdates);
+    bool start(const fs::path& path,bool noSync,bool installed,bool skipUpdate);
     LRESULT message(UINT msg, WPARAM wp, LPARAM lp) override;
 
 private:
@@ -120,8 +121,9 @@ private:
     bool inTray = false;
     bool visibleDesk() const { return !inTray && !IsIconic(window); }
     view::Indicator navigation, settingsTabs, inspectorTabs, measurementTabs, deviceTabs;
-    view::Tween powerKnob, roomKnob, outputArrow, correctionArrow, routingKnob;
+    view::Tween powerKnob, roomKnob, outputArrow, correctionArrow, routingKnob, startupKnob;
     Audio audio;
+    std::wstring setupOutput;
     Equalizer eq = Equalizer::preset(0);
     Effects effects;
     Room room = Room::preset(0);
@@ -172,10 +174,15 @@ private:
     Rect headsetBox{};
     Tracking tracking;
     RoomAnalysis analysis;
-    std::future<std::wstring> updateCheck;
-    std::wstring updateStatus;
+    std::future<releases::Result> updateJob;
+    releases::Result update;
+    bool installedDesk = false, startupCheck = false, automaticCheck = false;
+    bool updateNotice = false, downloading = false;
     std::vector<fs::path> savedFiles;
-    void checkUpdate(bool beta);
+    void checkUpdate(bool automatic);
+    void updateTick();
+    void updatePanel();
+    void toggleStartupCheck();
     void advancedPanel();
     void correctionPanel();
     void savedPhonesMenu();
@@ -205,8 +212,6 @@ private:
     int inspector = 0, surface = LYRA_FRONT;
     RoomCamera camera;
     bool reflections = true;
-    bool approximate = false;
-    Waves waves;
     Rect surfaceBox{};
     Rect roomScrollBox{};
     float roomScroll = 0, roomScrollMax = 0, roomScrollStep = 30;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "desk.h"
 #include "live_config.h"
-#include "room_geometry.h"
+#include <algorithm>
 #include <ui/commands.h>
 #include <shellapi.h>
 #include <roapi.h>
@@ -60,14 +60,22 @@ constexpr ui::Command<C> shortcuts[] = {
 };
 }
 
-bool Desk::start(const fs::path& path,bool noSync,bool checkUpdates)
+bool Desk::start(const fs::path& path,bool noSync,bool installed,bool skipUpdate)
 {
     DragAcceptFiles(window,TRUE);
     audio.noSync = noSync;
     preferences(false);
     loadSession();
     mixer.load(live::dataFolder(),noSync);
-    if (checkUpdates && !noSync) checkUpdate(false);
+    correction.start();
+    if (installed && !noSync && live::dataOverride.empty() && live::configOverride.empty()) {
+        wchar_t guid[39];
+        DWORD bytes = sizeof guid;
+        if (RegGetValueW(HKEY_CURRENT_USER,live::uninstallKey,live::firstPlayback,RRF_RT_REG_SZ,
+                         nullptr,guid,&bytes)==ERROR_SUCCESS) setupOutput = guid;
+    }
+    installedDesk = installed;
+    if (startupCheck && !skipUpdate && !noSync) checkUpdate(true);
     SetTimer(window,1,16,nullptr);
     if (!path.empty()) open(path);
     return true;
@@ -125,18 +133,33 @@ LRESULT Desk::message(UINT msg, WPARAM wp, LPARAM lp)
         const auto inputs = audio.inputRevision;
         const bool listening = !audio.monitorInput.source().empty();
         const bool active = installing || audio.updating(), tap = audio.tap, available = audio.available;
-        const bool visible = animating();
-        const bool devices = audio.tick(visible && !approximate);
+        const bool devices = audio.tick();
+        // Setup may have restarted Windows Audio. Wait for that exact output,
+        // not the first device to return, and never replace a saved selection.
+        if (!setupOutput.empty() && devices) {
+            const bool routing = !resumeOutput.empty() || routePhase!=RoutePhase::Off;
+            const int target = installedPlaybackIndex(audio.devices,setupOutput);
+            if (!routing && target>=0 && live::owned(setupOutput) &&
+                acceptInstalledPlayback(audio.selected,audio.devices[target])) {
+                audio.setOutputs(std::move(audio.selected));
+                audio.watch(target);
+                modified = true;
+            }
+            // A saved copy of this GUID may return later than the other
+            // devices after Windows Audio restarts.
+            const bool different = !audio.selected.empty() && std::none_of(audio.selected.begin(),audio.selected.end(),
+                [&](const auto& id){ return !_wcsicmp(id.c_str(),setupOutput.c_str()); });
+            if (routing || target>=0 || different) {
+                RegDeleteKeyValueW(HKEY_CURRENT_USER,live::uninstallKey,live::firstPlayback);
+                setupOutput.clear();
+            }
+        }
         routingTick(devices || inputs!=audio.inputRevision);
         mixerTick();
         correctionTick();
         analysisTick();
         trackingTick();
-        if (updateCheck.valid() && updateCheck.wait_for(std::chrono::seconds(0))==std::future_status::ready) {
-            updateStatus = updateCheck.get();
-            if (!advanced || page!=3) notify(updateStatus);
-            refresh();
-        }
+        updateTick();
         if ((menu==C::Inputs && inputs!=audio.inputRevision) || listening==audio.monitorInput.source().empty()) refresh();
         if (devices) {
             updateHeadset();
@@ -149,12 +172,7 @@ LRESULT Desk::message(UINT msg, WPARAM wp, LPARAM lp)
             updateAt = now+4500;
         }
         if (inTray) return 0;
-        const bool moving = !waves.empty(), sounding = waves.sounding();
-        const int bpm = waves.bpm();
-        if (devices || !visible || approximate || !audio.available) waves.clear();
-        else waves.advance(now,audio.levels,float(acoustics::soundSpeed(room)),std::hypot(room.width,room.depth));
-        if (active || devices || moving || !waves.empty() || (visible && approximate) ||
-            bpm!=waves.bpm() || sounding!=waves.sounding() ||
+        if (active || devices || animating() ||
             available!=audio.available || tap!=audio.tap || l!=audio.left || r!=audio.right ||
             hl!=audio.holdL || hr!=audio.holdR) refresh();
         if (!audio.message.empty()) notify(std::exchange(audio.message,{}));
@@ -179,7 +197,7 @@ LRESULT Desk::message(UINT msg, WPARAM wp, LPARAM lp)
         if (LOWORD(lp)==HTCLIENT) {
             const Hit target = pressed.id == C::None ? hover : pressed;
             const auto id = target.id;
-            auto cursor = id == C::None ? IDC_ARROW : id == C::Plot ? IDC_CROSS :
+            auto cursor = id == C::None || id==C::UpdatePanel ? IDC_ARROW : id == C::Plot ? IDC_CROSS :
                           id == C::Node || id == C::RoomPoint || id == C::Orbit || id == C::AppRoute || (pressed.id == C::Face && changed) ? IDC_SIZEALL :
                           id == C::Aim || id == C::BeamEdge ? IDC_CROSS :
                           id == C::SearchField || id == C::Readout || (id==C::Dimension && target==editing) ? IDC_IBEAM :
@@ -194,7 +212,8 @@ LRESULT Desk::message(UINT msg, WPARAM wp, LPARAM lp)
         else if (advanced && page==0 && menu==C::None) correctionChar(static_cast<wchar_t>(wp));
         return 0;
     case WM_KEYDOWN:
-        if (editing.id!=C::None) sizeKey(wp);
+        if (wp==VK_ESCAPE && updateNotice && menu==C::None) { updateNotice = false; refresh(); }
+        else if (editing.id!=C::None) sizeKey(wp);
         else if (advanced && page==0 && menu==C::None && correctionKey(wp)) return 0;
         else if (wp==VK_ESCAPE && pressed.id==C::AppRoute) {
             releasePointer();
@@ -263,7 +282,6 @@ LRESULT Desk::message(UINT msg, WPARAM wp, LPARAM lp)
             // Keep the controller, relay and mixer worker alive. Only the
             // foreground meters and previews need the display refresh rate.
             inTray = true;
-            waves.clear();
             scheduleAnimation(false);
             SetTimer(window,1,tracking.active() ? 30 : 100,nullptr);
             ShowWindow(window,SW_HIDE);
@@ -313,6 +331,6 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show)
     GetModuleFileNameW(nullptr,exe,std::size(exe));
     std::error_code ec;
     const bool installed = fs::is_regular_file(fs::path(exe).parent_path()/L"Uninstall.exe",ec);
-    if (!desk.start(path,noSync,installed && !skipUpdate)) return 1;
+    if (!desk.start(path,noSync,installed,skipUpdate)) return 1;
     return desk.run(show);
 }

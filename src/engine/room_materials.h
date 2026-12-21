@@ -35,6 +35,14 @@ inline constexpr Bands absorption[] = {
 };
 static_assert(std::size(absorption) == LYRA_MATERIAL_COUNT);
 
+// Broadband reflected power, including the part that scatters. Use the
+// same low/mid/high balance for the material readout and main wavefronts.
+constexpr double reflectivity(int material)
+{
+    const auto& a = absorption[material];
+    return 1-.15*a[0]-.45*(a[1]+a[2]+a[3])/3-.40*(a[4]+a[5]+a[6])/3;
+}
+
 // Broadband fraction of *reflected* power dispersed rather than returned in the mirror direction.
 constexpr double scattering(int material)
 {

@@ -4,6 +4,7 @@
 #include "dialog.h"
 #include "live_config.h"
 #include "model_search.h"
+#include "correction_probe.h"
 #include <winrt/Windows.Foundation.h>
 #include <algorithm>
 #include <cmath>
@@ -52,11 +53,12 @@ template<class F> bool attempt(std::wstring& error, F fn)
 }
 
 struct Entry {
-    std::wstring id, name, description, normalizedName, keywords;
+    std::wstring id, name, measurement, description, normalizedName, keywords;
     std::string json;
+    bool measuredByAsr = false;
 };
 using Entries = std::vector<Entry>;
-using Index = std::shared_ptr<const Entries>;
+using Index = std::unique_ptr<Entries>;
 
 Entry entryOf(const JsonObject& obj, bool speaker)
 {
@@ -64,6 +66,7 @@ Entry entryOf(const JsonObject& obj, bool speaker)
     entry.id = obj.GetNamedString(L"id");
     entry.name = obj.GetNamedString(L"name");
     entry.description = obj.GetNamedString(speaker ? L"origin" : L"source");
+    entry.measuredByAsr = speaker && entry.description==L"ASR";
     // Studio 0.4 splits Markdown links at the first ')' in variants such as
     // "(ANC Off)". Recover the rest of the path from the source field before
     // sending the entry back for a curve, including already cached catalogs.
@@ -81,6 +84,7 @@ Entry entryOf(const JsonObject& obj, bool speaker)
     for (const auto key : {L"measurement", L"speakerType"}) {
         auto part = obj.GetNamedString(key,L"");
         if (!part.empty()) entry.description += L"  ·  " + std::wstring(part);
+        if (speaker && std::wstring_view(key)==L"measurement") entry.measurement = part;
     }
     std::wstring words = entry.description;
     if (speaker) for (const auto key : {L"brand", L"model", L"shape"}) {
@@ -95,10 +99,33 @@ Entry entryOf(const JsonObject& obj, bool speaker)
 
 Index catalogOf(const JsonArray& entries, bool speaker)
 {
-    auto result = std::make_shared<Entries>();
+    auto result = std::make_unique<Entries>();
     result->reserve(entries.Size());
     for (const auto& item : entries) result->push_back(entryOf(item.GetObject(),speaker));
     return result;
+}
+
+IJsonValue cached(const fs::path& path)
+{
+    std::ifstream in(path,std::ios::binary);
+    if (!in) return nullptr;
+    std::string text{std::istreambuf_iterator<char>(in),{}};
+    return JsonValue::Parse(winrt::to_hstring(text));
+}
+
+std::wstring curveFile(const std::wstring& id)
+{
+    uint64_t hash = 0xcbf29ce484222325ULL;
+    for (unsigned char c : winrt::to_string(id)) hash = (hash^c)*0x100000001b3ULL;
+    wchar_t name[32];
+    swprintf_s(name,L"%016llx.json",hash);
+    return name;
+}
+
+Index downloadCatalog(LyraStudio* session, bool speaker)
+{
+    const auto method = speaker ? "speakers.catalog" : "headphones.catalog";
+    return catalogOf(studio::call(session,method,R"({"refresh":true})").GetArray(),speaker);
 }
 
 struct Browser {
@@ -108,7 +135,59 @@ struct Browser {
     struct Match { int score; size_t index; };
     std::vector<Match> matches;
     int first = 0, cursor = 0, suggested = 0;
-    bool requested = false;
+    std::future<Index> updating;
+    std::future<correction_probe::Availability> checking;
+    correction_probe::Availability available;
+    bool readingCache = true;
+
+    void start(bool speaker)
+    {
+        const auto data = live::dataFolder();
+        checking = backgroundJob([data,speaker] { return correction_probe::check(data,speaker); });
+        updating = backgroundJob([data,speaker] {
+            const auto folder = data/(speaker ? L"speaker-curves" : L"headphone-curves");
+            const auto json = cached(folder/L"catalog.json");
+            return json ? catalogOf(json.GetArray(),speaker) : Index{};
+        });
+    }
+
+    void publish(bool speaker, const std::wstring& selected)
+    {
+        if (!index) return;
+        std::erase_if(*index,[&](const Entry& e) {
+            const bool online = speaker ? available.speaker(e.name,e.measurement,e.measuredByAsr) : available.headphone(e.id);
+            return !online && e.id!=selected && !available.cached.contains(curveFile(e.id));
+        });
+        filter();
+    }
+
+    bool tick(bool speaker, const std::wstring& selected)
+    {
+        if (!ready(checking) && !ready(updating)) return false;
+        // Failed requests are not evidence of dead measurements. Keep the
+        // current list usable; explicit Refresh still reports download errors.
+        const auto id = cursor<count() ? at(cursor).id : std::wstring{};
+        const int row = cursor-first;
+        std::wstring error;
+        if (ready(checking)) attempt(error,[&] { available = checking.get(); });
+        if (ready(updating)) {
+            attempt(error,[&] { if (auto next = updating.get()) index = std::move(next); });
+            if (readingCache) {
+                readingCache = false;
+                updating = backgroundJob([data=live::dataFolder(),speaker] {
+                    return downloadCatalog(studio::open(data).get(),speaker);
+                });
+            }
+        }
+        publish(speaker,selected);
+        if (!id.empty()) for (int i=0; i<count(); ++i) {
+            if (at(i).id!=id) continue;
+            cursor = i;
+            first = std::max(0,i-row);
+            break;
+        }
+        return true;
+    }
     bool ranked() const { return !query.empty() || !device.empty(); }
     int count() const { return !index ? 0 : int(ranked() ? matches.size() : index->size()); }
     const Entry& at(int i) const { return (*index)[ranked() ? matches[i].index : size_t(i)]; }
@@ -203,24 +282,6 @@ Curve curveOf(const JsonObject& obj, Kind kind)
     return result;
 }
 
-// Only the visible catalog is fetched on a cache miss. Curves require selection.
-IJsonValue cached(const fs::path& path)
-{
-    std::ifstream in(path,std::ios::binary);
-    if (!in) return nullptr;
-    std::string text{std::istreambuf_iterator<char>(in),{}};
-    return JsonValue::Parse(winrt::to_hstring(text));
-}
-
-fs::path curvePath(const fs::path& folder, const std::wstring& id)
-{
-    uint64_t hash = 0xcbf29ce484222325ULL;
-    for (unsigned char c : winrt::to_string(id)) hash = (hash^c)*0x100000001b3ULL;
-    wchar_t name[32];
-    swprintf_s(name,L"%016llx.json",hash);
-    return folder/L"curves"/name;
-}
-
 struct RoomKey {
     std::string json;
     double trim = 0;
@@ -244,7 +305,7 @@ void loadMeasurements(Result& result,const fs::path& data,const std::wstring& he
         if (id.empty()) continue;
         const auto folder = data/(i ? L"speaker-curves" : L"headphone-curves");
         if (!attempt(result.error,[&] {
-            if (auto json = cached(curvePath(folder,id))) {
+            if (auto json = cached(folder/L"curves"/curveFile(id))) {
                 auto curve = curveOf(json.GetObject(),i ? Kind::Speaker : Kind::Headphone);
                 if (curve.entry.id==id) result.curves[i] = std::move(curve);
             }
@@ -270,12 +331,6 @@ Result loadCache()
         if (!profile.sameModel(result.active)) result.saved.push_back(std::move(profile));
     }
     if (!result.saved.empty()) loadMeasurements(result,data,result.saved.front().id,result.saved.front().target);
-    for (int i=0; i<2; ++i) {
-        const auto folder = data/(i ? L"speaker-curves" : L"headphone-curves");
-        if (!attempt(result.error,[&] {
-            if (auto json = cached(folder/L"catalog.json")) result.catalogs[i] = catalogOf(json.GetArray(),i!=0);
-        })) result.error = i ? L"Invalid Spinorama cache. Download the catalog again." : L"Invalid AutoEq cache. Download the catalog again.";
-    }
     return result;
 }
 
@@ -337,7 +392,7 @@ struct CorrectionState {
     std::future<Result> work;
     int operation = Retry, rows = 1;
     bool speaker = false, browsingSpeaker = false, loadingSpeaker = false;
-    bool focused = false, enterPending = false, menuFromPanel = false;
+    bool opened = false, focused = false, enterPending = false, menuFromPanel = false;
     std::wstring error, status, signature, outputName;
     Rect field{}, results{};
     RoomKey roomKey, matchKey;
@@ -352,6 +407,7 @@ struct CorrectionState {
 
     void open()
     {
+        opened = true;
         operation = Retry;
         status = L"Reading cached measurements…";
         work = backgroundJob(loadCache);
@@ -364,8 +420,7 @@ struct CorrectionState {
         work = backgroundJob([s=session,forSpeaker,entry=std::move(entry),refresh] {
             Result result;
             if (entry.empty()) {
-                const auto method = forSpeaker ? "speakers.catalog" : "headphones.catalog";
-                result.catalogs[forSpeaker] = catalogOf(studio::call(s.get(),method,R"({"refresh":true})").GetArray(),forSpeaker);
+                result.catalogs[forSpeaker] = downloadCatalog(s.get(),forSpeaker);
             } else {
                 const auto method = forSpeaker ? "speakers.curve" : "headphones.curve";
                 auto payload = refresh ? R"({"refresh":true,"entry":)"+entry+"}" : entry;
@@ -374,14 +429,6 @@ struct CorrectionState {
             }
             return result;
         });
-    }
-    void ensureCatalog()
-    {
-        auto& list = lists[browsingSpeaker];
-        if (session && !busy() && !list.requested && (!list.index || list.index->empty())) {
-            list.requested = true;
-            download(browsingSpeaker,{},false);
-        }
     }
     void setRoom(const Room& r)
     {
@@ -472,12 +519,22 @@ struct CorrectionState {
 Correction::Correction() = default;
 Correction::~Correction() = default;
 
+void Correction::start()
+{
+    state = std::make_unique<CorrectionState>();
+    state->lists[0].start(false);
+    state->lists[1].start(true);
+}
+
 void Desk::correctionTick()
 {
     if (!correction.state) return;
     auto& s = *correction.state;
     if (!advanced || page!=0) s.roomKey.json.clear();
-    if (!ready(s.work) &&
+    bool updated = false;
+    for (int i=0; i<2; ++i)
+        if (s.lists[i].tick(i!=0,s.curves[i].entry.id) && i==int(s.browsingSpeaker)) updated = true;
+    if (!updated && !ready(s.work) &&
         !(s.previewAt && !s.busy() && GetTickCount64()>=s.previewAt)) return;
     if (!attempt(s.error,[&] {
         if (ready(s.work)) {
@@ -487,10 +544,6 @@ void Desk::correctionTick()
                 s.session = std::move(result.session);
                 s.active = std::move(result.active);
                 s.saved = std::move(result.saved);
-                for (int i=0; i<2; ++i) {
-                    s.lists[i].index = std::move(result.catalogs[i]);
-                    s.lists[i].filter();
-                }
             }
             if (s.operation==Retry || s.operation==RestoreProfile) {
                 s.speaker = !s.saved.empty() && s.saved.front().speaker;
@@ -502,7 +555,7 @@ void Desk::correctionTick()
             } else if (s.operation==Catalog) {
                 auto& list = s.lists[s.loadingSpeaker];
                 list.index = std::move(result.catalogs[s.loadingSpeaker]);
-                list.filter();
+                list.publish(s.loadingSpeaker,s.curves[s.loadingSpeaker].entry.id);
                 s.status = L"Catalog saved locally.";
             } else if (s.operation==RefreshCurve) {
                 s.curves[s.loadingSpeaker] = std::move(result.curves[s.loadingSpeaker]);
@@ -526,9 +579,10 @@ void Desk::correctionTick()
             if (s.speaker && s.pairReady()) s.makePreview(room,false);
         }
     })) { s.enterPending = false; notify(s.error); }
-    if (advanced && page==0 && s.enterPending && !s.busy() && s.lists[s.browsingSpeaker].count()) {
-        s.enterPending = false;
-        correctionAction(Row);
+    if (advanced && page==0 && s.enterPending && !s.busy()) {
+        const auto& list = s.lists[s.browsingSpeaker];
+        if (list.count()) correctionAction(Row+list.cursor-list.first);
+        else if (!list.updating.valid()) s.enterPending = false;
     }
     refresh();
 }
@@ -568,7 +622,7 @@ void Desk::correctionAction(int index)
             s.speaker = index==Spinorama;
             s.browsingSpeaker = s.speaker && !s.curves[0].samples.empty();
             if (s.speaker && s.pairReady() && s.match.samples.empty()) s.makePreview(room,false);
-        } else if (index==Catalog) s.download(s.browsingSpeaker,{},true);
+        } else if (index==Catalog && !list.updating.valid()) s.download(s.browsingSpeaker,{},true);
         else if (index>=Row) {
             const int i = list.first+index-Row;
             if (i<list.count()) {
@@ -611,10 +665,7 @@ void Desk::correctionAction(int index)
 void Desk::savedPhoneAction(Hit hit)
 {
     if (hit.id==C::SavedPhones) {
-        if (!correction.state) {
-            correction.state = std::make_unique<CorrectionState>();
-            correctionAction(Retry);
-        }
+        if (!correction.state->opened) correctionAction(Retry);
         correction.state->menuFromPanel = hit.index!=0;
         menu = C::SavedPhones;
         scroll = 0;
@@ -747,7 +798,7 @@ void Desk::correctionChar(wchar_t ch)
     s.enterPending = false;
     if (ch==L'\r') {
         if (!s.busy() && list.count()) correctionAction(Row+list.cursor-list.first);
-        else if (s.busy() && (s.operation==Retry || s.operation==Catalog)) s.enterPending = true;
+        else if (list.updating.valid() || (s.busy() && (s.operation==Retry || s.operation==Catalog))) s.enterPending = true;
         return;
     }
     if (list.query.character(ch)) list.filter();
@@ -756,11 +807,8 @@ void Desk::correctionChar(wchar_t ch)
 
 void Desk::correctionPanel()
 {
-    if (!correction.state) {
-        correction.state = std::make_unique<CorrectionState>();
-        correctionAction(Retry);
-    }
     auto& s = *correction.state;
+    if (!s.opened) correctionAction(Retry);
     const auto* output = audio.current();
     if (std::wstring_view(s.outputName)!=(output ? std::wstring_view(output->name) : std::wstring_view{})) {
         s.outputName = output ? output->name : L"";
@@ -768,18 +816,18 @@ void Desk::correctionPanel()
         phones.device = model_search::deviceQuery(s.outputName);
         if (phones.query.empty()) phones.filter();
     }
-    if (!attempt(s.error,[&] { s.ensureCatalog(); })) notify(s.error);
     if ((s.speaker || s.active.speaker) && s.roomKey.json.empty())
         attempt(s.error,[&] { s.setRoom(room); });
     const float bottom = height-120, right = width-28, leftWidth = std::clamp(width*.34f,326.f,426.f);
-    const float x = 28+leftWidth+28, w = right-x-14, panelY = 172;
+    const float x = 28+leftWidth+28, w = right-x;
     const bool idle = !s.busy() && bool(s.session);
     auto button = [&](Rect r,int command,std::wstring_view label,bool enabled=true,bool selected=false) {
         return action(r,C::CorrectionAction,command,label,enabled,selected);
     };
-    button(box(28,128,110,34),AutoEq,L"AutoEq",idle,!s.speaker);
-    button(box(146,128,182,34),Spinorama,L"Spinorama + room",idle,s.speaker);
-    if (s.session) action(box(right-224,129,128,32),C::SavedPhones,1,L"Saved  ·  "+std::to_wstring(s.saved.size()),idle);
+    check(box(28,124,110,38),{C::CorrectionAction,AutoEq},L"AutoEq",!s.speaker,true,idle);
+    check(box(146,124,182,38),{C::CorrectionAction,Spinorama},L"Spinorama + room",s.speaker,true,idle);
+    if (s.session) action(box(right-(s.active.json.empty()?128:224),127,128,32),C::SavedPhones,1,
+                          L"Saved  ·  "+std::to_wstring(s.saved.size()),idle);
     if (!s.active.json.empty()) {
         const bool stale = s.active.speaker && !s.signature.empty() && (s.stale() || s.signature!=s.active.signature);
         const auto label = stale ? L"Room changed  ·  " : s.active.speaker && s.signature.empty() ? L"Room unchecked  ·  " : L"";
@@ -792,28 +840,27 @@ void Desk::correctionPanel()
         if (!s.busy()) button(box(right-88,129,88,32),Retry,L"Retry");
     } else canvas.text(L"Correction off  ·  Preview before applying.",box(348,128,right-586,34),13,muted);
 
-    canvas.fill(box(28,panelY,leftWidth,bottom-panelY),panel,10);
-    canvas.fill(box(x-14,panelY,w+28,bottom-panelY),panel,10);
-    const float bw = leftWidth-28;
+    canvas.line({28,172},{right,172},border);
+    canvas.line({x-21,184},{x-21,bottom-12},border);
+    const float bw = leftWidth-14;
+    constexpr float left = 28;
     auto& list = s.lists[s.browsingSpeaker];
     if (s.speaker) {
-        tab(box(42,179,bw/2,32),{C::CorrectionAction,BrowseHeadphones},L"Headphones",!s.browsingSpeaker,211,measurementTabs);
-        tab(box(42+bw/2,179,bw/2,32),{C::CorrectionAction,Speakers},L"Speakers",s.browsingSpeaker,211,measurementTabs);
+        tab(box(left,179,bw/2,32),{C::CorrectionAction,BrowseHeadphones},L"Headphones",!s.browsingSpeaker,211,measurementTabs);
+        tab(box(left+bw/2,179,bw/2,32),{C::CorrectionAction,Speakers},L"Speakers",s.browsingSpeaker,211,measurementTabs);
     } else {
-        const auto device = box(40,181,bw+4,33);
+        const auto device = box(left,181,bw,33);
         if (zone(device,C::Outputs)) canvas.fill(device,raised,5);
-        canvas.text(L"Output",box(48,181,54,33),12,muted);
-        canvas.text(output ? output->name : L"No active output",box(104,181,bw-88,33),13,soft,550);
-        icon(C::ShapeMenu,{42+bw-14,198},muted);
+        canvas.text(L"Output",box(left+6,181,54,33),12,muted);
+        canvas.text(output ? output->name : L"No active output",box(left+62,181,bw-88,33),13,soft,550);
+        icon(C::ShapeMenu,{device.right-14,198},muted);
     }
-    s.field = box(42,222,bw,38);
+    s.field = box(left,222,bw,38);
     const bool hot = zone(s.field,C::SearchField);
-    canvas.fill(s.field,background,7);
-    canvas.outline(s.field,s.focused ? accent : hot ? muted : border,7);
-    canvas.ring({59,239},5.5f,muted,1.6f);
-    canvas.line({63,243},{68,248},muted,1.6f);
+    canvas.line({left,s.field.bottom},{s.field.right,s.field.bottom},s.focused ? accent : hot ? muted : border,1.5f);
+    ui::draw::icon(canvas,ui::Icon::Search,{left+14,241},muted);
     const bool empty = list.query.empty();
-    const auto text = box(76,222,bw-69,38);
+    const auto text = box(left+34,222,bw-69,38);
     canvas.clip(text);
     const auto layout = list.query.layout(canvas,14,text.right-text.left,s.focused);
     const float start = text.left-layout.offset;
@@ -824,20 +871,21 @@ void Desk::correctionPanel()
     if (s.focused && !list.query.hasSelection()) canvas.fill(box(start+layout.caret,232,1.5f,18),accent);
     canvas.unclip();
     if (!empty) {
-        const auto clear=box(42+bw-33,225,30,32);
+        const auto clear=box(s.field.right-33,225,30,32);
         canvas.text(L"×",clear,18,zone(clear,C::CorrectionAction,ResetQuery) ? white : muted,500,1);
     }
     const bool loaded = list.index && !list.index->empty();
     const int count = list.count();
-    const bool fetching = s.busy() && (s.operation==Retry || s.operation==Catalog);
+    const bool fetching = (!loaded && list.updating.valid()) || (s.busy() && (s.operation==Retry || s.operation==Catalog));
     const std::wstring source = s.browsingSpeaker ? L"Spinorama" : L"AutoEq";
     const auto caption = fetching ? L"Loading "+source+L"…" : list.suggested ?
         std::to_wstring(list.suggested)+L" output matches first" :
         !loaded ? source+L" unavailable" : std::to_wstring(count)+(empty ? L" measurements" : count==1 ? L" result" : L" results");
-    canvas.text(caption,box(45,264,bw-86,30),12,list.suggested ? accent : muted,500);
-    const auto reload=box(42+bw-78,264,76,30);
-    if (idle) canvas.text(loaded ? L"Refresh" : L"Retry",reload,13,zone(reload,C::CorrectionAction,Catalog) ? white : soft,550,2);
-    s.results = {42,298,42+bw,bottom-10};
+    canvas.text(caption,box(left+3,264,bw-86,30),12,list.suggested ? accent : muted,500);
+    const auto reload=box(s.field.right-78,264,76,30);
+    if (list.updating.valid()) canvas.text(L"Updating…",reload,12,muted,500,2);
+    else if (idle) canvas.text(loaded ? L"Refresh" : L"Retry",reload,13,zone(reload,C::CorrectionAction,Catalog) ? white : soft,550,2);
+    s.results = {left,298,s.field.right,bottom-10};
     s.rows = std::max(1,int((s.results.bottom-s.results.top)/43));
     list.first = std::clamp(list.first,0,std::max(0,count-s.rows));
     list.cursor = std::clamp(list.cursor,list.first,list.first+s.rows-1);
@@ -850,17 +898,17 @@ void Desk::correctionPanel()
         const int index = list.first+row;
         const auto& item = list.at(index);
         const float at = s.results.top+43.f*row;
-        const auto r = box(42,at,bw-6,41);
+        const auto r = box(left,at,bw-6,41);
         const bool selected = selection.id==item.id;
         const bool over = idle && zone(r,C::CorrectionAction,Row+row);
         if (over || selected || (s.focused && index==list.cursor)) canvas.fill(r,raised,6,selected ? 1.f : .7f);
-        if (selected) canvas.fill(box(42,at+7,3,27),accent,1);
-        canvas.text(item.name,box(52,at+1,bw-22,21),14,index<list.suggested ? accent : white,550);
-        canvas.text(item.description,box(52,at+21,bw-22,17),11,muted);
+        if (selected) canvas.fill(box(left,at+7,3,27),accent,1);
+        canvas.text(item.name,box(left+10,at+1,bw-22,21),14,index<list.suggested ? accent : white,550);
+        canvas.text(item.description,box(left+10,at+21,bw-22,17),11,muted);
     }
     if (count>s.rows) {
         const float h=s.rows*43.f, thumb=std::max(18.f,h*s.rows/count);
-        canvas.fill(box(42+bw-3,s.results.top+(h-thumb)*list.first/(count-s.rows),3,thumb),faint,2);
+        canvas.fill(box(s.results.right-3,s.results.top+(h-thumb)*list.first/(count-s.rows),3,thumb),faint,2);
     }
 
     for (int i=0; i<(s.speaker ? 2 : 1); ++i) {
@@ -868,11 +916,11 @@ void Desk::correctionPanel()
         const float at = 184+i*32.f;
         const bool browsing = i==int(s.browsingSpeaker);
         const float available = w-(browsing ? 116 : 0);
-        canvas.text(i ? L"Pair A/B" : L"Phones",box(x,at,65,28),12,muted,500);
+        canvas.text(i ? L"Speakers" : L"Phones",box(x,at,65,28),12,muted,500);
         canvas.text(curve.samples.empty() ? (i ? L"Choose a measured speaker" : L"Choose your headphones") :
                     curve.entry.name+L"  ·  "+curve.entry.description,
                     box(x+66,at,available-66,28),14,curve.samples.empty() ? muted : white,550);
-        if (browsing) button(box(x+w-112,at,112,28),RefreshCurve,L"Refresh FR",idle && !curve.samples.empty());
+        if (browsing && !curve.samples.empty()) button(box(x+w-112,at,112,28),RefreshCurve,L"Refresh FR",idle);
     }
     if (s.speaker) {
         button(box(x,250,54,27),AddSub,L"+ WF",idle && room.wooferCount<4 && room.speakerCount<LYRA_MAX_SPEAKERS);
@@ -910,6 +958,7 @@ void Desk::correctionPanel()
     auto help = old ? L"Room or woofer settings changed. Applying recomputes the match for the current room." :
                 s.speaker && room.wooferCount ? L"WF and crossover change the room. Trim changes the target only. Shift-click to trim by 1 dB." :
                 L"Type to search   ·   ↑ ↓ select   ·   Enter previews   ·   Only Apply changes the sound.";
+    canvas.line({28,bottom-1},{right,bottom-1},border);
     canvas.text(!s.error.empty() ? s.error : !s.status.empty() ? s.status : help,
                 box(30,bottom+3,width-60,26),13,!s.error.empty() ? warning : s.busy() ? green : muted);
 }

@@ -12,12 +12,12 @@ target_compile_definitions(DeskRouting PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_ME
 target_link_libraries(DeskRouting PUBLIC shell32 ole32 advapi32 uuid cfgmgr32 winhttp bcrypt)
 add_executable(LyraDesk WIN32 main.cpp dialog.cpp interaction.cpp dimension.cpp view.cpp effects_view.cpp room_view.cpp room_state.cpp
     scene.cpp models.cpp listener.cpp materials.cpp canvas.cpp audio.cpp equalizer.cpp input_monitor.cpp session.cpp output_view.cpp
-    advanced.cpp correction.cpp tracking.cpp camera.cpp analysis.cpp mixer.cpp mixer_view.cpp profiles.cpp app_routing.cpp
+    advanced.cpp releases.cpp correction.cpp correction_probe.cpp tracking.cpp camera.cpp analysis.cpp mixer.cpp mixer_view.cpp profiles.cpp app_routing.cpp
     "${apo}/filters/BiQuad.cpp" desk.rc listener.rc)
 set_source_files_properties(desk.rc PROPERTIES OBJECT_DEPENDS "${root}/assets/lyra-eq.ico")
 set_source_files_properties(listener.rc PROPERTIES OBJECT_DEPENDS "${root}/assets/david.mesh")
 # Clang needs standard coroutines for the SDK's Windows.Data.Json projection.
-set_source_files_properties(session.cpp circuit.cpp advanced.cpp correction.cpp tracking.cpp camera.cpp analysis.cpp
+set_source_files_properties(session.cpp circuit.cpp advanced.cpp releases.cpp correction.cpp correction_probe.cpp tracking.cpp camera.cpp analysis.cpp
     PROPERTIES COMPILE_OPTIONS "/std:c++20;/Zc:char8_t-")
 target_include_directories(LyraDesk PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${root}/assets")
 target_link_libraries(LyraDesk PRIVATE DeskCircuit DeskRouting Lyra::UI uuid winmm comdlg32 comctl32 mfplat mf mfuuid runtimeobject)
@@ -49,10 +49,16 @@ if(BUILD_TESTING)
     target_compile_options(curve_test PRIVATE /UNDEBUG)
     target_compile_definitions(curve_test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
     add_test(NAME live_curves COMMAND curve_test)
-    add_executable(waves_test tests/waves_test.cpp)
-    target_compile_features(waves_test PRIVATE cxx_std_17)
-    target_compile_options(waves_test PRIVATE /UNDEBUG)
-    add_test(NAME live_waves COMMAND waves_test)
+    add_executable(correction_probe_test tests/correction_probe_test.cpp correction_probe.cpp)
+    target_compile_features(correction_probe_test PRIVATE cxx_std_20)
+    target_compile_options(correction_probe_test PRIVATE /UNDEBUG /Zc:char8_t-)
+    target_link_libraries(correction_probe_test PRIVATE DeskCircuit)
+    add_test(NAME live_correction_probe COMMAND correction_probe_test)
+    add_executable(releases_test tests/releases_test.cpp releases.cpp)
+    target_compile_features(releases_test PRIVATE cxx_std_20)
+    target_compile_options(releases_test PRIVATE /UNDEBUG /Zc:char8_t-)
+    target_link_libraries(releases_test PRIVATE DeskRouting windowsapp)
+    add_test(NAME live_releases COMMAND releases_test)
     add_executable(mixer_test tests/mixer_test.cpp mixer.cpp)
     target_compile_options(mixer_test PRIVATE /UNDEBUG)
     target_link_libraries(mixer_test PRIVATE DeskCircuit runtimeobject uuid)

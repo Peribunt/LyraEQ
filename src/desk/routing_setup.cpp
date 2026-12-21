@@ -4,7 +4,7 @@
 #include "setup/diagnostics.h"
 #include <windows.h>
 #include <winhttp.h>
-#include <bcrypt.h>
+#include "file_hash.h"
 #include <shlobj.h>
 #include <shellapi.h>
 #include <filesystem>
@@ -81,43 +81,6 @@ fs::path bundledPackage()
         if (fs::is_regular_file(candidate, ec)) return candidate;
     }
     return {};
-}
-
-bool sha256(const fs::path& file, std::string& hex)
-{
-    BCRYPT_ALG_HANDLE algorithm = nullptr;
-    if (BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0) return false;
-    DWORD objectSize = 0, hashSize = 0, result = 0;
-    const bool sized = BCryptGetProperty(algorithm, BCRYPT_OBJECT_LENGTH, reinterpret_cast<PUCHAR>(&objectSize),
-                                         sizeof objectSize, &result, 0) >= 0 &&
-                       BCryptGetProperty(algorithm, BCRYPT_HASH_LENGTH, reinterpret_cast<PUCHAR>(&hashSize),
-                                         sizeof hashSize, &result, 0) >= 0;
-    BCRYPT_HASH_HANDLE handle = nullptr;
-    std::vector<UCHAR> object, digest;
-    if (sized) {
-        object.resize(objectSize);
-        digest.resize(hashSize);
-    }
-    bool ok = sized && BCryptCreateHash(algorithm, &handle, object.data(), objectSize, nullptr, 0, 0) >= 0;
-    std::ifstream input(file, std::ios::binary);
-    std::vector<UCHAR> buffer(64 * 1024);
-    while (ok && input) {
-        input.read(reinterpret_cast<char*>(buffer.data()), buffer.size());
-        const auto count = input.gcount();
-        if (count > 0) ok = BCryptHashData(handle, buffer.data(), static_cast<ULONG>(count), 0) >= 0;
-    }
-    if (ok && (input.bad() || (!input.eof() && input.fail()))) ok = false;
-    if (ok) ok = BCryptFinishHash(handle, digest.data(), hashSize, 0) >= 0;
-    if (handle) BCryptDestroyHash(handle);
-    BCryptCloseAlgorithmProvider(algorithm, 0);
-    if (!ok) return false;
-    static constexpr char digits[] = "0123456789abcdef";
-    hex.resize(hashSize * 2);
-    for (size_t i = 0; i < hashSize; ++i) {
-        hex[2 * i] = digits[digest[i] >> 4];
-        hex[2 * i + 1] = digits[digest[i] & 0x0f];
-    }
-    return true;
 }
 
 std::wstring download(const fs::path& target)

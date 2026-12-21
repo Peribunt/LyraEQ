@@ -7,5 +7,6 @@ struct Correction {
     static constexpr auto libraryFile = L"desk-corrections.json";
     Correction();
     ~Correction();
+    void start();
     std::unique_ptr<CorrectionState> state;
 };

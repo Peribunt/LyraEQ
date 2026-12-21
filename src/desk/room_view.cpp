@@ -7,7 +7,7 @@ using C = Control;
 namespace {
 constexpr const wchar_t* materials[] = {L"Drywall", L"Plaster", L"Wood", L"Glass", L"Concrete",
                                         L"Carpet", L"Hardwood", L"Tile", L"Panels", L"Brick", L"Cork", L"Curtain",
-                                        L"Slate", L"Parquet", L"Wool rug", L"Felt", L"Foam", L"Slats", L"Bookshelf", L"Diffuser",
+                                        L"Slate", L"Parquet", L"Wool rug", L"Felt", L"Foam", L"Wood slats", L"Bookshelf", L"Diffuser",
                                         L"Bamboo", L"Linen", L"Terrazzo", L"Metal roof"};
 static_assert(std::size(materials) == LYRA_MATERIAL_COUNT);
 }
@@ -22,7 +22,10 @@ void Desk::swatches(float x, float w)
     canvas.text(surfaces[surface],box(x,121,97,row*.95f),15,white,600);
     icon(C::ShapeMenu,{x+91,121+row*.475f},soft);
     const int current = room.material[surface];
-    canvas.text(current==LYRA_METAL_ROOF ? L"Corrugated steel" : materials[current],box(x+110,121,w-110,row*.95f),14,soft,450,2);
+    const auto title = current==LYRA_METAL_ROOF ? L"Corrugated steel" :
+                       current==LYRA_SLATS ? L"Wood slats on felt" :
+                       current==LYRA_ACOUSTIC_PANEL ? L"Acoustic panels · 1 ft × 1 ft" : materials[current];
+    canvas.text(title,box(x+104,121,w-104,row*.95f),w<310?12.f:14.f,soft,450,2);
     constexpr int columns = 4, rows = (LYRA_MATERIAL_COUNT+columns-1)/columns;
     const float top = 125+row, gap = w<310 ? 7.f : 11.f, span = (w+gap)/columns;
     const float step = std::min(75.f,(height-215-top-22)/rows);
@@ -32,7 +35,9 @@ void Desk::swatches(float x, float w)
         const float right = left+span-gap, bottom = y+step-caption;
         const bool selected = room.material[surface]==i;
         const bool hot = zone(box(left-3,y-4,span-gap+6,step-1),C::Material,i);
-        canvas.material(i,{left,y},{right,y},{left,bottom},1.4f,1.4f*(bottom-y)/(right-left),1);
+        // Show a lap joint on roofing and more than one row of books.
+        const float sampleWidth = i==LYRA_METAL_ROOF ? 2.1f : i==LYRA_BOOKSHELF ? 1.28f : .76f;
+        canvas.material(i,{left,y},{right,y},{left,bottom},sampleWidth,sampleWidth*(bottom-y)/(right-left),1);
         if (i==LYRA_GLASS) {
             const float h = bottom-y;
             canvas.line({left+3,bottom-2},{left+h*.67f,y+2},white,3,.25f);
@@ -47,13 +52,10 @@ void Desk::swatches(float x, float w)
         }
         canvas.text(materials[i],box(left-2,bottom,right-left+4,caption-2),compact||w<310?12.f:13.f,selected||hot?white:soft,selected?600:450,1);
     }
-    const int id = hover.id==C::Material ? hover.index : room.material[surface];
-    const double absorbed = acoustics::absorption[id][3];
-    const double scattered = (1-absorbed)*acoustics::scattering(id);
-    const auto hint = hover.id==C::Material || scattered>0 ?
-        number(L"1 kHz   ·   %.0f%% absorbed",100*absorbed)+number(L"   ·   %.0f%% scattered",100*scattered) :
-        L"Click to apply   ·   Drag onto a surface";
-    canvas.text(hint,box(x,top+rows*step,w,24),12,soft,400,1);
+    const int id = pressed.id==C::Material ? pressed.index : hover.id==C::Material ? hover.index : current;
+    const float info = top+rows*step;
+    canvas.text(number(L"Reflectivity   %.0f%%",100*acoustics::reflectivity(id)),box(x,info,w/2,24),13,soft,500);
+    canvas.text(number(L"Dispersion   %.0f%%",100*acoustics::scattering(id)),box(x+w/2,info,w/2,24),13,soft,500,2);
     if (pressed.id==C::Material && changed) {
         const int face = camera.pick(mouse);
         const auto str = std::wstring(materials[pressed.index])+(face<0?L"":std::wstring(L"   →   ")+surfaces[face]);
@@ -74,7 +76,7 @@ void Desk::wallMenu()
     for (int i=0;i<LYRA_MATERIAL_COUNT;++i) {
         const auto r = ui::cell(box(x+9,y+45,396,264),i,3,8);
         row(r,{C::Material,i},false,4);
-        canvas.material(i,{r.left+5,r.top+6},{r.left+28,r.top+6},{r.left+5,r.top+27},1,1,1);
+        canvas.material(i,{r.left+5,r.top+6},{r.left+28,r.top+6},{r.left+5,r.top+27},.46f,.42f,1);
         canvas.text(materials[i],box(r.left+34,r.top,97,33),13,room.material[surface]==i?accent:soft,500);
     }
 }
@@ -104,7 +106,7 @@ void Desk::roomPanel()
                           hover.id==C::AddWoofer ? L"Add a bass-only woofer" :
                           hover.id==C::Aim ? L"Drag to rotate" :
                           hover.id==C::BeamEdge ? L"Drag to set beam width" :
-                          hover.id==C::WaveMode ? (hover.index ? L"Stylized first bounces" : L"Output beat sync") :
+                          hover.id==C::Reflections ? L"Show simulated sound paths" :
                           hover.id==C::AddSpeaker ? L"Add speaker" :
                           hover.id==C::RemoveSpeaker ? L"Remove selected speaker" :
                           hover.id==C::Pitch ? L"− below ears  /  + above ears" :
@@ -299,7 +301,7 @@ void Desk::roomPanel()
         if (inspector == 1) {
             field(2,C::Facing,L"Facing");
             const float y=middle(3)+row/2, size=std::min(2*row-6,116.f);
-            canvas.roomModel({x+size/2,y+.06f*size},-1,2.65f,.05f,size/36,{-.48f,.55f,.85f},0,-1,headset);
+            canvas.roomModel({x+size/2,y+.06f*size},-1,2.65f,.05f,size/36,{-.48f,.55f,.85f},0,-1,headset,false);
             const float left=x+size+12;
             canvas.text(L"Headphones",box(left,y-28,end-left,23),13,muted);
             headsetBox=box(left,y-3,end-left,31);

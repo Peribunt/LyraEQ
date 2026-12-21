@@ -185,8 +185,8 @@ void Desk::loadSession()
                 mediaRoom.edited = mediaEdited;
                 mediaRoom.loadOrigin(mediaOrigin);
             } else if (header!="LyraDesk 1") throw std::runtime_error("Unknown session");
-            bool enabled;
-            if (!(in >> bypass >> enabled >> split >> reflections >> approximate >> std::quoted(eqName) >> std::quoted(roomName)))
+            bool enabled, oldReflectionMode;
+            if (!(in >> bypass >> enabled >> split >> reflections >> oldReflectionMode >> std::quoted(eqName) >> std::quoted(roomName)))
                 throw std::runtime_error("Incomplete session");
             std::getline(in,ids);
             bool migrate;
@@ -252,7 +252,7 @@ void Desk::saveSession()
         out << "0 0 1 " << mediaCorrection << " 1 " << mediaTracking << " \"\" \"\" " << mediaRoom.enabled
             << ' ' << std::quoted(fs::path(mediaEq.name).u8string()) << ' ' << std::quoted(fs::path(mediaRoom.name).u8string())
             << ' ' << std::quoted(mediaEq.presetText()) << '\n' << mediaRoom.presetText() << '\n';
-        out << bypass << ' ' << room.enabled << ' ' << split << ' ' << reflections << ' ' << approximate << ' '
+        out << bypass << ' ' << room.enabled << ' ' << split << ' ' << reflections << " 1 "
             << std::quoted(fs::path(eq.name).u8string()) << ' ' << std::quoted(fs::path(room.name).u8string());
         for (const auto& guid : temporary ? simpleOutputs : audio.selected) out << ' ' << std::string(guid.begin(),guid.end());
         out << " inputGainDb " << audio.monitorInput.gainDb();

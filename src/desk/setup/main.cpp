@@ -2,7 +2,7 @@
 #include "setup.h"
 #include <objbase.h>
 
-int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show)
+int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR arguments,int show)
 {
 #ifdef LYRA_REMOVE
     constexpr bool removing = true;
@@ -36,7 +36,8 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show)
     int result = 1;
     try {
         const setup::Package package(removing);
-        result = setup::showWizard(instance,show,package,removing);
+        const bool update = setup::automaticUpdate(package.installed,removing,arguments);
+        result = setup::showWizard(instance,show,package,removing,update);
     } catch (const std::exception& e) {
         setup::showError(nullptr,setup::describe(removing?L"Start uninstaller":L"Start setup",e));
     }

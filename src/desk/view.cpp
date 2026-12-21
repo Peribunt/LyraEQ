@@ -49,7 +49,7 @@ void Desk::header()
         const auto preset = box(184,13,right-184,36);
         if (zone(preset,C::PresetMenu) || menu == C::PresetMenu) canvas.fill(preset,raised,7);
         const auto& name = roomView ? room.name : eq.name;
-        canvas.text(name + ((roomView ? room.edited : eq.edited) ? L"  ·" : L""),box(192,12,right-219,36),14,white,550);
+        canvas.text(name,box(192,12,right-219,36),14,white,550);
         icon(C::PresetMenu,{right-13,31},soft);
         button(box(right+1,14,31,34),C::Undo,L"",!undo.empty());
         button(box(right+33,14,31,34),C::Redo,L"",!redo.empty());
@@ -61,9 +61,7 @@ void Desk::header()
     for (int i=0;i<5;++i) {
         const auto r = ui::cell(box(tabs,9,pageWidth,44),i,5);
         tab(r,{pages[i]},titles[i],selected==pages[i],59,navigation);
-        const bool dot = (i==1 && effects.active()) || (i==2 && room.enabled) ||
-                         (i==3 && routingActive()) || (i==4 && tracking.active() && !compact);
-        if (dot) canvas.circle({r.right-7,30},3,bypass && (i==1 || i==2) ? faint : accent);
+        if (pages[i]==C::Advanced && tracking.active() && !compact) canvas.circle({r.right-7,30},3,accent);
     }
     const bool hot = toggle(compact ? box(x+86,11,57,40) : box(x-5,11,148,40),{C::Power},{x+95,20},powerKnob,!bypass);
     if (!compact) canvas.text(bypass ? L"Bypassed" : audio.connected ? L"Processing" : L"EQ on",box(x,11,82,40),14,hot ? white : soft,500,2);
@@ -390,6 +388,7 @@ void Desk::compose()
         controls(parameters);
     }
     outputBar(footer);
+    if (updateNotice && menu==C::None) updatePanel();
     if (!toast.empty()) {
         const float wToast = std::min({width-58,660.f,88+toast.size()*7.5f});
         const Rect r = box((width-wToast)/2,height-60,wToast,42);

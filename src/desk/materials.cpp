@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "canvas.h"
-#include "lyra_engine.h"
+#include "finishes.h"
 #include <algorithm>
 #include <cmath>
 
 namespace {
-constexpr int tile = 192;
+constexpr int tileSize(int id)
+{
+    return id==LYRA_BOOKSHELF || id==LYRA_METAL_ROOF || id==LYRA_LINEN || id==LYRA_WOOD ||
+           id==LYRA_SLATS || id==LYRA_HARDWOOD || id==LYRA_TERRAZZO ? 384 : 192;
+}
 constexpr float tau = 6.28318531f;
 
 float grain(unsigned x, unsigned y)
@@ -16,7 +20,7 @@ float grain(unsigned x, unsigned y)
     return (n>>16)/65535.f-.5f;
 }
 
-// Periodic noise at different scales, so a two-metre tile has no visible join.
+// Periodic noise at different scales so the repeat has no visible join.
 float noise(float u, float v, int nx, int ny)
 {
     const float x = u*nx, y = v*ny;
@@ -26,18 +30,122 @@ float noise(float u, float v, int nx, int ny)
     return (grain(i,j)*(1-s)+grain(a,j)*s)*(1-t)+(grain(i,b)*(1-s)+grain(a,b)*s)*t;
 }
 
-constexpr Color colors[] = {0x797874,0x9a958b,0x8f755c,0x566366,0x74726e,0x484746,
-                                0x917359,0x858681,0x444443,0x926351,0x997b5c,0x676265,
-                                0x525c64,0x986a47,0x884d44,0x416461,0x373942,0xab825b,
-                                0x72503b,0xb8976b,0xc29c62,0xbcb09c,0xaba297,0x8b9aa6};
-static_assert(std::size(colors)==LYRA_MATERIAL_COUNT);
+// Keep pigment separate from relief. Heights are in local texture texels.
+struct Sample { float shade, height; unsigned pigment = 0; };
 
-// Keep pigment separate from height: dark markings need not be indentations.
-// Heights are measured in texels, at 96 texels per metre.
-struct Sample { float shade, height; };
+Sample bookshelf(int x,int y,float speck)
+{
+    // Two bays. Each shelf is made of short runs with different widths,
+    // bindings and top edges, occasionally interrupted by a horizontal pile.
+    constexpr unsigned cloth[] = {0x3d535b,0x995148,0xc1a37b,0x47594b,0x734338,0x394151,
+                                  0xc8bba5,0x94673f,0x596d6e,0x673643,0x383335,0xa5806c};
+    const int bay = x/192, shelf = y/64, a = x%192, b = y%64;
+    const int seed = 13*shelf+7*bay;
+    if (a<6 || b>=59) {
+        const float grainLine = a<6 ? grain(a,y/19) : grain(x/25,b);
+        return {18*grainLine+speck*8+(a==0 || b==59 ? 21 : 0),1.4f};
+    }
+    const Sample recess{speck*5-std::max(0,9-b)*1.6f,-1.5f,0x382a23};
+    const int start = 6+int((grain(seed,3)+.5f)*3)*56;
+    if (grain(seed,27)>-.04f && a>=start && a<start+56) {
+        const int thickness = 7+seed%3, row = (58-b)/thickness;
+        if (row>2+int((grain(seed,41)+.5f)*3)) return recess;
+        const int edge = std::abs(a-start-27-int(grain(row,seed)*6));
+        if (edge>22+int(grain(seed,row)*5)) return recess;
+        const int t = (58-b)%thickness;
+        if (!t) return {-9,-.4f,0x352823};
+        if (t>1 && t<thickness-1 && edge<19) return {speck*16,.15f,0xbda988};
+        return {speck*12,.4f,cloth[(row+seed)%std::size(cloth)]};
+    }
+    const int group = (a-6)/56, offset = (a-6)%56;
+    const int run = group+seed*5;
+    // Unequal spine widths with boundaries shared by adjacent volumes.
+    const int count = 5+(run*7+3)%4;
+    auto boundary = [&](int i) { return i*56/count+(i && i<count ? int(grain(run,i)*4) : 0); };
+    int i = offset*count/56;
+    if (offset<boundary(i)) --i;
+    else if (offset>=boundary(i+1)) ++i;
+    const int l = boundary(i), r = boundary(i+1), edge = std::min(offset-l,r-offset-1);
+    const int id = run*11+i;
+    const int top = 12+int(grain(run,31)*9+grain(id,23)*15);
+    if (b<top) return recess;
+    const auto color = cloth[int((grain(id,11)+.5f)*std::size(cloth))%std::size(cloth)];
+    const float curve = (2.f*offset+1-l-r)/(r-l);
+    float shade = speck*8-curve*curve*20;
+    if (edge>0 && (b==top+4 || b==54) && id%3==1) shade += 56;
+    if (edge>1 && b>top+7 && b<top+17 && id%4!=1 && b%3==0)
+        shade += color>=0xa00000 ? -55 : 69;
+    return {shade,.75f+.6f*grain(id,2)-curve*curve*.8f,color};
+}
+
+Sample timber(int id,int x,int y,float speck)
+{
+    const bool slat = id==LYRA_SLATS, floor = id==LYRA_HARDWOOD;
+    if (floor) std::swap(x,y);
+    const int width = slat || floor ? 24 : 32;
+    const int course = x/width, a = x%width;
+    if (slat && a<6) return {speck*18,-3,0x35302c};
+
+    // Stagger two different lengths in each course, with the same board
+    // continuing across the repeat boundary. Wall boards have no end joints.
+    const int along = (y+course*79+int(grain(course,13)*64)+384)%384;
+    const int joint = 192+int(grain(course,31)*132);
+    const int seed = 2*course+int(floor && along>=joint);
+    const float u = x/384.f, v = along/384.f;
+    const float fibre = noise(u,v,241,13);
+    float tone, depth;
+    if (floor) {
+        // Long, open oak pores and occasional short medullary rays.
+        const float streak = noise(u,v,94,5);
+        const float pores = std::max(0.f,fibre-.18f);
+        const float flecks = std::max(0.f,noise(u,v,58,57)-.29f);
+        tone = grain(seed,12)*49+streak*39+speck*13+flecks*94-pores*106;
+        depth = .07f*streak-.32f*pores;
+    } else {
+        // Growth rings curve around an off-centre heart. Flattening the
+        // annual bands into narrow latewood lines avoids printed stripes.
+        const float bend = noise(u,v,23,4)*4+noise(u,v,49,9);
+        const float cross = a+width*(grain(seed,17)*.84f-.5f)+bend;
+        const float heart = 13*std::sin(tau*v);
+        const float ring = std::sqrt(cross*cross+heart*heart)+noise(u,v,117,7)*1.6f;
+        const float edge = .5f+.5f*std::sin(ring*1.36f);
+        const float late = edge*edge*edge;
+        tone = grain(seed,9)*35+noise(u,v,37,4)*31+fibre*27+speck*11+8-26*late;
+        depth = .08f*fibre-.09f*late;
+        if (ring<2.6f && !slat) tone -= (2.6f-ring)*19;
+    }
+    if (slat) {
+        if (a==6 || a==23) depth -= .75f;
+    } else if (!a || (floor && (!along || along==joint))) {
+        tone -= 29;
+        depth -= .43f;
+    }
+    return {tone,depth};
+}
+
+Sample terrazzo(int x,int y,float speck)
+{
+    // Two sizes of clipped stone fragments, flush with the cement matrix.
+    // Offset the finer scatter so it also fills gaps between larger pieces.
+    constexpr unsigned stone[] = {0xece0ce,0x987458,0x605d58,0xe5d4b6,0xb67259,0x898a7b,0xf6ebda,0x947f70};
+    for (int size : {16,8}) {
+        const int a = x+(size==8?3:0), b = y+(size==8?5:0);
+        const int cells = 384/size, seed = (a/size)%cells+cells*((b/size)%cells)+size*193;
+        const float radius = .29f+.26f*grain(seed,17);
+        const float u = (a%size+.5f)/size-.5f-.29f*grain(seed,3);
+        const float v = (b%size+.5f)/size-.5f-.29f*grain(seed,5);
+        const float dx = u+grain(seed,7)*v, dy = v+grain(seed,11)*u;
+        if (std::abs(dx)>.92f*radius || std::abs(dy)>.78f*radius ||
+            std::abs(dx+dy)>radius || dx-dy>radius*.8f) continue;
+        const auto n = unsigned((grain(seed,23)+.5f)*std::size(stone))%std::size(stone);
+        return {speck*13+grain(seed,2)*15,.035f,stone[n]};
+    }
+    return {speck*18+noise(x/384.f,y/384.f,7,9)*9,speck*.08f};
+}
 
 Sample texel(int id, int x, int y)
 {
+    const int tile = tileSize(id);
     const float u = x/float(tile), v = y/float(tile), speck = grain(x,y);
     float shade = 0, height = 0;
     switch (id) {
@@ -49,15 +157,7 @@ Sample texel(int id, int x, int y)
         shade = 32*noise(u,v,6,5)+24*noise(u,v,22,18)+speck*26;
         height = .025f*shade;
         break;
-    case LYRA_WOOD: case LYRA_HARDWOOD: {
-        if (id==LYRA_HARDWOOD) std::swap(x,y);
-        const int board = x/16, along = (y+board*37)%tile;
-        const float bend = noise(x/float(tile),v,8,3);
-        shade = grain(board,along/96)*36 + 8*std::sin(x*1.9f+5*bend+1.5f*std::sin(tau*along/tile)) + speck*11;
-        height = .13f*std::sin(x*1.9f+5*bend)+.1f*speck;
-        if (!(x%16) || (id==LYRA_HARDWOOD && !(along%96))) { shade -= 37; height -= .95f; }
-        break;
-    }
+    case LYRA_WOOD: case LYRA_HARDWOOD: case LYRA_SLATS: return timber(id,x,y,speck);
     case LYRA_GLASS: {
         shade = 67+speck*3;
         if (x%96==0) shade = -60;
@@ -78,15 +178,21 @@ Sample texel(int id, int x, int y)
         height = shade*.026f;
         break;
     case LYRA_TILE: {
-        const int edge = std::min(x%32,y%32);
-        shade = grain(x/32,y/32)*20 + 8*std::sin(tau*(u+v)) - (edge<2 ? 38 : 0);
-        height = edge<2 ? -1.5f : 0;
+        const int edge = std::min({x%32,31-x%32,y%32,31-y%32});
+        shade = grain(x/32,y/32)*20 + 8*std::sin(tau*(u+v)) - (edge==0 ? 24 : 0);
+        height = edge==0 ? -1.25f : edge==1 ? -.25f : 0;
         break;
     }
-    case LYRA_ACOUSTIC_PANEL:
-        height = (x%8<3 || y%96<2 ? -2.2f : 0) + speck*.22f;
-        shade = speck*24 + (height<-.5f ? -19 : 10);
+    case LYRA_ACOUSTIC_PANEL: {
+        // Four small cushions on each square foot of wrapped backing.
+        const int side = tile/8;
+        const float a = (x%side+.5f)*2/side-1, b = (y%side+.5f)*2/side-1;
+        const float crown = (1-a*a*a*a)*(1-b*b*b*b);
+        const float seam = (!(x%(2*side)) || !(y%(2*side))) ? 1.f : 0.f;
+        height = 2.25f*crown-.7f*seam+.16f*speck;
+        shade = 12*grain(x/side,y/side)+speck*23+noise(u,v,66,58)*12+14*(crown-1)-9*seam;
         break;
+    }
     case LYRA_BRICK: {
         const int a = (x+(y/12%2)*16)%tile;
         shade = grain(a/32,y/12)*40+speck*32 + noise(u,v,24,16)*22;
@@ -132,26 +238,15 @@ Sample texel(int id, int x, int y)
         if (!(x%48) || !(y%48)) { shade -= 24; height -= 1.85f; }
         break;
     case LYRA_FOAM: {
-        const int dx = x%16-8, dy = y%16-8;
-        height = 8.f-std::max(std::abs(dx),std::abs(dy));
-        shade = 20*speck + 4*height;
+        const int block = tile/2, pitch = block/4;
+        if ((x/block+y/block)%2) std::swap(x,y);
+        const float ridge = pitch*.5f-std::abs(x%pitch+.5f-pitch*.5f);
+        const float end = std::min(y%block,block-1-y%block);
+        height = std::min(ridge,1.5f*end)*.86f+speck*.32f;
+        shade = 23*speck+height*3.6f-9;
         break;
     }
-    case LYRA_SLATS:
-        shade = 24*grain(x/12,0)+speck*14+12*noise(u,v,72,3);
-        if (x%12<4) { shade = -85+speck*12; height = -3; }
-        else height = x%12==4 || x%12==11 ? -.6f : .12f*speck;
-        break;
-    case LYRA_BOOKSHELF: {
-        const int a = (x+7*(y/32))%tile, b = y%32;
-        const float book = grain(a/6,y/32);
-        shade = 91*book+speck*11;
-        height = 1.4f+book*2-.12f*(a%6-3)*(a%6-3);
-        if (b>=29) { shade = 18; height = 3; }
-        else if (b<6+book*9 || !(a%6)) { shade = -51; height = -1; }
-        else if (b==23 || b==12) shade += 40;
-        break;
-    }
+    case LYRA_BOOKSHELF: return bookshelf(x,y,speck);
     case LYRA_DIFFUSER: {
         const int a = x/12, b = y/12, depth = (a*a+b*b)%7;
         height = 1.25f*(6-depth);
@@ -159,28 +254,38 @@ Sample texel(int id, int x, int y)
         if (!(x%12) || !(y%12)) { height = -1; shade -= 29; }
         break;
     }
-    case LYRA_BAMBOO:
-        shade = 36*grain(x/8,1)+24*noise(u,v,80,4)+speck*11;
-        if ((y+37*(x/8))%96<3) shade -= 38;
-        height = -.08f*(x%8-4)*(x%8-4);
-        if (!(x%8)) shade -= 23;
-        break;
-    case LYRA_LINEN:
-        shade = 28*noise(u,v,14,3)+speck*22+(x%3?6:-12)+(y%3?4:-8);
-        height = .012f*shade;
-        break;
-    case LYRA_TERRAZZO: {
-        const float chip = noise(u,v,37,42);
-        shade = speck*19 + (chip<-.26f ? -76 : chip>.22f ? 51 : 0);
-        if (!(x%96) || !(y%96)) { shade -= 26; height = -.8f; }
+    case LYRA_BAMBOO: {
+        const int stem = x/8, joint = (y+int((grain(stem,7)+.5f)*96))%96;
+        const float radial = x%8-3.5f;
+        shade = 34*grain(stem,1)+20*noise(u,v,80,4)+speck*10;
+        height = -.095f*radial*radial;
+        if (joint<4) { shade -= joint<2 ? 30.f : 7.f; height += .6f; }
+        if (!(x%8)) shade -= 20;
         break;
     }
+    case LYRA_LINEN: {
+        // Loose warp, fine weft, scattered thicker yarns. Low-contrast
+        // variation over a full drop prevents a repeating printed motif.
+        const float warp = noise(u,v,152,7), weft = noise(u,v,6,176);
+        const float slub = std::max(0.f,noise(u,v,120,28)-.34f);
+        shade = 14*warp+11*weft+speck*20+58*slub+8*noise(u,v,11,4);
+        height = .16f*(warp+weft)+.14f*speck+.7f*slub;
+        break;
+    }
+    case LYRA_TERRAZZO: return terrazzo(x,y,speck);
     case LYRA_METAL_ROOF: {
-        // Sinusoidal ribs: a narrow highlight rolls into a broad shaded trough.
-        const float angle = tau*u*12;
-        height = 2.7f*std::cos(angle);
-        shade = 10*height+speck*8;
-        if (x%48==0 && y%96==48) { shade = -55; height += .7f; }
+        const int sheet = x/128, a = x%128, along = (y+sheet*64)%tile, b = along%192;
+        const float finish = grain(sheet,along/192);
+        const float rib = std::cos(tau*(a+.5f)*12/128);
+        height = 1.28f*rib;
+        shade = finish*38+rib*11+speck*10+17*noise(u,v,8,12)+11*noise(u,v,72,4);
+        // Lapped edges, staggered end joints and pairs of capped fasteners.
+        if (a<4) { height += 1.7f-.44f*a; shade += 14; }
+        if (a>=126) shade -= 38;
+        if (b<3) { height += 1.35f-.4f*b; shade += 16; }
+        if (b>188) shade -= 38;
+        const int dx = a%32-10, dy = b%96-9;
+        if (dx*dx+dy*dy<=3) { shade -= 43; height += 1.1f; }
         break;
     }
     }
@@ -191,6 +296,8 @@ Sample texel(int id, int x, int y)
 // occlusion keep highlights and shadows seamless across tile boundaries.
 void relief(int id, std::vector<unsigned>& pixels, int lights)
 {
+    const auto& finish = roomFinishes[id];
+    const int tile = tileSize(id);
     std::vector<Sample> samples(tile*tile);
     for (int y=0;y<tile;++y) for (int x=0;x<tile;++x) samples[y*tile+x] = texel(id,x,y);
     for (int y=0;y<tile;++y) for (int x=0;x<tile;++x) {
@@ -199,16 +306,19 @@ void relief(int id, std::vector<unsigned>& pixels, int lights)
         const float dx = .5f*(z(1,0)-z(-1,0)), dy = .5f*(z(0,1)-z(0,-1));
         const float nz = 1/std::sqrt(1+dx*dx+dy*dy);
         const float slope[] = {dx,-dx,dy,-dy};
-        const float recessed = .25f*(z(-3,0)+z(3,0)+z(0,-3)+z(0,3))-samples[p].height;
-        const float base = samples[p].shade - std::clamp(recessed*16,0.f,56.f) + 26*(nz-1);
+        const float horizon[] = {z(-3,0),z(3,0),z(0,-3),z(0,3)};
+        const float recessed = .25f*(horizon[0]+horizon[1]+horizon[2]+horizon[3])-samples[p].height;
+        const float base = samples[p].shade - std::clamp(recessed*19,0.f,62.f) + 32*(nz-1);
+        const unsigned pigment = samples[p].pigment ? samples[p].pigment : finish.color;
         for (int i=0;i<lights;++i) {
-            float shade = base+65*slope[i]*nz;
-            if (id==LYRA_METAL_ROOF || id==LYRA_TILE) {
+            const float shadow = std::clamp((horizon[i]-samples[p].height-1.2f)*.38f,0.f,1.f);
+            float shade = base+78*slope[i]*nz-38*shadow;
+            if (finish.gloss>0 && id!=LYRA_GLASS) {
                 const float half = std::max(0.f,(.8f+.6f*slope[i])*nz);
                 const float fourth = half*half*half*half;
-                shade += 89*fourth*fourth*fourth*fourth;
+                shade += 115*finish.gloss*(1-shadow)*fourth*fourth*fourth*fourth;
             }
-            auto channel = [&](int shift) { return unsigned(std::clamp(int((colors[id]>>shift)&255)+int(shade),0,255)); };
+            auto channel = [&](int shift) { return unsigned(std::clamp(int((pigment>>shift)&255)+int(shade),0,255)); };
             pixels[i*tile*tile+p] = 0xff000000u | (channel(16)<<16) | (channel(8)<<8) | channel(0);
         }
     }
@@ -217,6 +327,7 @@ void relief(int id, std::vector<unsigned>& pixels, int lights)
 
 void Canvas::material(int id, Point origin, Point across, Point down, float width, float height, float light)
 {
+    const unsigned tile = tileSize(id);
     if (finishes.empty()) finishes.resize(LYRA_MATERIAL_COUNT);
     auto& finish = finishes[id];
     if (!finish[0]) {
@@ -238,7 +349,13 @@ void Canvas::material(int id, Point origin, Point across, Point down, float widt
         }
     }
     // One brush coordinate system for both the samples and projected walls.
-    const float w = width*(tile/2), h = height*(tile/2);
+    const auto& surface = roomFinishes[id];
+    float w = width*tile/surface.width, h = height*tile/surface.height;
+    if (id==LYRA_BOOKSHELF && height>=1.f) {
+        // Built-in units meet the floor and wall edges with complete bays.
+        w = std::max(1.f,std::round(2*width/surface.width))*(tile/2);
+        h = std::round(6*height/surface.height)*(tile/6);
+    }
     context->SetTransform(D2D1::Matrix3x2F((across.x-origin.x)/w,(across.y-origin.y)/w,
         (down.x-origin.x)/h,(down.y-origin.y)/h,origin.x,origin.y));
     auto layer = [&](int i,float opacity) {
@@ -249,8 +366,8 @@ void Canvas::material(int id, Point origin, Point across, Point down, float widt
     else {
         // Project an upper-left key onto the two surface tangents as the
         // camera orbits. Compensate source-over so ghost walls stay translucent.
-        const float x = (.8f*(across.x-origin.x)+across.y-origin.y)/w;
-        const float y = (.8f*(down.x-origin.x)+down.y-origin.y)/h;
+        const float x = (.8f*(across.x-origin.x)+across.y-origin.y)/width;
+        const float y = (.8f*(down.x-origin.x)+down.y-origin.y)/height;
         const float blend = std::abs(y)/(std::abs(x)+std::abs(y));
         const float top = light*blend;
         if (blend<1) layer(x<0?1:0,light*(1-blend)/(1-top));

@@ -142,7 +142,7 @@ void Desk::outputMenu()
             if (!audio.installing() && zone(remove,C::Detach,i)) canvas.fill(remove,raised,6);
             canvas.text(L"Detach",remove,13,soft,450,1);
         } else if (d.attached && !owned)
-            canvas.text(L"External APO",box(end-246,cy-18,105,36),13,muted,450,1);
+            canvas.text(selected && audio.connected ? L"APO ready" : L"Existing APO",box(end-246,cy-18,105,36),13,muted,450,1);
         else canvas.text(d.attached?L"APO ready":d.effectsOff?L"Effects off":L"Not attached",box(end-246,cy-18,105,36),13,muted,450,1);
         canvas.fill(action,selected?white:hit?faint:raised,7);
         canvas.text(selected ? (hit?L"Deselect":L"Selected") : d.attached ? (owned ? L"Select" : L"Use output") : d.effectsOff ? L"Enable FX…" : L"Set up…",action,14,selected?background:white,600,1);

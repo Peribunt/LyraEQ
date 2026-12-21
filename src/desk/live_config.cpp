@@ -120,8 +120,16 @@ bool owned(const std::wstring& guid)
     std::wstring key = L"SOFTWARE\\LyraDeskAudio";
     if (!guid.empty()) key += L"\\"+guid;
     HKEY k;
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,key.c_str(),0,KEY_READ,&k)!=ERROR_SUCCESS) return false;
-    if (!guid.empty()) { RegCloseKey(k); return true; }
+    const REGSAM access = guid.empty() ? KEY_READ : KEY_QUERY_VALUE;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,key.c_str(),0,access|KEY_WOW64_64KEY,&k)!=ERROR_SUCCESS) return false;
+    if (!guid.empty()) {
+        // LyraLive also stores name/icon-only backups (Version 2). Those
+        // records do not grant permission to manage the device's effects.
+        DWORD version = 0, size = sizeof version;
+        const auto result = RegGetValueW(k,nullptr,L"Version",RRF_RT_REG_DWORD,nullptr,&version,&size);
+        RegCloseKey(k);
+        return result==ERROR_SUCCESS && version==1;
+    }
     DWORD count = 0;
     RegQueryInfoKeyW(k,nullptr,nullptr,nullptr,&count,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr);
     DWORD ownsEngine = 0, bytes = sizeof ownsEngine;
@@ -197,12 +205,20 @@ void restore(const fs::path& dir)
     for (const auto& file : responses) DeleteFileW(file.c_str());
 }
 
-bool setupEngine(const fs::path& folder, const UninstallOptions* removal)
+bool setupEngine(const fs::path& folder, const UninstallOptions* removal, const std::wstring& playback)
 {
-    if (removal ? (removal->keepCable && !owned()) : engineStatus()==EngineStatus::Current) return false;
-    std::wstring arguments = removal ? L"--detach-all" : L"--ensure-engine";
-    if (removal && removal->keepCable) arguments += L" --keep-cable";
-    if (removal && removal->keepApo) arguments += L" --keep-apo";
+    std::wstring arguments;
+    if (removal) {
+        if (removal->keepCable && !owned()) return false;
+        arguments = L"--detach-all";
+        if (removal->keepCable) arguments += L" --keep-cable";
+        if (removal->keepApo) arguments += L" --keep-apo";
+    } else if (!playback.empty()) {
+        arguments = L"--attach "+playback;
+    } else {
+        if (engineStatus()==EngineStatus::Current) return false;
+        arguments = L"--ensure-engine";
+    }
     const auto exe = folder/L"LyraLive.exe";
     SHELLEXECUTEINFOW request{sizeof request};
     request.fMask = SEE_MASK_NOCLOSEPROCESS|SEE_MASK_NOASYNC;
@@ -215,13 +231,18 @@ bool setupEngine(const fs::path& folder, const UninstallOptions* removal)
         if (code==ERROR_CANCELLED) throw std::runtime_error("Audio setup was cancelled. No app changes were saved.");
         throw std::system_error(code,std::system_category(),"Could not start LyraLive.exe for audio setup");
     }
-    WaitForSingleObject(request.hProcess,INFINITE);
-    DWORD result = 1;
-    GetExitCodeProcess(request.hProcess,&result);
+    DWORD result;
+    if (WaitForSingleObject(request.hProcess,INFINITE)!=WAIT_OBJECT_0 || !GetExitCodeProcess(request.hProcess,&result)) {
+        const auto code = GetLastError();
+        CloseHandle(request.hProcess);
+        throw std::system_error(code,std::system_category(),"Could not verify the result of audio setup");
+    }
     CloseHandle(request.hProcess);
     if (result==ERROR_CANCELLED) throw std::runtime_error("Audio setup was cancelled. No app changes were saved.");
-    if (result && result!=ERROR_SUCCESS_REBOOT_REQUIRED)
-        throw std::runtime_error("Audio setup failed (LyraLive.exe exit code "+std::to_string(result)+"). No app changes were saved.");
+    if (result && result!=ERROR_SUCCESS_REBOOT_REQUIRED) {
+        const std::string action = playback.empty() ? "Audio setup" : "Default playback device setup";
+        throw std::runtime_error(action+" failed (LyraLive.exe exit code "+std::to_string(result)+"). No app changes were saved.");
+    }
     return result==ERROR_SUCCESS_REBOOT_REQUIRED;
 }
 }

@@ -56,8 +56,8 @@ fn confirm(action: &str, change: Change) -> bool {
     let engine = match change {
         Change::Install => "Install Equalizer APO with locally editable settings. Disabling protected audio system-wide may affect protected media.\n\n",
         Change::Remove => "Remove the engine if unused and restore protected audio settings. Keep configuration files.\n\n",
-        Change::Update => "Repair Equalizer APO files and registration. Keep device settings.\n\n",
-        Change::Upgrade => "Back up Equalizer APO and upgrade to Lyra’s version. Keep device settings.\n\n",
+        Change::Update => "Repair Equalizer APO files and registration. Keep existing APO assignments.\n\n",
+        Change::Upgrade => "Back up Equalizer APO and upgrade to Lyra’s version. Keep existing APO assignments.\n\n",
         Change::Restore => "Restore the original Equalizer APO engine. Keep current settings.\n\n",
         Change::Keep => "",
     };
@@ -146,7 +146,7 @@ fn configure(action: &str, ids: &[String]) -> Result<i32, String> {
                 first.name, first.id, media.name, media.id))
         } else {
             let kind = if input { "recording" } else { "playback" };
-            (Setup::Attach(first), format!("Enable {kind} effects for {}?\n{}", first.name, first.id))
+            (Setup::Attach(first), format!("Enable Equalizer APO {kind} effects for {}?\n{}", first.name, first.id))
         };
         let (engine, plan) = Engine::discover()?;
         if !confirm(&format!("{message}\n{}", engine.directory().display()), plan) { return Ok(1223); }
