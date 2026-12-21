@@ -81,7 +81,7 @@ LYRA_BACKEND_API void lyra_backend_bytes_free(uint8_t* data, size_t length);
  *  devices.is_elevated          -> boolean
  *  devices.apply                payload: {"updates":[{"id":"...","input":false,"enabled":true}]}
  *  devices.set_enabled          payload: {"id":"...","input":false,"enabled":true}
- *  update.check                 payload: {"currentVersion":"1.0.5","channel":"release|beta"}
+ *  update.check                 payload: {"currentVersion":"1.0.6","channel":"release|beta"}
  *  update.launch_installer      payload: {"path":"LyraEQ-Setup.exe"}
  */
 LYRA_BACKEND_API char* lyra_backend_call(const char* method, const char* payload_json);
