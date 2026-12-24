@@ -361,7 +361,7 @@ void Desk::roomPanel()
             }
             canvas.path(arc,white,1.6f);
             canvas.text(shapes[shape].label,box(x+40,sy-15,w-62,30),14,white,500);
-            icon(C::ShapeMenu,{end-8,sy},soft);
+            icon(C::ShapeMenu,{end-22,sy},soft);
         } else canvas.text(L"Shape",box(x,sy-15,w,30),13,faint);
         const float ey = middle(0);
         const auto power = box(x+4,ey-14,28,28);
