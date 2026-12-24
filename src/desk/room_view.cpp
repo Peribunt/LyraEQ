@@ -182,7 +182,7 @@ void Desk::roomPanel()
     }
     const bool directional = speaker && room.aim.width_deg[inspector-2]>0;
     const bool woofer = speaker && room.woofer(inspector-2);
-    const int rows = adjust ? 22 : all ? 18 : speaker ? (woofer?8:10) : inspector==Room::soundTab ? 7+room.speakerCount : 5+room.speakerCount;
+    const int rows = adjust ? 21 : all ? 18 : speaker ? (woofer?8:10) : inspector==Room::soundTab ? 7+room.speakerCount : 5+room.speakerCount;
     const float start = adjust ? 264.f : speaker || all ? 152.f : 122.f;
     const float viewportBottom = height - 209;
     const float viewportHeight = std::max(1.f, viewportBottom - start);
@@ -344,26 +344,10 @@ void Desk::roomPanel()
         }
     } else if (adjust) {
         const bool hasFilter = room.reflectionFilterCount>0;
-        const int selectedFilter = hasFilter ? std::clamp(room.reflectionSelected,0,room.reflectionFilterCount-1) : -1;
-        const auto* filter = hasFilter ? &room.reflectionFilters[selectedFilter] : nullptr;
+        const auto* filter = hasFilter
+            ? &room.reflectionFilters[std::clamp(room.reflectionSelected,0,room.reflectionFilterCount-1)] : nullptr;
         const bool gainShape = hasFilter && shapes[std::clamp(filter->shape,0,int(std::size(shapes))-1)].gain;
-        const float fy = middle(0);
-        canvas.line({x,fy-row*.36f},{end,fy-row*.36f},border);
-        const auto filterTitle = hasFilter
-            ? std::wstring(L"Reflection filter ")+std::to_wstring(selectedFilter+1)+
-              L" / "+std::to_wstring(room.reflectionFilterCount)
-            : std::wstring(L"Reflection filters");
-        canvas.text(filterTitle,box(x,fy-13,w-70,26),14,white,600);
-        button(box(end-64,fy-14,28,28),C::ReflectionPrevious,L"",hasFilter && room.reflectionFilterCount>1);
-        button(box(end-36,fy-14,28,28),C::ReflectionNext,L"",hasFilter && room.reflectionFilterCount>1);
-        const float ey = middle(2);
-        if (hasFilter) switchRow(box(x,ey-row/2,w,row),{C::ReflectionEnable},L"Filter enabled",filter->on,accent);
-        else {
-            canvas.text(L"Filter enabled",box(x,ey-15,w-52,30),13,faint,500);
-            canvas.fill(box(end-39,ey-10,39,20),faint,10);
-            canvas.circle({end-29,ey},7,background);
-        }
-        const float sy = middle(1);
+        const float sy = middle(0);
         const auto shapeBox = box(x,sy-row/2,w,row);
         const bool shapeHot = hasFilter && zone(shapeBox,C::ReflectionShapeMenu);
         if (shapeHot) canvas.fill(shapeBox,raised,6);
@@ -379,10 +363,17 @@ void Desk::roomPanel()
             canvas.text(shapes[shape].label,box(x+58,sy-15,w-86,30),14,white,500);
             icon(C::ShapeMenu,{end-8,sy},soft);
         } else canvas.text(L"Shape",box(x,sy-15,w,30),13,faint);
-        field(3,C::ReflectionHz,L"Frequency",hasFilter);
-        field(4,C::ReflectionQ,L"Width / Q",hasFilter);
-        field(5,C::ReflectionRate,L"Reflect rate",gainShape);
-        const float py = middle(6);
+        const float ey = middle(1);
+        if (hasFilter) switchRow(box(x,ey-row/2,w,row),{C::ReflectionEnable},L"Filter enabled",filter->on,accent);
+        else {
+            canvas.text(L"Filter enabled",box(x,ey-15,w-52,30),13,faint,500);
+            canvas.fill(box(end-39,ey-10,39,20),faint,10);
+            canvas.circle({end-29,ey},7,background);
+        }
+        field(2,C::ReflectionHz,L"Frequency",hasFilter);
+        field(3,C::ReflectionQ,L"Width / Q",hasFilter);
+        field(4,C::ReflectionRate,L"Reflect rate",gainShape);
+        const float py = middle(5);
         canvas.text(L"Presets",box(x,py-15,64,30),13,soft);
         static constexpr const wchar_t* names[] = {L"Default",L"Dense",L"Critical",L"Live"};
         const float presetLeft = x+64;
@@ -393,21 +384,21 @@ void Desk::roomPanel()
             if (hot) canvas.fill(r,raised,5);
             canvas.text(names[i],r,11.5f,hot?white:soft,500,1);
         }
-        section(7,L"Clarity");
-        field(8,C::Clarity,L"Clarity");
-        field(9,C::PreDelay,L"Pre-delay");
-        field(10,C::EarlyGain,L"Early refl.");
-        field(11,C::TailGain,L"Late tail");
-        field(12,C::HfDamping,L"HF damping");
-        field(13,C::TailDecay,L"Tail decay");
-        section(14,L"Dynamics");
-        field(15,C::WetDucking,L"Wet ducking");
-        field(16,C::PresenceDuck,L"Presence duck");
-        switchRow(box(x,middle(17)-row/2,w,row),{C::WetLimiter},L"Wet limiter",room.limiter,accent);
-        section(18,L"Image");
-        field(19,C::WetWidth,L"Wet width");
-        field(20,C::BassMono,L"Bass mono");
-        canvas.text(L"100% = unchanged · double-click graph to add",box(x,middle(21)-15,w,30),12,muted);
+        section(6,L"Clarity");
+        field(7,C::Clarity,L"Clarity");
+        field(8,C::PreDelay,L"Pre-delay");
+        field(9,C::EarlyGain,L"Early refl.");
+        field(10,C::TailGain,L"Late tail");
+        field(11,C::HfDamping,L"HF damping");
+        field(12,C::TailDecay,L"Tail decay");
+        section(13,L"Dynamics");
+        field(14,C::WetDucking,L"Wet ducking");
+        field(15,C::PresenceDuck,L"Presence duck");
+        switchRow(box(x,middle(16)-row/2,w,row),{C::WetLimiter},L"Wet limiter",room.limiter,accent);
+        section(17,L"Image");
+        field(18,C::WetWidth,L"Wet width");
+        field(19,C::BassMono,L"Bass mono");
+        canvas.text(L"100% = unchanged · double-click graph to add",box(x,middle(20)-15,w,30),12,muted);
     } else if (all) {
         section(0,L"All Speakers");
         switchRow(box(x,middle(1)-row/2,w,row),{C::AutoFace},L"Auto-face all speakers",room.autoFace,accent);

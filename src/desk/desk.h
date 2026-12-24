@@ -47,7 +47,7 @@ enum class Control {
     WetDucking, PresenceDuck, WetLimiter, AdjustPreset,
     ReflectionPlot, ReflectionNode, ReflectionAdd, ReflectionRemove, ReflectionReset,
     ReflectionHz, ReflectionQ, ReflectionRate,
-    ReflectionEnable, ReflectionShapeMenu, ReflectionShape, ReflectionPrevious, ReflectionNext
+    ReflectionEnable, ReflectionShapeMenu, ReflectionShape
 };
 
 inline bool parameter(Control id)

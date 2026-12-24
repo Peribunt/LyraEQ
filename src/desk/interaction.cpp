@@ -387,15 +387,6 @@ void Desk::activate(Hit hit)
             commit(true);
         }
         break;
-    case C::ReflectionPrevious:
-    case C::ReflectionNext:
-        if (room.reflectionFilterCount>0) {
-            const int count = room.reflectionFilterCount;
-            const int index = std::clamp(room.reflectionSelected,0,count-1);
-            room.reflectionSelected = (index + count + (hit.id==C::ReflectionNext?1:-1)) % count;
-            refresh();
-        }
-        break;
     case C::AutoGain: {
         remember();
         if (inspector==Room::allTab) {
