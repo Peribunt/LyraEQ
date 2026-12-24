@@ -19,7 +19,7 @@ ui::Icon Desk::symbol(Control id) const
     case C::Reset: return I::Reset;
     case C::Redo: return I::Redo;
     case C::Undo: return I::Undo;
-    case C::Remove: return I::Trash;
+    case C::Remove: case C::ReflectionRemove: return I::Trash;
     case C::Enable: case C::ReflectionEnable: return I::Power;
     default: return I::None;
     }
