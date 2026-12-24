@@ -364,12 +364,12 @@ void Desk::roomPanel()
             icon(C::ShapeMenu,{end-8,sy},soft);
         } else canvas.text(L"Shape",box(x,sy-15,w,30),13,faint);
         const float ey = middle(1);
-        if (hasFilter) switchRow(box(x,ey-row/2,w,row),{C::ReflectionEnable},L"Filter enabled",filter->on,accent);
-        else {
-            canvas.text(L"Filter enabled",box(x,ey-15,w-52,30),13,faint,500);
-            canvas.fill(box(end-39,ey-10,39,20),faint,10);
-            canvas.circle({end-29,ey},7,background);
-        }
+        const auto power = box(x,ey-14,24,28);
+        const bool powerHot = hasFilter && zone(power,{C::ReflectionEnable});
+        if (powerHot) canvas.fill(power,raised,5);
+        const Color enabledInk = !hasFilter ? faint : filter->on ? white : muted;
+        icon(C::ReflectionEnable,{x+10,ey},enabledInk);
+        canvas.text(L"Filter enabled",box(x+40,ey-15,w-40,30),14,enabledInk,500);
         field(2,C::ReflectionHz,L"Frequency",hasFilter);
         field(3,C::ReflectionQ,L"Width / Q",hasFilter);
         field(4,C::ReflectionRate,L"Reflect rate",gainShape);
