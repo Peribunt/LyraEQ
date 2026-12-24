@@ -190,15 +190,11 @@ void Desk::roomPanel()
     const float row = all ? std::min(77.f, std::max(30.f, viewportHeight / rows))
                           : adjust ? std::min(44.f, std::max(30.f, viewportHeight / rows))
                                    : std::min(77.f, viewportHeight / rows);
-    const float groupGap = adjust ? 10.f : 0.f;
-    const auto gapsBefore = [&](int i) {
-        return groupGap * ((i>=6 ? 1 : 0) + (i>=7 ? 1 : 0) + (i>=14 ? 1 : 0) + (i>=18 ? 1 : 0));
-    };
-    const float contentHeight = rows * row + (adjust ? groupGap * 4 : 0.f);
+    const float contentHeight = rows * row;
     if (scrollable) {
         roomScrollMax = std::max(0.f, contentHeight - viewportHeight);
         roomScroll = std::clamp(roomScroll, 0.f, roomScrollMax);
-        roomScrollStep = row + groupGap;
+        roomScrollStep = row;
         roomScrollBox = box(x, start, w, viewportHeight);
     } else {
         roomScroll = 0;
@@ -206,7 +202,7 @@ void Desk::roomPanel()
         roomScrollBox = {};
     }
     const float contentStart = start - (scrollable ? roomScroll : 0.f);
-    const auto middle = [&](int i){ return contentStart+(i+.5f)*row+gapsBefore(i); };
+    const auto middle = [&](int i){ return contentStart+(i+.5f)*row; };
     auto field = [&](int i, C id, const wchar_t* label, bool enabled = true) {
         const float y = middle(i);
         const float labelWidth = w < 300 ? 74 : 94;
@@ -387,7 +383,6 @@ void Desk::roomPanel()
         field(4,C::ReflectionQ,L"Width / Q",hasFilter);
         field(5,C::ReflectionRate,L"Reflect rate",gainShape);
         const float py = middle(6);
-        canvas.line({x,py-row*.5f},{end,py-row*.5f},border);
         canvas.text(L"Presets",box(x,py-15,64,30),13,soft);
         static constexpr const wchar_t* names[] = {L"Default",L"Dense",L"Critical",L"Live"};
         const float presetLeft = x+64;
