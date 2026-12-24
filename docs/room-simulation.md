@@ -148,10 +148,14 @@ using a seqlock.
 
 The **Sound Adjustments** inspector tab adds a dense-mix control layer that is
 shared by the live engine and the offline synthesis where the control is
-static. Its parametric **Reflection rate** graph holds up to six peaking
-filters (20 Hz–20 kHz, Q 0.1–20, 0–100% reflection rate). Each filter is a
-peaking attenuation applied to the reflected/tail field only, leaving the
-direct path untouched; overlapping filters multiply. **Pre-delay** offsets
+static. Its parametric **Reflection rate** graph holds up to six filters
+(20 Hz–20 kHz, Q 0.1–20, 0–100% reflection rate) with the same filter shapes
+as the EQ graph: Bell, low/high shelf, low/high cut, notch, band pass and all
+pass. Each filter can be enabled, bypassed, selected, removed or changed
+between shapes; Bell and shelf shapes use the reflection rate as attenuation
+(100% unchanged, 0% fully absorbed), while cuts, notch, band pass and all pass
+shape the wet spectrum directly. Filters shape the reflected/tail field only,
+leaving the direct path untouched; overlapping filters multiply. **Pre-delay** offsets
 reflections and the late tail behind the direct sound; **Early refl.** and
 **Late tail** balance the wet components; **Clarity**
 scales wet reflections/tail and adds HF damping; **HF damping** darkens

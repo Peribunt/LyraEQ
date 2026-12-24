@@ -13,9 +13,9 @@ ui::Icon Desk::symbol(Control id) const
     case C::Close: case C::Dismiss: return I::Close;
     case C::Maximize: return IsZoomed(window) ? I::Restore : I::Maximize;
     case C::Minimize: return I::Minus;
-    case C::PresetMenu: case C::ShapeMenu: return I::ChevronDown;
-    case C::Previous: return I::Back;
-    case C::Next: return I::Forward;
+    case C::PresetMenu: case C::ShapeMenu: case C::ReflectionShapeMenu: return I::ChevronDown;
+    case C::Previous: case C::ReflectionPrevious: return I::Back;
+    case C::Next: case C::ReflectionNext: return I::Forward;
     case C::Reset: return I::Reset;
     case C::Redo: return I::Redo;
     case C::Undo: return I::Undo;
@@ -339,18 +339,23 @@ void Desk::popup()
         }
         return;
     }
-    const bool types = menu == C::ShapeMenu;
+    const bool reflectionShape = menu == C::ReflectionShapeMenu;
+    const bool types = menu == C::ShapeMenu || reflectionShape;
     const int count = types ? int(std::size(shapes)) : roomView ? int(std::size(acoustics::rooms)) : int(std::size(presets));
     const int n = count+(types ? 0 : roomView?4:6);
     const float step = std::min(35.f,(height-88)/n);
-    const float h = 14.f+n*step+(types ? 0 : 12), x = types ? 23.f : 184.f, y = types ? height-147-h : 54;
+    const float h = 14.f+n*step+(types ? 0 : 12);
+    const float x = reflectionShape ? std::clamp(width-480.f+12.f,12.f,width-244.f) : types ? 23.f : 184.f;
+    const float y = types ? height-147-h : 54;
     card(box(x,y,222,h),10);
+    const auto* reflection = room.reflectionFilterCount>0
+        ? &room.reflectionFilters[std::clamp(room.reflectionSelected,0,room.reflectionFilterCount-1)] : nullptr;
     for (int i = 0; i < n; ++i) {
         constexpr C actions[] = {C::OpenEq,C::SaveEq,C::SaveAs,C::Library,C::CopyCurve,C::PasteCurve};
         const bool file = i>=count;
         const float row = y+7+i*step+(file?12:0);
         if (file && i==count) canvas.line({x+12,row-6},{x+210,row-6},border);
-        const C id = types ? C::Shape : !file ? C::Preset : actions[i-count];
+        const C id = types ? (reflectionShape ? C::ReflectionShape : C::Shape) : !file ? C::Preset : actions[i-count];
         const Rect rect = box(x+6,row,210,step);
         const bool hot = zone(rect,id,i);
         if (hot) canvas.fill(rect,raised,6);
@@ -358,7 +363,8 @@ void Desk::popup()
             id==C::OpenEq ? (roomView?L"Open room…":L"Import APO / Peace…") :
             id==C::SaveEq ? (roomView?L"Save room":L"Save EQ preset") :
             id==C::SaveAs ? L"Save as…" : id==C::Library ? L"Saved presets…" : id==C::CopyCurve ? L"Copy EQ config" : L"Paste curve";
-        const bool selected = types ? (eq.current() && eq.current()->shape == i) :
+        const bool selected = types ? (reflectionShape ? (reflection && reflection->shape == i) :
+                                       (eq.current() && eq.current()->shape == i)) :
             (!file && (roomView ? !room.saved && !room.edited && room.name == label : !eq.edited && eq.name == label));
         if (selected) canvas.circle({x+199,row+step/2},3.5f,white);
         canvas.text(label,box(x+18,row,171,step),14, selected || hot ? white : soft,500);

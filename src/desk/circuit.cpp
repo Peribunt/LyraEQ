@@ -165,6 +165,8 @@ static std::string roomState(const SoundRoom& r,bool live)
         band.SetNamedValue(L"q",number(filter.q));
         band.SetNamedValue(L"rate",number(filter.rate));
         band.SetNamedValue(L"on",JsonValue::CreateBooleanValue(filter.on));
+        const int shape = std::clamp(filter.shape,0,int(std::size(shapes))-1);
+        band.SetNamedValue(L"shape",JsonValue::CreateStringValue(winrt::to_hstring(shapes[shape].code)));
         filters.Append(band);
     }
     state.SetNamedValue(L"reflectionFilters",filters);

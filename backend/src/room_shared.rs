@@ -5,7 +5,8 @@
 //! room simulation filter polls using a seqlock protocol.
 
 use crate::room_data::{
-    absorption_at_frequency, default_room_positions, RoomState, WallSide, BAND_CENTERS_HZ,
+    absorption_at_frequency, default_room_positions, reflection_filter_shape_index, RoomState,
+    WallSide, BAND_CENTERS_HZ,
 };
 use std::path::PathBuf;
 
@@ -200,11 +201,14 @@ fn snapshot_from_room(room: &RoomState, room_preamp_db: f64) -> PublishedRoomPar
     let mut reflection_band_hz = [0.0f32; 6];
     let mut reflection_band_q_rate = [0i32; 6];
     for (index, filter) in room.reflection_filters.iter().take(6).enumerate() {
-        let q16 = ((filter.q.clamp(0.1, 20.0) * 100.0).round() as i32) & 0xFFFF;
-        let rate16 = ((filter.rate.clamp(0.0, 100.0) * 100.0).round() as i32) & 0x3FFF;
+        // Bits 0..10: Q*100, bits 11..24: rate*100, bits 25..27: filter shape
+        // index, bit 31: disabled. The remaining bits stay zero.
+        let q11 = ((filter.q.clamp(0.1, 20.0) * 100.0).round() as i32) & 0x7FF;
+        let rate14 = ((filter.rate.clamp(0.0, 100.0) * 100.0).round() as i32) & 0x3FFF;
+        let shape3 = reflection_filter_shape_index(&filter.shape) as i32 & 0x7;
         let disabled = if filter.on { 0 } else { i32::MIN };
         reflection_band_hz[index] = finite_f32(filter.hz);
-        reflection_band_q_rate[index] = q16 | (rate16 << 16) | disabled;
+        reflection_band_q_rate[index] = q11 | (rate14 << 11) | (shape3 << 25) | disabled;
     }
     let mut extra_speakers = [PublishedSpeaker::default(); EXTRA_SPEAKER_CAPACITY];
     let extra_speaker_count = room.woofers.len().min(EXTRA_SPEAKER_CAPACITY);
@@ -997,8 +1001,20 @@ mod tests {
         room.presence_duck_db = 3.0;
         room.limiter = true;
         room.reflection_filters = vec![
-            crate::room_data::ReflectionFilter { hz: 1800.0, q: 1.5, rate: 45.0, on: true },
-            crate::room_data::ReflectionFilter { hz: 5000.0, q: 2.0, rate: 20.0, on: false },
+            crate::room_data::ReflectionFilter {
+                hz: 1800.0,
+                q: 1.5,
+                rate: 45.0,
+                on: true,
+                shape: "PK".to_string(),
+            },
+            crate::room_data::ReflectionFilter {
+                hz: 5000.0,
+                q: 2.0,
+                rate: 20.0,
+                on: false,
+                shape: "LSC".to_string(),
+            },
         ];
         room.wall_material = "glass".to_string();
         room.set_wall_material(WallSide::Left, "wood");
@@ -1065,11 +1081,13 @@ mod tests {
                 let filter = &room.reflection_filters[index];
                 assert!((actual.reflection_band_hz[index] - filter.hz as f32).abs() < 1e-4);
                 let packed = actual.reflection_band_q_rate[index];
-                let q = (packed & 0xFFFF) as f32 / 100.0;
-                let rate = ((packed >> 16) & 0x3FFF) as f32 / 100.0;
+                let q = (packed & 0x7FF) as f32 / 100.0;
+                let rate = ((packed >> 11) & 0x3FFF) as f32 / 100.0;
+                let shape = (packed >> 25) & 0x7;
                 let on = packed >= 0;
                 assert!((q - filter.q as f32).abs() < 1e-3);
                 assert!((rate - filter.rate as f32).abs() < 1e-3);
+                assert_eq!(shape, crate::room_data::reflection_filter_shape_index(&filter.shape) as i32);
                 assert_eq!(on, filter.on);
             } else {
                 assert_eq!(actual.reflection_band_hz[index], 0.0);

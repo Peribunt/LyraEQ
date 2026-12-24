@@ -254,6 +254,7 @@ namespace
 		double reflectionBandHz[6];
 		double reflectionBandQ[6];
 		double reflectionBandRate[6];
+		int reflectionBandShape[6];
 		bool reflectionBandEnabled[6];
 	};
 
@@ -317,6 +318,7 @@ namespace
 			params.reflectionBandHz[band] = 0.0;
 			params.reflectionBandQ[band] = 1.0;
 			params.reflectionBandRate[band] = 100.0;
+			params.reflectionBandShape[band] = 0;
 			params.reflectionBandEnabled[band] = false;
 		}
 		return params;
@@ -810,11 +812,13 @@ namespace
 		{
 			const double hz = clampDouble(finiteFloat(sharedHeader->ReflectionBandHz[band], 0.0f), 0.0, 20000.0);
 			const LONG packed = sharedHeader->ReflectionBandQRate[band];
-			const double q = clampDouble((double)(packed & 0xFFFF) / 100.0, 0.1, 20.0);
-			const double rate = clampDouble((double)((packed >> 16) & 0x3FFF) / 100.0, 0.0, 100.0);
+			const double q = clampDouble((double)(packed & 0x7FF) / 100.0, 0.1, 20.0);
+			const double rate = clampDouble((double)((packed >> 11) & 0x3FFF) / 100.0, 0.0, 100.0);
+			const int shape = (int)((packed >> 25) & 0x7);
 			snapshot.reflectionBandHz[band] = hz;
 			snapshot.reflectionBandQ[band] = hz > 0.0 ? q : 1.0;
 			snapshot.reflectionBandRate[band] = hz > 0.0 ? rate : 100.0;
+			snapshot.reflectionBandShape[band] = hz > 0.0 ? shape : 0;
 			snapshot.reflectionBandEnabled[band] = hz > 0.0 && packed >= 0;
 		}
 	}
@@ -1795,6 +1799,7 @@ void DynamicConvolutionFilter::Engine::updateControl(unsigned chunkFrames, bool 
 				smooth.reflectionBandHz[band] = 0.0;
 				smooth.reflectionBandQ[band] = 1.0;
 				smooth.reflectionBandRate[band] = 100.0;
+				smooth.reflectionBandShape[band] = 0;
 				smooth.reflectionBandEnabled[band] = false;
 			}
 			else if (smooth.reflectionBandHz[band] <= 0.0)
@@ -1802,6 +1807,7 @@ void DynamicConvolutionFilter::Engine::updateControl(unsigned chunkFrames, bool 
 				smooth.reflectionBandHz[band] = target.reflectionBandHz[band];
 				smooth.reflectionBandQ[band] = target.reflectionBandQ[band];
 				smooth.reflectionBandRate[band] = target.reflectionBandRate[band];
+				smooth.reflectionBandShape[band] = target.reflectionBandShape[band];
 				smooth.reflectionBandEnabled[band] = target.reflectionBandEnabled[band];
 			}
 			else
@@ -1809,6 +1815,7 @@ void DynamicConvolutionFilter::Engine::updateControl(unsigned chunkFrames, bool 
 				smooth.reflectionBandHz[band] += (target.reflectionBandHz[band] - smooth.reflectionBandHz[band]) * pathAlpha;
 				smooth.reflectionBandQ[band] += (target.reflectionBandQ[band] - smooth.reflectionBandQ[band]) * pathAlpha;
 				smooth.reflectionBandRate[band] += (target.reflectionBandRate[band] - smooth.reflectionBandRate[band]) * pathAlpha;
+				smooth.reflectionBandShape[band] = target.reflectionBandShape[band];
 				smooth.reflectionBandEnabled[band] = target.reflectionBandEnabled[band];
 			}
 		}
@@ -1864,8 +1871,10 @@ void DynamicConvolutionFilter::Engine::updateControl(unsigned chunkFrames, bool 
 	for (int band = 0; band < 6; band++)
 	{
 		ReflectionBiquad& biquad = reflectionBiquads[band];
+		const int shape = (int)clampDouble((double)smooth.reflectionBandShape[band], 0.0, 7.0);
+		const bool gainShape = shape <= 2;
 		if (smooth.reflectionBandHz[band] <= 0.0 || !smooth.reflectionBandEnabled[band]
-			|| smooth.reflectionBandRate[band] >= 99.99)
+			|| (gainShape && smooth.reflectionBandRate[band] >= 99.99))
 		{
 			biquad.active = false;
 			memset(biquad.x1, 0, sizeof(biquad.x1));
@@ -1877,18 +1886,91 @@ void DynamicConvolutionFilter::Engine::updateControl(unsigned chunkFrames, bool 
 		const double frequency = clampDouble(smooth.reflectionBandHz[band], 20.0, min(20000.0, (double)sampleRate * 0.45));
 		const double q = clampDouble(smooth.reflectionBandQ[band], 0.1, 20.0);
 		const double rate = clampDouble(smooth.reflectionBandRate[band], 0.0, 100.0);
-		const double gainDb = 20.0 * log10(max(rate, 0.001) / 100.0);
-		const double A = pow(10.0, gainDb / 40.0);
+		const double gainDb = gainShape ? 20.0 * log10(max(rate, 0.001) / 100.0) : 0.0;
+		const double A = pow(10.0, gainShape ? gainDb / 40.0 : gainDb / 20.0);
 		const double omega = 2.0 * ROOM_PI * frequency / (double)sampleRate;
 		const double sn = sin(omega);
 		const double cs = cos(omega);
 		const double alpha = sn / (2.0 * q);
-		const double a0 = 1.0 + alpha / A;
-		biquad.b0 = (float)((1.0 + alpha * A) / a0);
-		biquad.b1 = (float)((-2.0 * cs) / a0);
-		biquad.b2 = (float)((1.0 - alpha * A) / a0);
-		biquad.a1 = (float)((-2.0 * cs) / a0);
-		biquad.a2 = (float)((1.0 - alpha / A) / a0);
+		const double beta = 2.0 * sqrt(A) * alpha;
+		double b0;
+		double b1;
+		double b2;
+		double a0;
+		double a1;
+		double a2;
+		switch (shape)
+		{
+		case 1: // low shelf
+			b0 = A * ((A + 1.0) - (A - 1.0) * cs + beta);
+			b1 = 2.0 * A * ((A - 1.0) - (A + 1.0) * cs);
+			b2 = A * ((A + 1.0) - (A - 1.0) * cs - beta);
+			a0 = (A + 1.0) + (A - 1.0) * cs + beta;
+			a1 = -2.0 * ((A - 1.0) + (A + 1.0) * cs);
+			a2 = (A + 1.0) + (A - 1.0) * cs - beta;
+			break;
+		case 2: // high shelf
+			b0 = A * ((A + 1.0) + (A - 1.0) * cs + beta);
+			b1 = -2.0 * A * ((A - 1.0) + (A + 1.0) * cs);
+			b2 = A * ((A + 1.0) + (A - 1.0) * cs - beta);
+			a0 = (A + 1.0) - (A - 1.0) * cs + beta;
+			a1 = 2.0 * ((A - 1.0) - (A + 1.0) * cs);
+			a2 = (A + 1.0) - (A - 1.0) * cs - beta;
+			break;
+		case 3: // high pass (low cut)
+			b0 = (1.0 + cs) / 2.0;
+			b1 = -(1.0 + cs);
+			b2 = (1.0 + cs) / 2.0;
+			a0 = 1.0 + alpha;
+			a1 = -2.0 * cs;
+			a2 = 1.0 - alpha;
+			break;
+		case 4: // low pass (high cut)
+			b0 = (1.0 - cs) / 2.0;
+			b1 = 1.0 - cs;
+			b2 = (1.0 - cs) / 2.0;
+			a0 = 1.0 + alpha;
+			a1 = -2.0 * cs;
+			a2 = 1.0 - alpha;
+			break;
+		case 5: // notch
+			b0 = 1.0;
+			b1 = -2.0 * cs;
+			b2 = 1.0;
+			a0 = 1.0 + alpha;
+			a1 = -2.0 * cs;
+			a2 = 1.0 - alpha;
+			break;
+		case 6: // band pass
+			b0 = alpha;
+			b1 = 0.0;
+			b2 = -alpha;
+			a0 = 1.0 + alpha;
+			a1 = -2.0 * cs;
+			a2 = 1.0 - alpha;
+			break;
+		case 7: // all pass
+			b0 = 1.0 - alpha;
+			b1 = -2.0 * cs;
+			b2 = 1.0 + alpha;
+			a0 = 1.0 + alpha;
+			a1 = -2.0 * cs;
+			a2 = 1.0 - alpha;
+			break;
+		default: // peaking bell
+			b0 = 1.0 + alpha * A;
+			b1 = -2.0 * cs;
+			b2 = 1.0 - alpha * A;
+			a0 = 1.0 + alpha / A;
+			a1 = -2.0 * cs;
+			a2 = 1.0 - alpha / A;
+			break;
+		}
+		biquad.b0 = (float)(b0 / a0);
+		biquad.b1 = (float)(b1 / a0);
+		biquad.b2 = (float)(b2 / a0);
+		biquad.a1 = (float)(a1 / a0);
+		biquad.a2 = (float)(a2 / a0);
 		biquad.active = true;
 	}
 

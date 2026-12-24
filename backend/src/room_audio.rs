@@ -5,8 +5,8 @@
 
 use crate::room_acoustics::{ear_positions, enumerate_image_sources, EnumerateOptions};
 use crate::room_data::{
-    absorption_at_frequency, compute_room_metrics, ear_resonance_curve, speed_of_sound, EarCurve,
-    RoomMetrics, RoomState, Speaker, WallSide, EAR_HEIGHT_M,
+    absorption_at_frequency, compute_room_metrics, ear_resonance_curve, reflection_filter_shape_index,
+    speed_of_sound, EarCurve, RoomMetrics, RoomState, Speaker, WallSide, EAR_HEIGHT_M,
 };
 use crate::room_simd::{self, TailBand};
 use std::collections::HashMap;
@@ -275,18 +275,71 @@ fn beam_pressure(aim_deg: f64, aim_pitch_deg: f64, beam_width_deg: f64, dx: f64,
     0.125 + 0.875 * (0.5 + 0.5 * cosine).clamp(0.0, 1.0).powf(exponent)
 }
 
-fn peaking_magnitude(frequency: f64, center: f64, q: f64, gain_db: f64, sample_rate: f64) -> f64 {
+fn reflection_biquad_magnitude(
+    frequency: f64,
+    center: f64,
+    q: f64,
+    rate: f64,
+    shape: usize,
+    sample_rate: f64,
+) -> f64 {
     let omega = 2.0 * PI * center.clamp(20.0, sample_rate * 0.45) / sample_rate;
-    let a = 10.0f64.powf(gain_db / 40.0);
+    let gain_shape = shape <= 2;
+    let gain_db = if gain_shape {
+        20.0 * (rate.max(0.001) / 100.0).log10()
+    } else {
+        0.0
+    };
+    let a = 10.0f64.powf(if gain_shape { gain_db / 40.0 } else { gain_db / 20.0 });
     let sn = omega.sin();
     let cs = omega.cos();
     let alpha = sn / (2.0 * q.clamp(0.1, 20.0));
-    let b0 = 1.0 + alpha * a;
-    let b1 = -2.0 * cs;
-    let b2 = 1.0 - alpha * a;
-    let a0 = 1.0 + alpha / a;
-    let a1 = -2.0 * cs;
-    let a2 = 1.0 - alpha / a;
+    let beta = 2.0 * a.sqrt() * alpha;
+    let (b0, b1, b2, a0, a1, a2) = match shape {
+        1 => (
+            a * ((a + 1.0) - (a - 1.0) * cs + beta),
+            2.0 * a * ((a - 1.0) - (a + 1.0) * cs),
+            a * ((a + 1.0) - (a - 1.0) * cs - beta),
+            (a + 1.0) + (a - 1.0) * cs + beta,
+            -2.0 * ((a - 1.0) + (a + 1.0) * cs),
+            (a + 1.0) + (a - 1.0) * cs - beta,
+        ),
+        2 => (
+            a * ((a + 1.0) + (a - 1.0) * cs + beta),
+            -2.0 * a * ((a - 1.0) + (a + 1.0) * cs),
+            a * ((a + 1.0) + (a - 1.0) * cs - beta),
+            (a + 1.0) - (a - 1.0) * cs + beta,
+            2.0 * ((a - 1.0) - (a + 1.0) * cs),
+            (a + 1.0) - (a - 1.0) * cs - beta,
+        ),
+        3 => (
+            (1.0 + cs) / 2.0,
+            -(1.0 + cs),
+            (1.0 + cs) / 2.0,
+            1.0 + alpha,
+            -2.0 * cs,
+            1.0 - alpha,
+        ),
+        4 => (
+            (1.0 - cs) / 2.0,
+            1.0 - cs,
+            (1.0 - cs) / 2.0,
+            1.0 + alpha,
+            -2.0 * cs,
+            1.0 - alpha,
+        ),
+        5 => (1.0, -2.0 * cs, 1.0, 1.0 + alpha, -2.0 * cs, 1.0 - alpha),
+        6 => (alpha, 0.0, -alpha, 1.0 + alpha, -2.0 * cs, 1.0 - alpha),
+        7 => (1.0 - alpha, -2.0 * cs, 1.0 + alpha, 1.0 + alpha, -2.0 * cs, 1.0 - alpha),
+        _ => (
+            1.0 + alpha * a,
+            -2.0 * cs,
+            1.0 - alpha * a,
+            1.0 + alpha / a,
+            -2.0 * cs,
+            1.0 - alpha / a,
+        ),
+    };
     let eval_omega = 2.0 * PI * clamp(frequency, 0.0, sample_rate * 0.5) / sample_rate;
     let sn2 = (eval_omega * 0.5).sin();
     let phi = sn2 * sn2;
@@ -309,16 +362,17 @@ fn reflection_rate_at(room: &RoomState, frequency: f64, sample_rate: f64) -> f64
         if !filter.on {
             continue;
         }
+        let shape = reflection_filter_shape_index(&filter.shape);
         let rate = clamp(finite_or(filter.rate, 100.0), 0.0, 100.0);
-        if rate >= 99.99 {
+        if shape <= 2 && rate >= 99.99 {
             continue;
         }
-        let gain_db = 20.0 * (rate.max(0.001) / 100.0).log10();
-        product *= peaking_magnitude(
+        product *= reflection_biquad_magnitude(
             frequency,
             finite_or(filter.hz, 2000.0),
             finite_or(filter.q, 1.0),
-            gain_db,
+            rate,
+            shape,
             sample_rate,
         );
     }
@@ -1734,11 +1788,17 @@ mod tests {
             q: 2.0,
             rate: 40.0,
             on: true,
+            shape: "PK".to_string(),
         }];
         let center = reflection_rate_at(&room, 2000.0, 48000.0);
         let far = reflection_rate_at(&room, 100.0, 48000.0);
         assert!((center - 0.4).abs() < 0.03, "center reflection rate {center}");
         assert!(far > 0.9, "far reflection rate {far}");
+        room.reflection_filters[0].shape = "HPQ".to_string();
+        let low_cut_low = reflection_rate_at(&room, 100.0, 48000.0);
+        let low_cut_high = reflection_rate_at(&room, 12000.0, 48000.0);
+        assert!(low_cut_low < 0.2, "low cut should remove low reflections: {low_cut_low}");
+        assert!(low_cut_high > 0.9, "low cut should pass high reflections: {low_cut_high}");
         room.reflection_filters[0].on = false;
         assert!((reflection_rate_at(&room, 2000.0, 48000.0) - 1.0).abs() < 1e-6);
     }

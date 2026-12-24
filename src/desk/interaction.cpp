@@ -195,7 +195,7 @@ void Desk::activate(Hit hit)
     case C::Maximize: ShowWindow(window,IsZoomed(window)?SW_RESTORE:SW_MAXIMIZE); break;
     case C::Close: PostMessageW(window,WM_CLOSE,0,0); break;
     case C::Dismiss: toast.clear(); break;
-    case C::PresetMenu: case C::ShapeMenu: case C::Channel: menu = hit.id; break;
+    case C::PresetMenu: case C::ShapeMenu: case C::ReflectionShapeMenu: case C::Channel: menu = hit.id; break;
     case C::Outputs: case C::Refresh:
         toast.clear();
         menu = C::Outputs;
@@ -369,6 +369,31 @@ void Desk::activate(Hit hit)
             remember();
             room.clearReflectionFilters();
             commit(true);
+        }
+        break;
+    case C::ReflectionEnable:
+        if (room.reflectionFilterCount>0) {
+            remember();
+            const int index = std::clamp(room.reflectionSelected,0,room.reflectionFilterCount-1);
+            room.reflectionFilters[index].on = !room.reflectionFilters[index].on;
+            commit(true);
+        }
+        break;
+    case C::ReflectionShape:
+        if (room.reflectionFilterCount>0) {
+            remember();
+            const int index = std::clamp(room.reflectionSelected,0,room.reflectionFilterCount-1);
+            room.reflectionFilters[index].shape = std::clamp(hit.index,0,int(std::size(shapes))-1);
+            commit(true);
+        }
+        break;
+    case C::ReflectionPrevious:
+    case C::ReflectionNext:
+        if (room.reflectionFilterCount>0) {
+            const int count = room.reflectionFilterCount;
+            const int index = std::clamp(room.reflectionSelected,0,count-1);
+            room.reflectionSelected = (index + count + (hit.id==C::ReflectionNext?1:-1)) % count;
+            refresh();
         }
         break;
     case C::AutoGain: {
@@ -711,7 +736,8 @@ void Desk::move(Point p)
             const float tx = std::clamp((mouse.x-reflectionPlot.left)/(reflectionPlot.right-reflectionPlot.left),0.f,1.f);
             const float ty = std::clamp((reflectionPlot.bottom-mouse.y)/(reflectionPlot.bottom-reflectionPlot.top),0.f,1.f);
             setValue(C::ReflectionHz,logarithmic(tx,20,20000));
-            setValue(C::ReflectionRate,ty*100);
+            const int shape = std::clamp(room.reflectionFilters[index].shape,0,int(std::size(shapes))-1);
+            if (shapes[shape].gain) setValue(C::ReflectionRate,ty*100);
             commit(true);
         }
         return;

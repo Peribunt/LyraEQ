@@ -311,6 +311,38 @@ pub const MIN_REFLECTION_FILTER_Q: f64 = 0.1;
 pub const MAX_REFLECTION_FILTER_Q: f64 = 20.0;
 pub const MIN_REFLECTION_FILTER_RATE: f64 = 0.0;
 pub const MAX_REFLECTION_FILTER_RATE: f64 = 100.0;
+pub const REFLECTION_FILTER_SHAPES: [&str; 8] = ["PK", "LSC", "HSC", "HPQ", "LPQ", "NO", "BP", "AP"];
+
+pub fn reflection_filter_shape_index(shape: &str) -> usize {
+    REFLECTION_FILTER_SHAPES
+        .iter()
+        .position(|candidate| candidate.eq_ignore_ascii_case(shape.trim()))
+        .unwrap_or(0)
+}
+
+fn normalize_reflection_filter_shape(value: Option<&Value>) -> String {
+    if let Some(code) = value.and_then(|value| value.as_str()) {
+        let upper = code.trim().to_ascii_uppercase();
+        let canonical = match upper.as_str() {
+            "PK" | "PEAK" | "PEAKING" | "BELL" => "PK",
+            "LSC" | "LOWSHELF" | "LOW_SHELF" | "LOW SHELF" => "LSC",
+            "HSC" | "HIGHSHELF" | "HIGH_SHELF" | "HIGH SHELF" => "HSC",
+            "HPQ" | "HIGHPASS" | "HIGH_PASS" | "LOWCUT" | "LOW_CUT" | "LOW CUT" => "HPQ",
+            "LPQ" | "LOWPASS" | "LOW_PASS" | "HIGHCUT" | "HIGH_CUT" | "HIGH CUT" => "LPQ",
+            "NO" | "NOTCH" => "NO",
+            "BP" | "BANDPASS" | "BAND_PASS" | "BAND PASS" => "BP",
+            "AP" | "ALLPASS" | "ALL_PASS" | "ALL PASS" => "AP",
+            _ => "PK",
+        };
+        return canonical.to_string();
+    }
+    if let Some(index) = value.and_then(|value| value.as_i64()) {
+        if (0..REFLECTION_FILTER_SHAPES.len() as i64).contains(&index) {
+            return REFLECTION_FILTER_SHAPES[index as usize].to_string();
+        }
+    }
+    "PK".to_string()
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -323,11 +355,14 @@ pub struct ReflectionFilter {
     pub rate: f64,
     #[serde(default = "default_true")]
     pub on: bool,
+    #[serde(default = "default_reflection_filter_shape")]
+    pub shape: String,
 }
 
 fn default_reflection_filter_hz() -> f64 { 2000.0 }
 fn default_reflection_filter_q() -> f64 { 1.0 }
 fn default_reflection_filter_rate() -> f64 { 70.0 }
+fn default_reflection_filter_shape() -> String { "PK".to_string() }
 fn default_true() -> bool { true }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -638,6 +673,7 @@ pub fn normalize_room_value(raw: &Value) -> RoomState {
                 rate: clamp_value(value_f64(object.and_then(|o| o.get("rate")), 70.0),
                                   MIN_REFLECTION_FILTER_RATE, MAX_REFLECTION_FILTER_RATE, 70.0),
                 on: object.and_then(|o| o.get("on")).and_then(|value| value.as_bool()).unwrap_or(true),
+                shape: normalize_reflection_filter_shape(object.and_then(|o| o.get("shape"))),
             });
         }
     }
@@ -1254,9 +1290,13 @@ mod tests {
     fn reflection_filters_are_normalized_and_bounded() {
         let raw = serde_json::json!({
             "reflectionFilters": [
-                {"hz": 99999, "q": 99, "rate": 150, "on": false},
-                {"hz": 1, "q": 0, "rate": -5, "on": true},
-                {"hz": 1000}, {"hz": 2000}, {"hz": 3000}, {"hz": 4000}, {"hz": 5000}
+                {"hz": 99999, "q": 99, "rate": 150, "on": false, "shape": "HPQ"},
+                {"hz": 1, "q": 0, "rate": -5, "on": true, "shape": 3},
+                {"hz": 1000, "shape": "low shelf"},
+                {"hz": 2000, "shape": "unknown"},
+                {"hz": 3000, "shape": "BP"},
+                {"hz": 4000, "shape": "AP"},
+                {"hz": 5000, "shape": "PK"}
             ]
         });
         let room = normalize_room_value(&raw);
@@ -1265,10 +1305,17 @@ mod tests {
         assert_eq!(room.reflection_filters[0].q, MAX_REFLECTION_FILTER_Q);
         assert_eq!(room.reflection_filters[0].rate, MAX_REFLECTION_FILTER_RATE);
         assert!(!room.reflection_filters[0].on);
+        assert_eq!(room.reflection_filters[0].shape, "HPQ");
         assert_eq!(room.reflection_filters[1].hz, MIN_REFLECTION_FILTER_HZ);
         assert_eq!(room.reflection_filters[1].q, MIN_REFLECTION_FILTER_Q);
         assert_eq!(room.reflection_filters[1].rate, MIN_REFLECTION_FILTER_RATE);
         assert!(room.reflection_filters[1].on);
+        assert_eq!(room.reflection_filters[1].shape, "HPQ");
+        assert_eq!(room.reflection_filters[2].shape, "LSC");
+        assert_eq!(room.reflection_filters[3].shape, "PK");
+        assert_eq!(room.reflection_filters[4].shape, "BP");
+        assert_eq!(room.reflection_filters[5].shape, "AP");
+        assert_eq!(reflection_filter_shape_index("ap"), 7);
         let round_trip = RoomState::from_json_str(&room.to_json_pretty());
         assert_eq!(round_trip.reflection_filters, room.reflection_filters);
     }

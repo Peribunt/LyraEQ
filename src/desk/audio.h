@@ -14,6 +14,7 @@ struct ReflectionFilter {
     float q = 1;
     float rate = 70;
     bool on = true;
+    int shape = 0;
 };
 
 struct SoundRoom : LyraRoom {

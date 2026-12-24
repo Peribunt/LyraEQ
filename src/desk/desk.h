@@ -46,7 +46,8 @@ enum class Control {
     Clarity, PreDelay, EarlyGain, TailGain, HfDamping, TailDecay, WetWidth, BassMono,
     WetDucking, PresenceDuck, WetLimiter, AdjustPreset,
     ReflectionPlot, ReflectionNode, ReflectionAdd, ReflectionRemove, ReflectionReset,
-    ReflectionHz, ReflectionQ, ReflectionRate
+    ReflectionHz, ReflectionQ, ReflectionRate,
+    ReflectionEnable, ReflectionShapeMenu, ReflectionShape, ReflectionPrevious, ReflectionNext
 };
 
 inline bool parameter(Control id)

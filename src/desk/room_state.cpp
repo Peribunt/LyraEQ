@@ -134,7 +134,7 @@ fs::path Room::save(const fs::path& folder) const
 std::string Room::presetText() const
 {
     std::ostringstream out;
-    out << "LyraRoom 13\n" << std::setprecision(9) << width << ' ' << depth << ' ' << height << ' ' << temperature_c << '\n';
+    out << "LyraRoom 14\n" << std::setprecision(9) << width << ' ' << depth << ' ' << height << ' ' << temperature_c << '\n';
     for (int id : material) out << id << ' ';
     out << order << ' ' << max_time_ms
         << '\n' << facing_deg << ' ' << listener_x << ' ' << listener_y << ' ' << mix << '\n';
@@ -155,7 +155,8 @@ std::string Room::presetText() const
     out << reflectionFilterCount << '\n';
     for (int i=0;i<reflectionFilterCount;++i) {
         const auto& filter = reflectionFilters[i];
-        out << filter.hz << ' ' << filter.q << ' ' << filter.rate << ' ' << (filter.on ? 1 : 0) << '\n';
+        out << filter.hz << ' ' << filter.q << ' ' << filter.rate << ' ' << (filter.on ? 1 : 0) << ' '
+            << std::clamp(filter.shape,0,int(std::size(shapes))-1) << '\n';
     }
     return out.str();
 }
@@ -176,7 +177,8 @@ Room Room::parse(std::istream& in,bool* legacy)
     in >> r.width >> r.depth >> r.height >> r.temperature_c;
     for (int& id : r.material) in >> id;
     in >> r.order >> r.max_time_ms >> r.facing_deg >> r.listener_x >> r.listener_y >> r.mix;
-    const bool filterHeader = header=="LyraRoom 13";
+    const bool shapeHeader = header=="LyraRoom 14";
+    const bool filterHeader = shapeHeader || header=="LyraRoom 13";
     const bool adjustHeader = filterHeader || header=="LyraRoom 12";
     const bool autoFaceWoofersHeader = adjustHeader || header=="LyraRoom 11";
     const bool gainHeader = autoFaceWoofersHeader || header=="LyraRoom 10";
@@ -249,12 +251,15 @@ Room Room::parse(std::istream& in,bool* legacy)
             throw std::runtime_error("Invalid reflection filter count");
         for (int i=0;i<r.reflectionFilterCount;++i) {
             auto& filter = r.reflectionFilters[i];
-            int on = 0;
+            int on = 0, shape = 0;
             if (!(in >> filter.hz >> filter.q >> filter.rate >> on) ||
                 !(filter.hz>=20 && filter.hz<=20000) || !(filter.q>=.1f && filter.q<=20) ||
                 !(filter.rate>=0 && filter.rate<=100) || (on!=0 && on!=1))
                 throw std::runtime_error("Invalid reflection filter");
+            if (shapeHeader && (!(in >> shape) || shape<0 || shape>=int(std::size(shapes))))
+                throw std::runtime_error("Invalid reflection filter shape");
             filter.on = on!=0;
+            filter.shape = shape;
         }
     }
     if (r.autoFace) r.faceAllSpeakers();
@@ -428,10 +433,12 @@ float Room::reflectionRate(float hz) const
     for (int i=0;i<reflectionFilterCount;++i) {
         const auto& filter = reflectionFilters[i];
         if (!filter.on) continue;
+        const int shape = std::clamp(filter.shape,0,int(std::size(shapes))-1);
+        const bool gainShape = shapes[shape].gain;
         const float rate = std::clamp(filter.rate,0.f,100.f);
-        if (rate>=99.99f) continue;
-        const float gainDb = 20.f*std::log10(std::max(rate,.001f)/100.f);
-        BiQuad biquad(BiQuad::PEAKING,gainDb,std::clamp(filter.hz,20.f,20000.f),48000,
+        if (gainShape && rate>=99.99f) continue;
+        const float gainDb = gainShape ? 20.f*std::log10(std::max(rate,.001f)/100.f) : 0.f;
+        BiQuad biquad(shapes[shape].type,gainDb,std::clamp(filter.hz,20.f,20000.f),48000,
                       std::clamp(filter.q,.1f,20.f),false);
         db += biquad.gainAt(frequency,48000);
     }
@@ -442,7 +449,7 @@ bool Room::addReflectionFilter(float hz,float rate)
 {
     if (reflectionFilterCount>=LYRA_MAX_REFLECTION_FILTERS) return false;
     const int index = reflectionFilterCount++;
-    reflectionFilters[index] = {std::clamp(hz,20.f,20000.f),1.f,std::clamp(rate,0.f,100.f),true};
+    reflectionFilters[index] = {std::clamp(hz,20.f,20000.f),1.f,std::clamp(rate,0.f,100.f),true,0};
     reflectionSelected = index;
     return true;
 }
