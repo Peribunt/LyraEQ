@@ -353,7 +353,14 @@ void Desk::roomPanel()
         if (shapeHot) canvas.fill(shapeBox,raised,6);
         if (hasFilter) {
             const int shape = std::clamp(filter->shape,0,int(std::size(shapes))-1);
-            canvas.text(shapes[shape].label,box(x,sy-15,w-70,30),14,white,500);
+            BiQuad symbol(shapes[shape].type,6,1000,48000,.9,false);
+            arc.clear();
+            for (int i=0;i<=24;++i) {
+                const float response = symbol.gainAt(logarithmic(i/24.f,100,10000),48000);
+                arc.push_back({x+i*1.4f,sy-std::clamp(float(response),-7.f,6.f)*1.2f});
+            }
+            canvas.path(arc,white,1.6f);
+            canvas.text(shapes[shape].label,box(x+40,sy-15,w-62,30),14,white,500);
             icon(C::ShapeMenu,{end-8,sy},soft);
         } else canvas.text(L"Shape",box(x,sy-15,w,30),13,faint);
         const float ey = middle(1);
