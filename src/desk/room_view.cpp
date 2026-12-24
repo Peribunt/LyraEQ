@@ -344,10 +344,10 @@ void Desk::roomPanel()
         }
     } else if (adjust) {
         const bool hasFilter = room.reflectionFilterCount>0;
-        const auto* filter = hasFilter
-            ? &room.reflectionFilters[std::clamp(room.reflectionSelected,0,room.reflectionFilterCount-1)] : nullptr;
+        const int selectedFilter = hasFilter ? std::clamp(room.reflectionSelected,0,room.reflectionFilterCount-1) : -1;
+        const auto* filter = hasFilter ? &room.reflectionFilters[selectedFilter] : nullptr;
         const bool gainShape = hasFilter && shapes[std::clamp(filter->shape,0,int(std::size(shapes))-1)].gain;
-        const float sy = middle(0);
+        const float sy = middle(1);
         const auto shapeBox = box(x,sy-row/2,w,row);
         const bool shapeHot = hasFilter && zone(shapeBox,C::ReflectionShapeMenu);
         if (shapeHot) canvas.fill(shapeBox,raised,6);
@@ -363,13 +363,14 @@ void Desk::roomPanel()
             canvas.text(shapes[shape].label,box(x+40,sy-15,w-62,30),14,white,500);
             icon(C::ShapeMenu,{end-8,sy},soft);
         } else canvas.text(L"Shape",box(x,sy-15,w,30),13,faint);
-        const float ey = middle(1);
+        const float ey = middle(0);
         const auto power = box(x,ey-14,24,28);
         const bool powerHot = hasFilter && zone(power,{C::ReflectionEnable});
         if (powerHot) canvas.fill(power,raised,5);
         const Color enabledInk = !hasFilter ? faint : filter->on ? white : muted;
         icon(C::ReflectionEnable,{x+10,ey},enabledInk);
-        canvas.text(L"Filter enabled",box(x+40,ey-15,w-40,30),14,enabledInk,500);
+        const auto bandLabel = hasFilter ? L"Band "+std::to_wstring(selectedFilter+1) : L"Band";
+        canvas.text(bandLabel,box(x+40,ey-15,w-40,30),15,enabledInk,600);
         field(2,C::ReflectionHz,L"Frequency",hasFilter);
         field(3,C::ReflectionQ,L"Width / Q",hasFilter);
         field(4,C::ReflectionRate,L"Reflect rate",gainShape);
