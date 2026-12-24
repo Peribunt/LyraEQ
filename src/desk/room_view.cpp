@@ -343,22 +343,11 @@ void Desk::roomPanel()
             canvas.text(text,box(x+80,y-15,w-80,30),14,soft,550,2);
         }
     } else if (adjust) {
-        const float py = middle(0);
-        canvas.text(L"Presets",box(x,py-15,64,30),13,soft);
-        static constexpr const wchar_t* names[] = {L"Default",L"Dense",L"Critical",L"Live"};
-        const float presetLeft = x+64;
-        const float presetWidth = (end-presetLeft-12)/4;
-        for (int i=0;i<4;++i) {
-            const Rect r = box(presetLeft+i*(presetWidth+4),py-14,presetWidth,28);
-            const bool hot = zone(r,C::AdjustPreset,i);
-            if (hot) canvas.fill(r,raised,5);
-            canvas.text(names[i],r,11.5f,hot?white:soft,500,1);
-        }
         const bool hasFilter = room.reflectionFilterCount>0;
         const int selectedFilter = hasFilter ? std::clamp(room.reflectionSelected,0,room.reflectionFilterCount-1) : -1;
         const auto* filter = hasFilter ? &room.reflectionFilters[selectedFilter] : nullptr;
         const bool gainShape = hasFilter && shapes[std::clamp(filter->shape,0,int(std::size(shapes))-1)].gain;
-        const float fy = middle(1);
+        const float fy = middle(0);
         canvas.line({x,fy-row*.36f},{end,fy-row*.36f},border);
         const auto filterTitle = hasFilter
             ? std::wstring(L"Reflection filter ")+std::to_wstring(selectedFilter+1)+
@@ -367,14 +356,14 @@ void Desk::roomPanel()
         canvas.text(filterTitle,box(x,fy-13,w-70,26),14,white,600);
         button(box(end-64,fy-14,28,28),C::ReflectionPrevious,L"",hasFilter && room.reflectionFilterCount>1);
         button(box(end-36,fy-14,28,28),C::ReflectionNext,L"",hasFilter && room.reflectionFilterCount>1);
-        const float ey = middle(2);
+        const float ey = middle(1);
         if (hasFilter) switchRow(box(x,ey-row/2,w,row),{C::ReflectionEnable},L"Filter enabled",filter->on,accent);
         else {
             canvas.text(L"Filter enabled",box(x,ey-15,w-52,30),13,faint,500);
             canvas.fill(box(end-39,ey-10,39,20),faint,10);
             canvas.circle({end-29,ey},7,background);
         }
-        const float sy = middle(3);
+        const float sy = middle(2);
         const auto shapeBox = box(x,sy-row/2,w,row);
         const bool shapeHot = hasFilter && zone(shapeBox,C::ReflectionShapeMenu);
         if (shapeHot) canvas.fill(shapeBox,raised,6);
@@ -390,9 +379,20 @@ void Desk::roomPanel()
             canvas.text(shapes[shape].label,box(x+58,sy-15,w-86,30),14,white,500);
             icon(C::ShapeMenu,{end-8,sy},soft);
         } else canvas.text(L"Shape",box(x,sy-15,w,30),13,faint);
-        field(4,C::ReflectionHz,L"Frequency",hasFilter);
-        field(5,C::ReflectionQ,L"Width / Q",hasFilter);
-        field(6,C::ReflectionRate,L"Reflect rate",gainShape);
+        field(3,C::ReflectionHz,L"Frequency",hasFilter);
+        field(4,C::ReflectionQ,L"Width / Q",hasFilter);
+        field(5,C::ReflectionRate,L"Reflect rate",gainShape);
+        const float py = middle(6);
+        canvas.text(L"Presets",box(x,py-15,64,30),13,soft);
+        static constexpr const wchar_t* names[] = {L"Default",L"Dense",L"Critical",L"Live"};
+        const float presetLeft = x+64;
+        const float presetWidth = (end-presetLeft-12)/4;
+        for (int i=0;i<4;++i) {
+            const Rect r = box(presetLeft+i*(presetWidth+4),py-14,presetWidth,28);
+            const bool hot = zone(r,C::AdjustPreset,i);
+            if (hot) canvas.fill(r,raised,5);
+            canvas.text(names[i],r,11.5f,hot?white:soft,500,1);
+        }
         section(7,L"Clarity");
         field(8,C::Clarity,L"Clarity");
         field(9,C::PreDelay,L"Pre-delay");
