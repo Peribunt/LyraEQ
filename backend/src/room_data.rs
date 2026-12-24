@@ -304,6 +304,32 @@ impl WallSide {
     }
 }
 
+pub const MAX_REFLECTION_FILTERS: usize = 6;
+pub const MIN_REFLECTION_FILTER_HZ: f64 = 20.0;
+pub const MAX_REFLECTION_FILTER_HZ: f64 = 20000.0;
+pub const MIN_REFLECTION_FILTER_Q: f64 = 0.1;
+pub const MAX_REFLECTION_FILTER_Q: f64 = 20.0;
+pub const MIN_REFLECTION_FILTER_RATE: f64 = 0.0;
+pub const MAX_REFLECTION_FILTER_RATE: f64 = 100.0;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReflectionFilter {
+    #[serde(default = "default_reflection_filter_hz")]
+    pub hz: f64,
+    #[serde(default = "default_reflection_filter_q")]
+    pub q: f64,
+    #[serde(default = "default_reflection_filter_rate")]
+    pub rate: f64,
+    #[serde(default = "default_true")]
+    pub on: bool,
+}
+
+fn default_reflection_filter_hz() -> f64 { 2000.0 }
+fn default_reflection_filter_q() -> f64 { 1.0 }
+fn default_reflection_filter_rate() -> f64 { 70.0 }
+fn default_true() -> bool { true }
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct RoomState {
@@ -359,6 +385,8 @@ pub struct RoomState {
     pub presence_duck_db: f64,
     #[serde(default)]
     pub limiter: bool,
+    #[serde(default)]
+    pub reflection_filters: Vec<ReflectionFilter>,
 }
 
 pub const MIN_PRE_DELAY_MS: f64 = 0.0;
@@ -454,6 +482,7 @@ impl Default for RoomState {
             ducking_db: 0.0,
             presence_duck_db: 0.0,
             limiter: false,
+            reflection_filters: Vec::new(),
         }
     }
 }
@@ -597,6 +626,21 @@ pub fn normalize_room_value(raw: &Value) -> RoomState {
     let ducking_db = clamp_value(value_f64(source.get("duckingDb"), 0.0), MIN_DUCKING_DB, MAX_DUCKING_DB, 0.0);
     let presence_duck_db = clamp_value(value_f64(source.get("presenceDuckDb"), 0.0), MIN_PRESENCE_DUCK_DB, MAX_PRESENCE_DUCK_DB, 0.0);
     let limiter = source.get("limiter").and_then(|value| value.as_bool()).unwrap_or(false);
+    let mut reflection_filters = Vec::new();
+    if let Some(filters) = source.get("reflectionFilters").and_then(|value| value.as_array()) {
+        for raw_filter in filters.iter().take(MAX_REFLECTION_FILTERS) {
+            let object = raw_filter.as_object();
+            reflection_filters.push(ReflectionFilter {
+                hz: clamp_value(value_f64(object.and_then(|o| o.get("hz")), 2000.0),
+                                MIN_REFLECTION_FILTER_HZ, MAX_REFLECTION_FILTER_HZ, 2000.0),
+                q: clamp_value(value_f64(object.and_then(|o| o.get("q")), 1.0),
+                               MIN_REFLECTION_FILTER_Q, MAX_REFLECTION_FILTER_Q, 1.0),
+                rate: clamp_value(value_f64(object.and_then(|o| o.get("rate")), 70.0),
+                                  MIN_REFLECTION_FILTER_RATE, MAX_REFLECTION_FILTER_RATE, 70.0),
+                on: object.and_then(|o| o.get("on")).and_then(|value| value.as_bool()).unwrap_or(true),
+            });
+        }
+    }
     let total_sources = speakers.len() + woofers.len();
     let raw_aim = source.get("aimDegrees").and_then(|value| value.as_array());
     let raw_pitch = source.get("aimPitchDeg").and_then(|value| value.as_array());
@@ -669,6 +713,7 @@ pub fn normalize_room_value(raw: &Value) -> RoomState {
         ducking_db,
         presence_duck_db,
         limiter,
+        reflection_filters,
     }
 }
 
@@ -1203,6 +1248,29 @@ mod tests {
         assert_eq!(round_trip.tail_decay_scale, room.tail_decay_scale);
         assert_eq!(round_trip.beam_width_deg, room.beam_width_deg);
         assert!(round_trip.limiter);
+    }
+
+    #[test]
+    fn reflection_filters_are_normalized_and_bounded() {
+        let raw = serde_json::json!({
+            "reflectionFilters": [
+                {"hz": 99999, "q": 99, "rate": 150, "on": false},
+                {"hz": 1, "q": 0, "rate": -5, "on": true},
+                {"hz": 1000}, {"hz": 2000}, {"hz": 3000}, {"hz": 4000}, {"hz": 5000}
+            ]
+        });
+        let room = normalize_room_value(&raw);
+        assert_eq!(room.reflection_filters.len(), MAX_REFLECTION_FILTERS);
+        assert_eq!(room.reflection_filters[0].hz, MAX_REFLECTION_FILTER_HZ);
+        assert_eq!(room.reflection_filters[0].q, MAX_REFLECTION_FILTER_Q);
+        assert_eq!(room.reflection_filters[0].rate, MAX_REFLECTION_FILTER_RATE);
+        assert!(!room.reflection_filters[0].on);
+        assert_eq!(room.reflection_filters[1].hz, MIN_REFLECTION_FILTER_HZ);
+        assert_eq!(room.reflection_filters[1].q, MIN_REFLECTION_FILTER_Q);
+        assert_eq!(room.reflection_filters[1].rate, MIN_REFLECTION_FILTER_RATE);
+        assert!(room.reflection_filters[1].on);
+        let round_trip = RoomState::from_json_str(&room.to_json_pretty());
+        assert_eq!(round_trip.reflection_filters, room.reflection_filters);
     }
 
     #[test]

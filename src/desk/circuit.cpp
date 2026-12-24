@@ -157,6 +157,17 @@ static std::string roomState(const SoundRoom& r,bool live)
     state.SetNamedValue(L"duckingDb",number(r.duckingDb));
     state.SetNamedValue(L"presenceDuckDb",number(r.presenceDuckDb));
     state.SetNamedValue(L"limiter",JsonValue::CreateBooleanValue(r.limiter));
+    JsonArray filters;
+    for (int i=0;i<r.reflectionFilterCount;++i) {
+        const auto& filter = r.reflectionFilters[i];
+        JsonObject band;
+        band.SetNamedValue(L"hz",number(filter.hz));
+        band.SetNamedValue(L"q",number(filter.q));
+        band.SetNamedValue(L"rate",number(filter.rate));
+        band.SetNamedValue(L"on",JsonValue::CreateBooleanValue(filter.on));
+        filters.Append(band);
+    }
+    state.SetNamedValue(L"reflectionFilters",filters);
     return winrt::to_string(state.Stringify());
 }
 

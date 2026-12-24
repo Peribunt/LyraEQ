@@ -44,14 +44,17 @@ enum class Control {
     EffectsOrder, ReverseChannels, CrossfeedFilter, Crossfeed,
     WooferElevation, WooferGain, WooferAutoGain, WooferPolarity, AutoFaceWoofers,
     Clarity, PreDelay, EarlyGain, TailGain, HfDamping, TailDecay, WetWidth, BassMono,
-    WetDucking, PresenceDuck, WetLimiter, AdjustPreset
+    WetDucking, PresenceDuck, WetLimiter, AdjustPreset,
+    ReflectionPlot, ReflectionNode, ReflectionAdd, ReflectionRemove, ReflectionReset,
+    ReflectionHz, ReflectionQ, ReflectionRate
 };
 
 inline bool parameter(Control id)
 {
     return (id >= Control::Frequency && id <= Control::InputGain) || id == Control::Crossfeed ||
            id == Control::WooferElevation || id == Control::WooferGain || id == Control::HearingLevel ||
-           (id >= Control::Clarity && id <= Control::PresenceDuck);
+           (id >= Control::Clarity && id <= Control::PresenceDuck) ||
+           (id >= Control::ReflectionHz && id <= Control::ReflectionRate);
 }
 
 struct Range {
@@ -100,6 +103,10 @@ struct Room : SoundRoom {
     void faceAllWoofers();
     void resetPlacement();
     void applySoundPreset(int index);
+    float reflectionRate(float hz) const;
+    bool addReflectionFilter(float hz,float rate);
+    void removeReflectionFilter();
+    void clearReflectionFilters();
     int mirrorPartner(int speaker) const;
     void mirrorSpeaker(int source);
     static Room preset(int index);
@@ -241,6 +248,7 @@ private:
     RoomCamera camera;
     bool reflections = true;
     Rect surfaceBox{};
+    Rect reflectionPlot{};
     Rect roomScrollBox{};
     float roomScroll = 0, roomScrollMax = 0, roomScrollStep = 30;
     Point dragOffset{}, dragVector{};

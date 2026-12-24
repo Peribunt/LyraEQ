@@ -382,6 +382,12 @@ void checkSoundAdjustments(Circuit& circuit,const fs::path& data,const Endpoint&
     const double delayed = earlyEnergy(build());
     require(delayed < immediate*.7, "Pre-delay did not move reflections behind the direct sound");
     room.preDelayMs = 0;
+    const double unfiltered = earlyEnergy(build());
+    room.reflectionFilters[0] = {1000,0.5f,0,true};
+    room.reflectionFilterCount = 1;
+    const double filtered = earlyEnergy(build());
+    require(filtered < unfiltered*.9, "Reflection-rate filter did not attenuate wet reflections");
+    room.reflectionFilterCount = 0;
     room.order = 0;
     room.limiter = true;
     auto limited = roomFilter(build());

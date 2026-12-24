@@ -59,10 +59,12 @@ const OFF_LIMITER: usize = OFF_PRESENCE_DUCK_DB + 4;
 const OFF_SPEAKER_AIM_DEG: usize = OFF_LIMITER + 4;
 const OFF_SPEAKER_AIM_PITCH_DEG: usize = OFF_SPEAKER_AIM_DEG + 6 * 4;
 const OFF_SPEAKER_BEAM_WIDTH_DEG: usize = OFF_SPEAKER_AIM_PITCH_DEG + 6 * 4;
-const OFF_RESERVED: usize = OFF_SPEAKER_BEAM_WIDTH_DEG + 6 * 4;
+const OFF_REFLECTION_BAND_HZ: usize = OFF_SPEAKER_BEAM_WIDTH_DEG + 6 * 4;
+const OFF_REFLECTION_BAND_Q_RATE: usize = OFF_REFLECTION_BAND_HZ + 6 * 4;
+const OFF_RESERVED: usize = OFF_REFLECTION_BAND_Q_RATE + 6 * 4;
 
 const _: [(); ROOM_PARAMS_TOTAL_BYTES] = [(); 512];
-const _: [(); 12] = [(); (ROOM_PARAMS_TOTAL_BYTES - OFF_RESERVED) / 4];
+const _: [(); 0] = [(); (ROOM_PARAMS_TOTAL_BYTES - OFF_RESERVED) / 4];
 
 #[cfg(test)]
 pub(crate) static SHARED_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -150,6 +152,8 @@ pub struct PublishedRoomParams {
     pub speaker_aim_deg: [f32; 6],
     pub speaker_aim_pitch_deg: [f32; 6],
     pub speaker_beam_width_deg: [f32; 6],
+    pub reflection_band_hz: [f32; 6],
+    pub reflection_band_q_rate: [i32; 6],
 }
 
 fn finite_f32(value: f64) -> f32 {
@@ -193,6 +197,15 @@ fn snapshot_from_room(room: &RoomState, room_preamp_db: f64) -> PublishedRoomPar
         .get(1)
         .cloned()
         .unwrap_or_else(|| default_speakers[1].clone());
+    let mut reflection_band_hz = [0.0f32; 6];
+    let mut reflection_band_q_rate = [0i32; 6];
+    for (index, filter) in room.reflection_filters.iter().take(6).enumerate() {
+        let q16 = ((filter.q.clamp(0.1, 20.0) * 100.0).round() as i32) & 0xFFFF;
+        let rate16 = ((filter.rate.clamp(0.0, 100.0) * 100.0).round() as i32) & 0x3FFF;
+        let disabled = if filter.on { 0 } else { i32::MIN };
+        reflection_band_hz[index] = finite_f32(filter.hz);
+        reflection_band_q_rate[index] = q16 | (rate16 << 16) | disabled;
+    }
     let mut extra_speakers = [PublishedSpeaker::default(); EXTRA_SPEAKER_CAPACITY];
     let extra_speaker_count = room.woofers.len().min(EXTRA_SPEAKER_CAPACITY);
     for (slot, woofer) in extra_speakers.iter_mut().zip(room.woofers.iter()) {
@@ -249,6 +262,8 @@ fn snapshot_from_room(room: &RoomState, room_preamp_db: f64) -> PublishedRoomPar
         speaker_aim_deg: std::array::from_fn(|index| finite_f32(*room.aim_degrees.get(index).unwrap_or(&0.0))),
         speaker_aim_pitch_deg: std::array::from_fn(|index| finite_f32(*room.aim_pitch_deg.get(index).unwrap_or(&0.0))),
         speaker_beam_width_deg: std::array::from_fn(|index| finite_f32(*room.beam_width_deg.get(index).unwrap_or(&0.0))),
+        reflection_band_hz,
+        reflection_band_q_rate,
     }
 }
 
@@ -661,6 +676,8 @@ mod platform {
                     write_f32_at(base, OFF_SPEAKER_AIM_DEG + index * 4, params.speaker_aim_deg[index]);
                     write_f32_at(base, OFF_SPEAKER_AIM_PITCH_DEG + index * 4, params.speaker_aim_pitch_deg[index]);
                     write_f32_at(base, OFF_SPEAKER_BEAM_WIDTH_DEG + index * 4, params.speaker_beam_width_deg[index]);
+                    write_f32_at(base, OFF_REFLECTION_BAND_HZ + index * 4, params.reflection_band_hz[index]);
+                    write_i32_at(base, OFF_REFLECTION_BAND_Q_RATE + index * 4, params.reflection_band_q_rate[index]);
                 }
                 for offset in (OFF_RESERVED..ROOM_PARAMS_TOTAL_BYTES).step_by(4) {
                     write_i32_at(base, offset, 0);
@@ -825,6 +842,8 @@ mod platform {
                 speaker_aim_deg: std::array::from_fn(|index| read_f32_at(base, OFF_SPEAKER_AIM_DEG + index * 4)),
                 speaker_aim_pitch_deg: std::array::from_fn(|index| read_f32_at(base, OFF_SPEAKER_AIM_PITCH_DEG + index * 4)),
                 speaker_beam_width_deg: std::array::from_fn(|index| read_f32_at(base, OFF_SPEAKER_BEAM_WIDTH_DEG + index * 4)),
+                reflection_band_hz: std::array::from_fn(|index| read_f32_at(base, OFF_REFLECTION_BAND_HZ + index * 4)),
+                reflection_band_q_rate: std::array::from_fn(|index| read_i32_at(base, OFF_REFLECTION_BAND_Q_RATE + index * 4)),
             };
             fence(Ordering::Acquire);
             let seq2 = load_atomic(base, OFF_SEQUENCE, Ordering::Acquire);
@@ -977,6 +996,10 @@ mod tests {
         room.ducking_db = 5.0;
         room.presence_duck_db = 3.0;
         room.limiter = true;
+        room.reflection_filters = vec![
+            crate::room_data::ReflectionFilter { hz: 1800.0, q: 1.5, rate: 45.0, on: true },
+            crate::room_data::ReflectionFilter { hz: 5000.0, q: 2.0, rate: 20.0, on: false },
+        ];
         room.wall_material = "glass".to_string();
         room.set_wall_material(WallSide::Left, "wood");
         room.set_wall_material(WallSide::Front, "concrete");
@@ -1037,6 +1060,22 @@ mod tests {
             assert!((actual.speaker_aim_pitch_deg[index] - room.aim_pitch_deg[index] as f32).abs() < 1e-4);
             assert!((actual.speaker_beam_width_deg[index] - room.beam_width_deg[index] as f32).abs() < 1e-4);
         }
+        for index in 0..6 {
+            if index < room.reflection_filters.len() {
+                let filter = &room.reflection_filters[index];
+                assert!((actual.reflection_band_hz[index] - filter.hz as f32).abs() < 1e-4);
+                let packed = actual.reflection_band_q_rate[index];
+                let q = (packed & 0xFFFF) as f32 / 100.0;
+                let rate = ((packed >> 16) & 0x3FFF) as f32 / 100.0;
+                let on = packed >= 0;
+                assert!((q - filter.q as f32).abs() < 1e-3);
+                assert!((rate - filter.rate as f32).abs() < 1e-3);
+                assert_eq!(on, filter.on);
+            } else {
+                assert_eq!(actual.reflection_band_hz[index], 0.0);
+                assert_eq!(actual.reflection_band_q_rate[index], 0);
+            }
+        }
         for (index, woofer) in room.woofers.iter().enumerate() {
             let published = &actual.extra_speakers[index];
             assert!((published.x - woofer.x as f32).abs() < 1e-4);
@@ -1084,7 +1123,9 @@ mod tests {
         assert_eq!(OFF_SPEAKER_AIM_DEG, 392);
         assert_eq!(OFF_SPEAKER_AIM_PITCH_DEG, 416);
         assert_eq!(OFF_SPEAKER_BEAM_WIDTH_DEG, 440);
-        assert_eq!(OFF_RESERVED, 464);
+        assert_eq!(OFF_REFLECTION_BAND_HZ, 464);
+        assert_eq!(OFF_REFLECTION_BAND_Q_RATE, 488);
+        assert_eq!(OFF_RESERVED, 512);
     }
 
     #[test]

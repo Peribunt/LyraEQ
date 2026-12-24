@@ -275,6 +275,56 @@ fn beam_pressure(aim_deg: f64, aim_pitch_deg: f64, beam_width_deg: f64, dx: f64,
     0.125 + 0.875 * (0.5 + 0.5 * cosine).clamp(0.0, 1.0).powf(exponent)
 }
 
+fn peaking_magnitude(frequency: f64, center: f64, q: f64, gain_db: f64, sample_rate: f64) -> f64 {
+    let omega = 2.0 * PI * center.clamp(20.0, sample_rate * 0.45) / sample_rate;
+    let a = 10.0f64.powf(gain_db / 40.0);
+    let sn = omega.sin();
+    let cs = omega.cos();
+    let alpha = sn / (2.0 * q.clamp(0.1, 20.0));
+    let b0 = 1.0 + alpha * a;
+    let b1 = -2.0 * cs;
+    let b2 = 1.0 - alpha * a;
+    let a0 = 1.0 + alpha / a;
+    let a1 = -2.0 * cs;
+    let a2 = 1.0 - alpha / a;
+    let eval_omega = 2.0 * PI * clamp(frequency, 0.0, sample_rate * 0.5) / sample_rate;
+    let sn2 = (eval_omega * 0.5).sin();
+    let phi = sn2 * sn2;
+    let num = (b0 + b1 + b2).powi(2)
+        - 4.0 * (b0 * b1 + 4.0 * b0 * b2 + b1 * b2) * phi
+        + 16.0 * b0 * b2 * phi * phi;
+    let den = (a0 + a1 + a2).powi(2)
+        - 4.0 * (a0 * a1 + 4.0 * a0 * a2 + a1 * a2) * phi
+        + 16.0 * a0 * a2 * phi * phi;
+    if num.is_finite() && den.is_finite() && den > 1e-20 && num >= 0.0 {
+        (num / den).sqrt()
+    } else {
+        1.0
+    }
+}
+
+fn reflection_rate_at(room: &RoomState, frequency: f64, sample_rate: f64) -> f64 {
+    let mut product = 1.0f64;
+    for filter in &room.reflection_filters {
+        if !filter.on {
+            continue;
+        }
+        let rate = clamp(finite_or(filter.rate, 100.0), 0.0, 100.0);
+        if rate >= 99.99 {
+            continue;
+        }
+        let gain_db = 20.0 * (rate.max(0.001) / 100.0).log10();
+        product *= peaking_magnitude(
+            frequency,
+            finite_or(filter.hz, 2000.0),
+            finite_or(filter.q, 1.0),
+            gain_db,
+            sample_rate,
+        );
+    }
+    clamp(product, 0.0, 1.0)
+}
+
 fn design_damping_kernel(damping_db: f64, sample_rate: f64) -> Kernel {
     if !(damping_db > 0.001) {
         return delta_kernel();
@@ -619,6 +669,29 @@ fn synthesize_room_response_subset(
     );
     let effective_damping_db = clamp(finite_or(room.hf_damping_db, 0.0), 0.0, 12.0) + 6.0 * clarity_amount;
     let damping_kernel = design_damping_kernel(effective_damping_db, sr);
+    let has_reflection_filters = room
+        .reflection_filters
+        .iter()
+        .any(|filter| filter.on && clamp(finite_or(filter.rate, 100.0), 0.0, 100.0) < 99.99);
+    let reflection_kernel = if has_reflection_filters {
+        design_symmetric_kernel(
+            |frequency| reflection_rate_at(&room, frequency, sr),
+            sr,
+            scaled_half(16, sr),
+            128,
+        )
+    } else {
+        delta_kernel()
+    };
+    if has_reflection_filters {
+        for band in metrics.bands.iter_mut() {
+            band.reflection_coefficient = clamp(
+                band.reflection_coefficient * reflection_rate_at(&room, band.frequency_hz, sr),
+                0.0,
+                1.0,
+            );
+        }
+    }
 
     for (speaker_index, (speaker, is_woofer)) in sources.iter().enumerate() {
         if !sources.is_empty() {
@@ -722,7 +795,10 @@ fn synthesize_room_response_subset(
                         &mut absorption_cache,
                     );
                     let absorption_kernel = if order > 0 {
-                        convolve_kernels(&absorption_kernel, &damping_kernel)
+                        convolve_kernels(
+                            &convolve_kernels(&absorption_kernel, &damping_kernel),
+                            &reflection_kernel,
+                        )
                     } else {
                         absorption_kernel
                     };
@@ -1648,6 +1724,23 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn reflection_rate_filters_shape_the_wet_spectrum() {
+        let mut room = RoomState::default();
+        room.reflection_filters = vec![crate::room_data::ReflectionFilter {
+            hz: 2000.0,
+            q: 2.0,
+            rate: 40.0,
+            on: true,
+        }];
+        let center = reflection_rate_at(&room, 2000.0, 48000.0);
+        let far = reflection_rate_at(&room, 100.0, 48000.0);
+        assert!((center - 0.4).abs() < 0.03, "center reflection rate {center}");
+        assert!(far > 0.9, "far reflection rate {far}");
+        room.reflection_filters[0].on = false;
+        assert!((reflection_rate_at(&room, 2000.0, 48000.0) - 1.0).abs() < 1e-6);
     }
 
     #[test]

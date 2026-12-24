@@ -147,8 +147,12 @@ using a seqlock.
 
 The **Sound Adjustments** inspector tab adds a dense-mix control layer that is
 shared by the live engine and the offline synthesis where the control is
-static. **Pre-delay** offsets reflections and the late tail behind the direct
-sound; **Early refl.** and **Late tail** balance the wet components; **Clarity**
+static. Its parametric **Reflection rate** graph holds up to six peaking
+filters (20 Hz–20 kHz, Q 0.1–20, 0–100% reflection rate). Each filter is a
+peaking attenuation applied to the reflected/tail field only, leaving the
+direct path untouched; overlapping filters multiply. **Pre-delay** offsets
+reflections and the late tail behind the direct sound; **Early refl.** and
+**Late tail** balance the wet components; **Clarity**
 scales wet reflections/tail and adds HF damping; **HF damping** darkens
 reflections and tail; **Tail decay** scales band-dependent RT60 (bass decays
 longer than mids/highs); **Wet width** and **Bass mono** shape only the wet

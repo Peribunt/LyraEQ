@@ -182,13 +182,13 @@ void Desk::roomPanel()
     }
     const bool directional = speaker && room.aim.width_deg[inspector-2]>0;
     const bool woofer = speaker && room.woofer(inspector-2);
-    const int rows = adjust ? 16 : all ? 18 : speaker ? (woofer?8:10) : inspector==Room::soundTab ? 7+room.speakerCount : 5+room.speakerCount;
-    const float start = speaker || all ? 152.f : 122.f;
+    const int rows = adjust ? 20 : all ? 18 : speaker ? (woofer?8:10) : inspector==Room::soundTab ? 7+room.speakerCount : 5+room.speakerCount;
+    const float start = adjust ? 264.f : speaker || all ? 152.f : 122.f;
     const float viewportBottom = height - 209;
     const float viewportHeight = std::max(1.f, viewportBottom - start);
     const bool scrollable = all || adjust;
     const float row = all ? std::min(77.f, std::max(30.f, viewportHeight / rows))
-                          : adjust ? std::min(44.f, std::max(32.f, viewportHeight / rows))
+                          : adjust ? std::min(44.f, std::max(30.f, viewportHeight / rows))
                                    : std::min(77.f, viewportHeight / rows);
     const float contentHeight = rows * row;
     if (scrollable) {
@@ -238,6 +238,59 @@ void Desk::roomPanel()
         canvas.line({x,y-row*.36f},{end,y-row*.36f},border);
         canvas.text(title,box(x,y-13,w,26),14,white,600);
     };
+    if (adjust) {
+        const float gy = 122.f;
+        canvas.text(L"Reflection rate",box(x,gy,w-134,24),13,white,600);
+        button(box(end-124,gy-1,28,26),C::ReflectionAdd,L"+",room.reflectionFilterCount<LYRA_MAX_REFLECTION_FILTERS);
+        button(box(end-94,gy-1,28,26),C::ReflectionRemove,L"−",room.reflectionFilterCount>0);
+        button(box(end-64,gy-1,64,26),C::ReflectionReset,L"Clear",room.reflectionFilterCount>0);
+        const Rect plot = box(x+34,gy+24,w-40,82);
+        reflectionPlot = plot;
+        zone(plot,C::ReflectionPlot);
+        canvas.fill(plot,raised,4,.22f);
+        for (int pct : {0,25,50,75,100}) {
+            const float y = plot.bottom-(pct/100.f)*(plot.bottom-plot.top);
+            canvas.line({plot.left,y},{plot.right,y},soft,1,pct%50 ? .08f : .22f);
+            if (!(pct%50))
+                canvas.text(number(L"%.0f%%",pct),box(x,y-9,30,18),10.5f,muted,450,2);
+        }
+        for (int hz : {20,50,100,200,500,1000,2000,5000,10000,20000}) {
+            const float px = plot.left+normalized(float(hz),20.f,20000.f)*(plot.right-plot.left);
+            const bool major = hz==100 || hz==1000 || hz==10000;
+            canvas.line({px,plot.top},{px,plot.bottom},soft,1,major ? .18f : .06f);
+            if (major) {
+                const auto label = hz<1000 ? std::to_wstring(hz) : std::to_wstring(hz/1000)+L"k";
+                canvas.text(label,box(px-22,plot.bottom+2,44,16),10.5f,muted,450,1);
+            }
+        }
+        std::vector<Point> curve;
+        curve.reserve(97);
+        for (int i=0;i<=96;++i) {
+            const float t = i/96.f;
+            const float hz = logarithmic(t,20.f,20000.f);
+            const float rate = room.reflectionRate(hz);
+            curve.push_back({plot.left+t*(plot.right-plot.left),
+                             plot.bottom-(rate/100.f)*(plot.bottom-plot.top)});
+        }
+        canvas.clip(plot);
+        canvas.path(curve,accent,2.0f);
+        for (int i=0;i<room.reflectionFilterCount;++i) {
+            const auto& filter = room.reflectionFilters[i];
+            const float px = plot.left+normalized(std::clamp(filter.hz,20.f,20000.f),20.f,20000.f)*(plot.right-plot.left);
+            const float py = plot.bottom-(std::clamp(filter.rate,0.f,100.f)/100.f)*(plot.bottom-plot.top);
+            const Point p{std::clamp(px,plot.left,plot.right),std::clamp(py,plot.top,plot.bottom)};
+            const bool selected = i==room.reflectionSelected;
+            const bool hot = zone(around(p,11),C::ReflectionNode,i);
+            const Color color = selected ? accent : hot ? white : soft;
+            if (selected) canvas.ring(p,13.5f,color,1.1f,.48f);
+            const bool solid = hot || selected;
+            canvas.circle(p,solid ? 8.5f : 8.f,solid ? color : background);
+            canvas.ring(p,8.f,color,1.6f);
+            canvas.text(std::to_wstring(i+1),around(p,12),10.f,solid ? background : color,700,1);
+            if (!filter.on) canvas.line({p.x-6,p.y+6},{p.x+6,p.y-6},muted,1.5f);
+        }
+        canvas.unclip();
+    }
     clipped(box(x,start,w,viewportHeight), [&] {
     if (!inspector) swatches(x,w);
     else if (inspector==Room::soundTab) {
@@ -276,21 +329,32 @@ void Desk::roomPanel()
             if (hot) canvas.fill(r,raised,5);
             canvas.text(names[i],r,11.5f,hot?white:soft,500,1);
         }
-        section(1,L"Clarity");
-        field(2,C::Clarity,L"Clarity");
-        field(3,C::PreDelay,L"Pre-delay");
-        field(4,C::EarlyGain,L"Early refl.");
-        field(5,C::TailGain,L"Late tail");
-        field(6,C::HfDamping,L"HF damping");
-        field(7,C::TailDecay,L"Tail decay");
-        section(8,L"Dynamics");
-        field(9,C::WetDucking,L"Wet ducking");
-        field(10,C::PresenceDuck,L"Presence duck");
-        switchRow(box(x,middle(11)-row/2,w,row),{C::WetLimiter},L"Wet limiter",room.limiter,accent);
-        section(12,L"Image");
-        field(13,C::WetWidth,L"Wet width");
-        field(14,C::BassMono,L"Bass mono");
-        canvas.text(L"Speaker pattern & beam now shape reflections",box(x,middle(15)-15,w,30),12,muted);
+        const bool hasFilter = room.reflectionFilterCount>0;
+        const float fy = middle(1);
+        canvas.line({x,fy-row*.36f},{end,fy-row*.36f},border);
+        const auto filterTitle = hasFilter
+            ? std::wstring(L"Reflection filter ")+std::to_wstring(room.reflectionSelected+1)+
+              L" / "+std::to_wstring(room.reflectionFilterCount)
+            : std::wstring(L"Reflection filters");
+        canvas.text(filterTitle,box(x,fy-13,w,26),14,white,600);
+        field(2,C::ReflectionHz,L"Frequency",hasFilter);
+        field(3,C::ReflectionQ,L"Width / Q",hasFilter);
+        field(4,C::ReflectionRate,L"Reflect rate",hasFilter);
+        section(5,L"Clarity");
+        field(6,C::Clarity,L"Clarity");
+        field(7,C::PreDelay,L"Pre-delay");
+        field(8,C::EarlyGain,L"Early refl.");
+        field(9,C::TailGain,L"Late tail");
+        field(10,C::HfDamping,L"HF damping");
+        field(11,C::TailDecay,L"Tail decay");
+        section(12,L"Dynamics");
+        field(13,C::WetDucking,L"Wet ducking");
+        field(14,C::PresenceDuck,L"Presence duck");
+        switchRow(box(x,middle(15)-row/2,w,row),{C::WetLimiter},L"Wet limiter",room.limiter,accent);
+        section(16,L"Image");
+        field(17,C::WetWidth,L"Wet width");
+        field(18,C::BassMono,L"Bass mono");
+        canvas.text(L"100% = unchanged · double-click graph to add",box(x,middle(19)-15,w,30),12,muted);
     } else if (all) {
         section(0,L"All Speakers");
         switchRow(box(x,middle(1)-row/2,w,row),{C::AutoFace},L"Auto-face all speakers",room.autoFace,accent);

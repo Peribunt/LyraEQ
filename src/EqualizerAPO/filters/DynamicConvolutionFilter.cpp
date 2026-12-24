@@ -140,7 +140,8 @@ struct ROOM_PARAMS_SHARED
 	volatile FLOAT SpeakerAimDeg[ROOM_SPEAKERS];
 	volatile FLOAT SpeakerAimPitchDeg[ROOM_SPEAKERS];
 	volatile FLOAT SpeakerBeamWidthDeg[ROOM_SPEAKERS];
-	volatile LONG Reserved[12];
+	volatile FLOAT ReflectionBandHz[6];
+	volatile LONG ReflectionBandQRate[6];
 };
 
 static_assert(sizeof(ROOM_SPEAKER_SHARED) == 20, "room speaker shared layout mismatch");
@@ -170,7 +171,8 @@ static_assert(offsetof(ROOM_PARAMS_SHARED, Limiter) == 388, "room params limiter
 static_assert(offsetof(ROOM_PARAMS_SHARED, SpeakerAimDeg) == 392, "room params speaker aim offset mismatch");
 static_assert(offsetof(ROOM_PARAMS_SHARED, SpeakerAimPitchDeg) == 416, "room params speaker pitch offset mismatch");
 static_assert(offsetof(ROOM_PARAMS_SHARED, SpeakerBeamWidthDeg) == 440, "room params speaker beam offset mismatch");
-static_assert(offsetof(ROOM_PARAMS_SHARED, Reserved) == 464, "room params reserved offset mismatch");
+static_assert(offsetof(ROOM_PARAMS_SHARED, ReflectionBandHz) == 464, "room params reflection band hz offset mismatch");
+static_assert(offsetof(ROOM_PARAMS_SHARED, ReflectionBandQRate) == 488, "room params reflection band q/rate offset mismatch");
 
 namespace
 {
@@ -249,6 +251,10 @@ namespace
 		double speakerAimDeg[ROOM_SPEAKERS];
 		double speakerAimPitchDeg[ROOM_SPEAKERS];
 		double speakerBeamWidthDeg[ROOM_SPEAKERS];
+		double reflectionBandHz[6];
+		double reflectionBandQ[6];
+		double reflectionBandRate[6];
+		bool reflectionBandEnabled[6];
 	};
 
 	static RoomParams defaultRoomParams()
@@ -306,6 +312,13 @@ namespace
 		params.duckingDb = 0.0;
 		params.presenceDuckDb = 0.0;
 		params.limiter = false;
+		for (int band = 0; band < 6; band++)
+		{
+			params.reflectionBandHz[band] = 0.0;
+			params.reflectionBandQ[band] = 1.0;
+			params.reflectionBandRate[band] = 100.0;
+			params.reflectionBandEnabled[band] = false;
+		}
 		return params;
 	}
 
@@ -356,6 +369,20 @@ namespace
 		float lpState;
 		bool isDirect;
 		int comboIndex;
+	};
+
+	struct ReflectionBiquad
+	{
+		float b0;
+		float b1;
+		float b2;
+		float a1;
+		float a2;
+		float x1[2];
+		float x2[2];
+		float y1[2];
+		float y2[2];
+		bool active;
 	};
 
 	inline double absorptionAtFrequency(const double* absorption, double frequencyHz)
@@ -779,6 +806,17 @@ namespace
 			if (snapshot.speakerBeamWidthDeg[speaker] > 0.0 && snapshot.speakerBeamWidthDeg[speaker] < 30.0)
 				snapshot.speakerBeamWidthDeg[speaker] = 30.0;
 		}
+		for (int band = 0; band < 6; band++)
+		{
+			const double hz = clampDouble(finiteFloat(sharedHeader->ReflectionBandHz[band], 0.0f), 0.0, 20000.0);
+			const LONG packed = sharedHeader->ReflectionBandQRate[band];
+			const double q = clampDouble((double)(packed & 0xFFFF) / 100.0, 0.1, 20.0);
+			const double rate = clampDouble((double)((packed >> 16) & 0x3FFF) / 100.0, 0.0, 100.0);
+			snapshot.reflectionBandHz[band] = hz;
+			snapshot.reflectionBandQ[band] = hz > 0.0 ? q : 1.0;
+			snapshot.reflectionBandRate[band] = hz > 0.0 ? rate : 100.0;
+			snapshot.reflectionBandEnabled[band] = hz > 0.0 && packed >= 0;
+		}
 	}
 }
 
@@ -920,6 +958,7 @@ struct DynamicConvolutionFilter::Engine
 	float presenceWetLp1[2];
 	float presenceWetLp5[2];
 	float limiterGain;
+	ReflectionBiquad reflectionBiquads[6];
 
 	float roomFade;
 	float fadeStep;
@@ -949,6 +988,12 @@ DynamicConvolutionFilter::Engine::Engine(float sampleRateInput, unsigned maxFram
 	memset(tailDampZ, 0, sizeof(tailDampZ));
 	memset(presenceWetLp1, 0, sizeof(presenceWetLp1));
 	memset(presenceWetLp5, 0, sizeof(presenceWetLp5));
+	memset(reflectionBiquads, 0, sizeof(reflectionBiquads));
+	for (int band = 0; band < 6; band++)
+	{
+		reflectionBiquads[band].b0 = 1.0f;
+		reflectionBiquads[band].active = false;
+	}
 	memset(wooferEarlyZ1, 0, sizeof(wooferEarlyZ1));
 	memset(wooferEarlyZ2, 0, sizeof(wooferEarlyZ2));
 	memset(wooferTailZ1, 0, sizeof(wooferTailZ1));
@@ -1743,6 +1788,30 @@ void DynamicConvolutionFilter::Engine::updateControl(unsigned chunkFrames, bool 
 			smooth.speakerAimPitchDeg[speaker] += (target.speakerAimPitchDeg[speaker] - smooth.speakerAimPitchDeg[speaker]) * geometryAlpha;
 			smooth.speakerBeamWidthDeg[speaker] += (target.speakerBeamWidthDeg[speaker] - smooth.speakerBeamWidthDeg[speaker]) * geometryAlpha;
 		}
+		for (int band = 0; band < 6; band++)
+		{
+			if (target.reflectionBandHz[band] <= 0.0)
+			{
+				smooth.reflectionBandHz[band] = 0.0;
+				smooth.reflectionBandQ[band] = 1.0;
+				smooth.reflectionBandRate[band] = 100.0;
+				smooth.reflectionBandEnabled[band] = false;
+			}
+			else if (smooth.reflectionBandHz[band] <= 0.0)
+			{
+				smooth.reflectionBandHz[band] = target.reflectionBandHz[band];
+				smooth.reflectionBandQ[band] = target.reflectionBandQ[band];
+				smooth.reflectionBandRate[band] = target.reflectionBandRate[band];
+				smooth.reflectionBandEnabled[band] = target.reflectionBandEnabled[band];
+			}
+			else
+			{
+				smooth.reflectionBandHz[band] += (target.reflectionBandHz[band] - smooth.reflectionBandHz[band]) * pathAlpha;
+				smooth.reflectionBandQ[band] += (target.reflectionBandQ[band] - smooth.reflectionBandQ[band]) * pathAlpha;
+				smooth.reflectionBandRate[band] += (target.reflectionBandRate[band] - smooth.reflectionBandRate[band]) * pathAlpha;
+				smooth.reflectionBandEnabled[band] = target.reflectionBandEnabled[band];
+			}
+		}
 		smooth.listenerX += (target.listenerX - smooth.listenerX) * geometryAlpha;
 		smooth.listenerY += (target.listenerY - smooth.listenerY) * geometryAlpha;
 		double facingDelta = target.listenerFacingDeg - smooth.listenerFacingDeg;
@@ -1791,6 +1860,37 @@ void DynamicConvolutionFilter::Engine::updateControl(unsigned chunkFrames, bool 
 	tailDampLp = lowpassCoefficientForRatio(lowpassTable, dampingRatio);
 	const double bassMono = clampDouble(smooth.bassMonoHz, 0.0, 200.0);
 	bassMonoCoeff = bassMono > 0.0 ? (float)exp(-2.0 * ROOM_PI * bassMono / (double)sampleRate) : 0.0f;
+
+	for (int band = 0; band < 6; band++)
+	{
+		ReflectionBiquad& biquad = reflectionBiquads[band];
+		if (smooth.reflectionBandHz[band] <= 0.0 || !smooth.reflectionBandEnabled[band]
+			|| smooth.reflectionBandRate[band] >= 99.99)
+		{
+			biquad.active = false;
+			memset(biquad.x1, 0, sizeof(biquad.x1));
+			memset(biquad.x2, 0, sizeof(biquad.x2));
+			memset(biquad.y1, 0, sizeof(biquad.y1));
+			memset(biquad.y2, 0, sizeof(biquad.y2));
+			continue;
+		}
+		const double frequency = clampDouble(smooth.reflectionBandHz[band], 20.0, min(20000.0, (double)sampleRate * 0.45));
+		const double q = clampDouble(smooth.reflectionBandQ[band], 0.1, 20.0);
+		const double rate = clampDouble(smooth.reflectionBandRate[band], 0.0, 100.0);
+		const double gainDb = 20.0 * log10(max(rate, 0.001) / 100.0);
+		const double A = pow(10.0, gainDb / 40.0);
+		const double omega = 2.0 * ROOM_PI * frequency / (double)sampleRate;
+		const double sn = sin(omega);
+		const double cs = cos(omega);
+		const double alpha = sn / (2.0 * q);
+		const double a0 = 1.0 + alpha / A;
+		biquad.b0 = (float)((1.0 + alpha * A) / a0);
+		biquad.b1 = (float)((-2.0 * cs) / a0);
+		biquad.b2 = (float)((1.0 - alpha * A) / a0);
+		biquad.a1 = (float)((-2.0 * cs) / a0);
+		biquad.a2 = (float)((1.0 - alpha / A) / a0);
+		biquad.active = true;
+	}
 
 	bool kernelsNeedUpdate = !materialKernelsValid;
 	if (!kernelsNeedUpdate)
@@ -2201,6 +2301,38 @@ void DynamicConvolutionFilter::Engine::processChunk(
 		}
 	}
 
+	// Reflection-rate filters shape only the reflected/tail field. The direct
+	// path is kept separate so the original transient is never equalized here.
+	for (int band = 0; band < 6; band++)
+	{
+		ReflectionBiquad& biquad = reflectionBiquads[band];
+		if (!biquad.active)
+			continue;
+		for (int ear = 0; ear < ROOM_EARS; ear++)
+		{
+			float* buffer = ear == 0 ? earlyLeft : earlyRight;
+			float x1 = biquad.x1[ear];
+			float x2 = biquad.x2[ear];
+			float y1 = biquad.y1[ear];
+			float y2 = biquad.y2[ear];
+			for (unsigned i = 0; i < chunkFrames; i++)
+			{
+				const float x = buffer[i];
+				const float y = biquad.b0 * x + biquad.b1 * x1 + biquad.b2 * x2
+					- biquad.a1 * y1 - biquad.a2 * y2;
+				x2 = x1;
+				x1 = x;
+				y2 = y1;
+				y1 = y;
+				buffer[i] = y;
+			}
+			biquad.x1[ear] = x1;
+			biquad.x2[ear] = x2;
+			biquad.y1[ear] = y1;
+			biquad.y2[ear] = y2;
+		}
+	}
+
 	const float wetWidth = (float)clampDouble(smoothParams.wetWidth, 0.0, 1.5);
 	const float duckingDb = (float)clampDouble(smoothParams.duckingDb, 0.0, 9.0);
 	const float presenceDb = (float)clampDouble(smoothParams.presenceDuckDb, 0.0, 9.0);
@@ -2491,6 +2623,13 @@ void DynamicConvolutionFilter::Engine::process(
 			memset(tailDampZ, 0, sizeof(tailDampZ));
 			memset(presenceWetLp1, 0, sizeof(presenceWetLp1));
 			memset(presenceWetLp5, 0, sizeof(presenceWetLp5));
+			for (int band = 0; band < 6; band++)
+			{
+				memset(reflectionBiquads[band].x1, 0, sizeof(reflectionBiquads[band].x1));
+				memset(reflectionBiquads[band].x2, 0, sizeof(reflectionBiquads[band].x2));
+				memset(reflectionBiquads[band].y1, 0, sizeof(reflectionBiquads[band].y1));
+				memset(reflectionBiquads[band].y2, 0, sizeof(reflectionBiquads[band].y2));
+			}
 			memset(tailDelayLeft.data(), 0, tailDelayLeft.size() * sizeof(float));
 			memset(tailDelayRight.data(), 0, tailDelayRight.size() * sizeof(float));
 			tailDelayWrite = 0;
@@ -2675,8 +2814,13 @@ vector<wstring> DynamicConvolutionFilter::initialize(float sampleRate, unsigned 
 				header->FloorAbsorption[band] = (float)defaults.floorAbsorption[band];
 				header->CeilingAbsorption[band] = (float)defaults.ceilingAbsorption[band];
 			}
-			for (int i = 0; i < 41; i++)
-				header->Reserved[i] = 0;
+			for (int band = 0; band < 6; band++)
+			{
+				header->ReflectionBandHz[band] = 0.0f;
+				header->ReflectionBandQRate[band] = 0;
+			}
+			header->TailDecayScale = 1.0f;
+			header->WetWidth = 1.0f;
 			MemoryBarrier();
 			InterlockedExchange(&header->Version, ROOM_PARAMS_VERSION);
 		}
