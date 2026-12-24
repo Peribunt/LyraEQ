@@ -6,7 +6,7 @@
 #include <string_view>
 
 namespace releases {
-inline constexpr wchar_t version[] = L"1.1.0b";
+inline constexpr wchar_t version[] = L"1.1.1b";
 
 struct Release {
     std::wstring tag;
