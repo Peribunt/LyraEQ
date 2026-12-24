@@ -364,13 +364,14 @@ void Desk::roomPanel()
             icon(C::ShapeMenu,{end-8,sy},soft);
         } else canvas.text(L"Shape",box(x,sy-15,w,30),13,faint);
         const float ey = middle(0);
-        const auto power = box(x,ey-14,24,28);
+        const float bandLeft = x+20.f;
+        const auto power = box(bandLeft,ey-14,24,28);
         const bool powerHot = hasFilter && zone(power,{C::ReflectionEnable});
         if (powerHot) canvas.fill(power,raised,5);
         const Color enabledInk = !hasFilter ? faint : filter->on ? white : muted;
-        icon(C::ReflectionEnable,{x+10,ey},enabledInk);
+        icon(C::ReflectionEnable,{bandLeft+10,ey},enabledInk);
         const auto bandLabel = hasFilter ? L"Band "+std::to_wstring(selectedFilter+1) : L"Band";
-        canvas.text(bandLabel,box(x+40,ey-15,w-40,30),15,enabledInk,600);
+        canvas.text(bandLabel,box(bandLeft+40,ey-15,w-60,30),15,enabledInk,600);
         field(2,C::ReflectionHz,L"Frequency",hasFilter);
         field(3,C::ReflectionQ,L"Width / Q",hasFilter);
         field(4,C::ReflectionRate,L"Reflect rate",gainShape);
