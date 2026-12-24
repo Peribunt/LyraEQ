@@ -14,8 +14,8 @@ ui::Icon Desk::symbol(Control id) const
     case C::Maximize: return IsZoomed(window) ? I::Restore : I::Maximize;
     case C::Minimize: return I::Minus;
     case C::PresetMenu: case C::ShapeMenu: case C::ReflectionShapeMenu: return I::ChevronDown;
-    case C::Previous: return I::Back;
-    case C::Next: return I::Forward;
+    case C::Previous: case C::ReflectionPrevious: return I::Back;
+    case C::Next: case C::ReflectionNext: return I::Forward;
     case C::Reset: return I::Reset;
     case C::Redo: return I::Redo;
     case C::Undo: return I::Undo;

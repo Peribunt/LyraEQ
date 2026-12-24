@@ -370,7 +370,9 @@ void Desk::roomPanel()
         const Color enabledInk = !hasFilter ? faint : filter->on ? white : muted;
         icon(C::ReflectionEnable,{x+18,ey},enabledInk);
         const auto bandLabel = hasFilter ? L"Band "+std::to_wstring(selectedFilter+1) : L"Band";
-        canvas.text(bandLabel,box(x+40,ey-15,w-40,30),15,enabledInk,600);
+        canvas.text(bandLabel,box(x+40,ey-15,w-110,30),15,enabledInk,600);
+        button(box(end-64,ey-14,28,28),C::ReflectionPrevious,L"",hasFilter && room.reflectionFilterCount>1);
+        button(box(end-36,ey-14,28,28),C::ReflectionNext,L"",hasFilter && room.reflectionFilterCount>1);
         field(2,C::ReflectionHz,L"Frequency",hasFilter);
         field(3,C::ReflectionQ,L"Width / Q",hasFilter);
         field(4,C::ReflectionRate,L"Reflect rate",gainShape);
