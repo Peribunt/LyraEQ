@@ -209,6 +209,60 @@ namespace
 		return ring[indexA] + (ring[indexB] - ring[indexA]) * fraction;
 	}
 
+	constexpr int DRY_SINC_HALF = 12;
+	constexpr int DRY_SINC_TAPS = DRY_SINC_HALF * 2;
+	constexpr int DRY_SINC_PHASES = 256;
+
+	void buildDrySincTable(float* table)
+	{
+		for (int phase = 0; phase < DRY_SINC_PHASES; phase++)
+		{
+			const double fraction = (double)phase / (double)DRY_SINC_PHASES;
+			double sum = 0.0;
+			for (int tap = 0; tap < DRY_SINC_TAPS; tap++)
+			{
+				const double offset = (double)(tap - DRY_SINC_HALF + 1) - fraction;
+				const double sinc = fabs(offset) < 1e-9 ? 1.0 : sin(ROOM_PI * offset) / (ROOM_PI * offset);
+				const double window = 0.5 + 0.5 * cos(ROOM_PI * offset / (double)DRY_SINC_HALF);
+				const double value = sinc * window;
+				table[phase * DRY_SINC_TAPS + tap] = (float)value;
+				sum += value;
+			}
+			const double scale = 1.0 / sum;
+			for (int tap = 0; tap < DRY_SINC_TAPS; tap++)
+				table[phase * DRY_SINC_TAPS + tap] = (float)(table[phase * DRY_SINC_TAPS + tap] * scale);
+		}
+	}
+
+	inline void sampleHistorySinc2(const float* left, const float* right, unsigned mask,
+		unsigned long long currentIndex, float delaySamples, const float* table,
+		float& outLeft, float& outRight)
+	{
+		const double position = (double)currentIndex - (double)delaySamples;
+		const double floored = floor(position);
+		const float fraction = (float)(position - floored);
+		const float phase = fraction * (float)DRY_SINC_PHASES;
+		int phase0 = (int)phase;
+		if (phase0 >= DRY_SINC_PHASES)
+			phase0 = DRY_SINC_PHASES - 1;
+		const float phaseMix = phase - (float)phase0;
+		const int phase1 = (phase0 + 1) % DRY_SINC_PHASES;
+		const float* weights0 = table + phase0 * DRY_SINC_TAPS;
+		const float* weights1 = table + phase1 * DRY_SINC_TAPS;
+		const unsigned long long base = (unsigned long long)(long long)floored;
+		float leftValue = 0.0f;
+		float rightValue = 0.0f;
+		for (int tap = 0; tap < DRY_SINC_TAPS; tap++)
+		{
+			const float weight = weights0[tap] + (weights1[tap] - weights0[tap]) * phaseMix;
+			const unsigned index = (unsigned)((base + (unsigned long long)(long long)(tap - DRY_SINC_HALF + 1)) & (unsigned long long)mask);
+			leftValue += left[index] * weight;
+			rightValue += right[index] * weight;
+		}
+		outLeft = leftValue;
+		outRight = rightValue;
+	}
+
 	inline double modalGainDb(double frequencyHz, double centerHz, double q, double peakGainDb)
 	{
 		const double ratio = frequencyHz / centerHz - centerHz / frequencyHz;
@@ -932,6 +986,7 @@ struct DynamicConvolutionFilter::Engine
 	bool directKernelValid[ROOM_SPEAKERS][ROOM_EARS];
 	float dryDelayStart;
 	float dryDelayEnd;
+	float drySincTable[DRY_SINC_PHASES * DRY_SINC_TAPS];
 
 	float wooferLpB0;
 	float wooferLpB1;
@@ -988,6 +1043,7 @@ DynamicConvolutionFilter::Engine::Engine(float sampleRateInput, unsigned maxFram
 {
 	targetParams = defaultRoomParams();
 	smoothParams = targetParams;
+	buildDrySincTable(drySincTable);
 
 	memset(tailDampZ, 0, sizeof(tailDampZ));
 	memset(presenceWetLp1, 0, sizeof(presenceWetLp1));
@@ -2519,8 +2575,12 @@ void DynamicConvolutionFilter::Engine::processChunk(
 			const float t = (float)(i + 1) / (float)chunkFrames;
 			const float dryDelay = dryDelayStart + (dryDelayEnd - dryDelayStart) * t;
 			const unsigned long long currentIndex = chunkStart + (unsigned long long)i;
-			dryLeft = dryGain * sampleHistoryLinear(historyLeft.data(), historyMask, currentIndex, dryDelay);
-			dryRight = dryGain * sampleHistoryLinear(historyRight.data(), historyMask, currentIndex, dryDelay);
+			float originalLeft = 0.0f;
+			float originalRight = 0.0f;
+			sampleHistorySinc2(historyLeft.data(), historyRight.data(), historyMask,
+				currentIndex, dryDelay, drySincTable, originalLeft, originalRight);
+			dryLeft = dryGain * originalLeft;
+			dryRight = dryGain * originalRight;
 		}
 		float wetRoomLeft = roomLeft[i] * preampGain;
 		float wetRoomRight = roomRight[i] * preampGain;

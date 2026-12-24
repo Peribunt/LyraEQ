@@ -412,6 +412,39 @@ void checkSoundAdjustments(Circuit& circuit,const fs::path& data,const Endpoint&
             for (int i=0;i<256;++i) peak = std::max(peak,std::max(std::abs(left[i]),std::abs(right[i])));
     }
     require(peak < 1.05f, "Wet limiter did not bound the room output");
+
+    SoundRoom dryRoom{};
+    lyra_room_defaults(&dryRoom);
+    dryRoom.order = 0;
+    dryRoom.speakerCount = 1;
+    dryRoom.speakers[0] = {2,2,1.2f,0,1};
+    dryRoom.listener_x = 1;
+    dryRoom.listener_y = 2;
+    dryRoom.original = true;
+    dryRoom.originalDb = 0;
+    dryRoom.preampDb = -60;
+    dryRoom.mix = 1;
+    for (int face=0;face<LYRA_SURFACES;++face) dryRoom.material[face] = LYRA_CONCRETE;
+    Equalizer flat;
+    auto dryFilter = roomFilter(circuit.build(data,{output},flat,false,&dryRoom));
+    dryFilter->initialize(48000,256,{L"L",L"R"});
+    double inputEnergy = 0.0, outputEnergy = 0.0;
+    for (int block=0;block<64;++block) {
+        std::array<float,256> left{},right{};
+        for (int i=0;i<256;++i) {
+            const float sample = .25f*std::sin(2.0f*3.14159265f*18000.0f*(block*256+i)/48000.0f);
+            left[i] = right[i] = sample;
+        }
+        float* channels[]{left.data(),right.data()};
+        dryFilter->process(channels,channels,256);
+        if (block >= 32)
+            for (int i=0;i<256;++i) {
+                const float expected = .25f*std::sin(2.0f*3.14159265f*18000.0f*(block*256+i)/48000.0f);
+                inputEnergy += 2.0*expected*expected;
+                outputEnergy += left[i]*left[i] + right[i]*right[i];
+            }
+    }
+    require(outputEnergy > inputEnergy*.9, "Original-channel dry path lost high-frequency quality");
 }
 
 // Keep one processor running: a listener move must update the existing map,
