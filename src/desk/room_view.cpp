@@ -128,17 +128,28 @@ void Desk::roomPanel()
     canvas.line({cut,83},{cut,height-218},border);
     const float x = cut+25, end = width-28, w = end-x;
     const bool all = inspector == Room::allTab;
+    const bool adjust = inspector == Room::adjustTab;
     const bool speaker = inspector>=2 && inspector<=room.speakerCount+1;
     float left = x;
+    const float tabSize = w<360 ? 12.f : 13.f;
     auto tab = [&](int i,const wchar_t* label,float fraction) {
         const Rect r = box(left,73,w*fraction,39);
-        this->tab(r,{C::Inspector,i},label,i==inspector,112,inspectorTabs,6,w<310?13.f:14.f,false);
+        this->tab(r,{C::Inspector,i},label,i==inspector,112,inspectorTabs,6,tabSize,false);
         left = r.right;
     };
-    tab(0,L"Materials",.27f);
-    tab(Room::soundTab,L"Sound",.21f);
-    tab(1,L"Listener",.24f);
-    tab(speaker || all ? inspector : 2,L"Speakers",.28f);
+    tab(0,L"Materials",.22f);
+    tab(Room::soundTab,L"Sound",.16f);
+    tab(1,L"Listener",.19f);
+    tab(speaker || all ? inspector : 2,L"Speakers",.21f);
+    {
+        const Rect r = box(left,73,w*.22f,39);
+        const bool hot = zone(r,C::Inspector,Room::adjustTab);
+        const Color ink = adjust ? accent : hot ? white : muted;
+        canvas.text(L"Sound",box(r.left,r.top+1,r.right-r.left,18),10.5f,ink,adjust?600:450,1);
+        canvas.text(L"Adjustments",box(r.left,r.top+17,r.right-r.left,19),10.5f,ink,adjust?600:450,1);
+        if (adjust) underline(inspectorTabs,r.left+6,r.right-6,112);
+        left = r.right;
+    }
     canvas.line({x,115},{end,115},border);
     if (speaker || all) {
         const float slot = std::min(40.f,(w-108)/(room.speakerCount+1));
@@ -171,14 +182,16 @@ void Desk::roomPanel()
     }
     const bool directional = speaker && room.aim.width_deg[inspector-2]>0;
     const bool woofer = speaker && room.woofer(inspector-2);
-    const int rows = all ? 18 : speaker ? (woofer?8:10) : inspector==Room::soundTab ? 7+room.speakerCount : 5+room.speakerCount;
+    const int rows = adjust ? 16 : all ? 18 : speaker ? (woofer?8:10) : inspector==Room::soundTab ? 7+room.speakerCount : 5+room.speakerCount;
     const float start = speaker || all ? 152.f : 122.f;
     const float viewportBottom = height - 209;
     const float viewportHeight = std::max(1.f, viewportBottom - start);
+    const bool scrollable = all || adjust;
     const float row = all ? std::min(77.f, std::max(30.f, viewportHeight / rows))
-                          : std::min(77.f, viewportHeight / rows);
+                          : adjust ? std::min(44.f, std::max(32.f, viewportHeight / rows))
+                                   : std::min(77.f, viewportHeight / rows);
     const float contentHeight = rows * row;
-    if (all) {
+    if (scrollable) {
         roomScrollMax = std::max(0.f, contentHeight - viewportHeight);
         roomScroll = std::clamp(roomScroll, 0.f, roomScrollMax);
         roomScrollStep = row;
@@ -188,7 +201,7 @@ void Desk::roomPanel()
         roomScrollMax = 0;
         roomScrollBox = {};
     }
-    const float contentStart = start - (all ? roomScroll : 0.f);
+    const float contentStart = start - (scrollable ? roomScroll : 0.f);
     const auto middle = [&](int i){ return contentStart+(i+.5f)*row; };
     auto field = [&](int i, C id, const wchar_t* label, bool enabled = true) {
         const float y = middle(i);
@@ -251,6 +264,33 @@ void Desk::roomPanel()
                                               : L"No reflected path";
             canvas.text(text,box(x+80,y-15,w-80,30),14,soft,550,2);
         }
+    } else if (adjust) {
+        const float py = middle(0);
+        canvas.text(L"Presets",box(x,py-15,64,30),13,soft);
+        static constexpr const wchar_t* names[] = {L"Default",L"Dense",L"Critical",L"Live"};
+        const float presetLeft = x+64;
+        const float presetWidth = (end-presetLeft-12)/4;
+        for (int i=0;i<4;++i) {
+            const Rect r = box(presetLeft+i*(presetWidth+4),py-14,presetWidth,28);
+            const bool hot = zone(r,C::AdjustPreset,i);
+            if (hot) canvas.fill(r,raised,5);
+            canvas.text(names[i],r,11.5f,hot?white:soft,500,1);
+        }
+        section(1,L"Clarity");
+        field(2,C::Clarity,L"Clarity");
+        field(3,C::PreDelay,L"Pre-delay");
+        field(4,C::EarlyGain,L"Early refl.");
+        field(5,C::TailGain,L"Late tail");
+        field(6,C::HfDamping,L"HF damping");
+        field(7,C::TailDecay,L"Tail decay");
+        section(8,L"Dynamics");
+        field(9,C::WetDucking,L"Wet ducking");
+        field(10,C::PresenceDuck,L"Presence duck");
+        switchRow(box(x,middle(11)-row/2,w,row),{C::WetLimiter},L"Wet limiter",room.limiter,accent);
+        section(12,L"Image");
+        field(13,C::WetWidth,L"Wet width");
+        field(14,C::BassMono,L"Bass mono");
+        canvas.text(L"Speaker pattern & beam now shape reflections",box(x,middle(15)-15,w,30),12,muted);
     } else if (all) {
         section(0,L"All Speakers");
         switchRow(box(x,middle(1)-row/2,w,row),{C::AutoFace},L"Auto-face all speakers",room.autoFace,accent);
@@ -348,7 +388,7 @@ void Desk::roomPanel()
         }
     }
     });
-    if (all && roomScrollMax > 0) {
+    if (scrollable && roomScrollMax > 0) {
         const float trackX = end + 10, trackTop = start + 4, trackHeight = viewportHeight - 8;
         canvas.fill(box(trackX, trackTop, 3, trackHeight), border, 1.5f);
         const float thumbHeight = std::max(18.f, trackHeight * viewportHeight / contentHeight);

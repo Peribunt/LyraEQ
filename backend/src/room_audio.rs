@@ -255,6 +255,38 @@ fn design_pinna_kernel(level: i32, sample_rate: f64, cache: &mut HashMap<i32, Ke
     kernel
 }
 
+fn beam_pressure(aim_deg: f64, aim_pitch_deg: f64, beam_width_deg: f64, dx: f64, dy: f64, dz: f64) -> f64 {
+    if !(beam_width_deg > 0.0) {
+        return 1.0;
+    }
+    let distance = (dx * dx + dy * dy + dz * dz).sqrt();
+    if !(distance > 1e-12) {
+        return 1.0;
+    }
+    let aim = aim_deg.to_radians();
+    let pitch = aim_pitch_deg.to_radians();
+    let bx = aim.sin() * pitch.cos();
+    let by = -aim.cos() * pitch.cos();
+    let bz = pitch.sin();
+    let cosine = ((bx * dx + by * dy + bz * dz) / distance).clamp(-1.0, 1.0);
+    let half = beam_width_deg.clamp(0.0, 160.0).to_radians() * 0.5;
+    let edge = (0.5 + 0.5 * half.cos()).max(1e-6);
+    let exponent = (3.0f64 / 7.0).ln() / edge.ln();
+    0.125 + 0.875 * (0.5 + 0.5 * cosine).clamp(0.0, 1.0).powf(exponent)
+}
+
+fn design_damping_kernel(damping_db: f64, sample_rate: f64) -> Kernel {
+    if !(damping_db > 0.001) {
+        return delta_kernel();
+    }
+    let response_fn = |frequency: f64| {
+        let f = frequency.max(0.0);
+        let hf = (f * f) / (f * f + 2500.0 * 2500.0);
+        10.0f64.powf(-damping_db * hf / 20.0)
+    };
+    design_symmetric_kernel(response_fn, sample_rate, scaled_half(16, sample_rate), 128)
+}
+
 fn design_absorption_kernel(
     room: &RoomState,
     left_wall_bounces: i32,
@@ -504,7 +536,16 @@ fn synthesize_room_response_subset(
     if include_woofers {
         sources.extend(room.woofers.iter().cloned().map(|speaker| (speaker, true)));
     }
-    let metrics = compute_room_metrics(&room);
+    let mut metrics = compute_room_metrics(&room);
+    let decay_scale = clamp(finite_or(room.tail_decay_scale, 1.0), 0.5, 1.5);
+    let decay_exponents = [1.2, 1.15, 1.05, 1.0, 0.9, 0.8, 0.7];
+    for (index, band) in metrics.bands.iter_mut().enumerate() {
+        let exponent = decay_exponents.get(index).copied().unwrap_or(1.0);
+        let factor = decay_scale.powf(exponent);
+        band.rt60_sabine = clamp(band.rt60_sabine * factor, 0.02, 30.0);
+        band.rt60_eyring = clamp(band.rt60_eyring * factor, 0.02, 30.0);
+        band.decay_db_per_sec = 60.0 / band.rt60_sabine;
+    }
     let sound_speed = speed_of_sound(room.temperature_c);
     let sample_rate = options.sample_rate.clamp(MIN_SAMPLE_RATE, MAX_SAMPLE_RATE);
     let sr = sample_rate as f64;
@@ -568,6 +609,16 @@ fn synthesize_room_response_subset(
             10.0f64.powf(gain_db / 20.0) * polarity
         })
         .collect();
+    let clarity_amount = clamp(finite_or(room.clarity, 0.0), 0.0, 100.0) / 100.0;
+    let clarity_trim_db = -6.0 * clarity_amount;
+    let early_gain_linear = 10.0f64.powf(
+        (clamp(finite_or(room.early_gain_db, 0.0), -12.0, 6.0) + clarity_trim_db) / 20.0,
+    );
+    let tail_gain_linear = 10.0f64.powf(
+        (clamp(finite_or(room.tail_gain_db, 0.0), -12.0, 6.0) + clarity_trim_db) / 20.0,
+    );
+    let effective_damping_db = clamp(finite_or(room.hf_damping_db, 0.0), 0.0, 12.0) + 6.0 * clarity_amount;
+    let damping_kernel = design_damping_kernel(effective_damping_db, sr);
 
     for (speaker_index, (speaker, is_woofer)) in sources.iter().enumerate() {
         if !sources.is_empty() {
@@ -582,9 +633,13 @@ fn synthesize_room_response_subset(
             continue;
         }
         let source = [speaker.x, speaker.y, speaker.z];
+        let aim_deg = room.aim_degrees.get(speaker_index).copied().unwrap_or(0.0);
+        let aim_pitch = room.aim_pitch_deg.get(speaker_index).copied().unwrap_or(0.0);
+        let beam_width = room.beam_width_deg.get(speaker_index).copied().unwrap_or(0.0);
         for (ear_index, ear_position) in ear_positions_list.iter().enumerate() {
             let paths = enumerate_image_sources(&room, source, *ear_position, &enumerate_options);
             for path in paths {
+                let order = path.order.max(0);
                 let image_x = finite_or(path.x, source[0]);
                 let image_y = finite_or(path.y, source[1]);
                 let mut distance_m = if path.distance_m.is_finite() && path.distance_m > 0.0 {
@@ -606,10 +661,13 @@ fn synthesize_room_response_subset(
                 if !delay_ms.is_finite() || delay_ms < 0.0 {
                     continue;
                 }
-                if path.order > 0 && delay_ms / 1000.0 > max_time_sec + 1e-9 {
+                if order > 0 && delay_ms / 1000.0 > max_time_sec + 1e-9 {
                     continue;
                 }
-                let delay_samples = (delay_ms / 1000.0) * sr;
+                let mut delay_samples = (delay_ms / 1000.0) * sr;
+                if order > 0 {
+                    delay_samples += clamp(finite_or(room.pre_delay_ms, 0.0), 0.0, 60.0) / 1000.0 * sr;
+                }
                 if !delay_samples.is_finite() || delay_samples >= length_samples as f64 {
                     continue;
                 }
@@ -663,15 +721,28 @@ fn synthesize_room_response_subset(
                         sr,
                         &mut absorption_cache,
                     );
+                    let absorption_kernel = if order > 0 {
+                        convolve_kernels(&absorption_kernel, &damping_kernel)
+                    } else {
+                        absorption_kernel
+                    };
                     let head_kernel = design_head_kernel(shadow_level, sr, &mut head_cache);
                     let pinna_kernel = design_pinna_kernel(pinna_level, sr, &mut pinna_cache);
                     let combined = convolve_kernels(&convolve_kernels(&absorption_kernel, &head_kernel), &pinna_kernel);
                     combined_cache.insert(combined_key, combined.clone());
                     combined
                 };
-                let order = path.order.max(0);
-                let directivity = SPEAKER_REFLECTION_DIRECTIVITY.powi(order);
-                let base_gain = (speaker_gain * directivity) / distance_m.max(0.05);
+                let (beam_dx, beam_dy, beam_dz) = if order == 0 {
+                    (ear_position[0] - image_x, ear_position[1] - image_y, ear_position[2] - finite_or(path.z, source[2]))
+                } else {
+                    (image_x - ear_position[0], image_y - ear_position[1], finite_or(path.z, source[2]) - ear_position[2])
+                };
+                let pressure = beam_pressure(aim_deg, aim_pitch, beam_width, beam_dx, beam_dy, beam_dz);
+                let directivity = SPEAKER_REFLECTION_DIRECTIVITY.powi(order) * pressure;
+                let mut base_gain = (speaker_gain * directivity) / distance_m.max(0.05);
+                if order > 0 {
+                    base_gain *= early_gain_linear;
+                }
                 let n0 = delay_samples.floor() as usize;
                 let frac = delay_samples - n0 as f64;
                 let sinc_kernel = fractional_sinc_kernel(frac);
@@ -729,9 +800,9 @@ fn synthesize_room_response_subset(
             let mut scale = 0.0;
             if tail_energy > 0.0 && tail_energy.is_finite() {
                 scale = if early_energy > 0.0 && early_energy.is_finite() {
-                    ((TAIL_ENERGY_RATIO * early_energy) / tail_energy).sqrt()
+                    ((TAIL_ENERGY_RATIO * early_energy) / tail_energy).sqrt() * tail_gain_linear
                 } else if tail_peak > 0.0 {
-                    0.05 / tail_peak
+                    0.05 / tail_peak * tail_gain_linear
                 } else {
                     0.0
                 };

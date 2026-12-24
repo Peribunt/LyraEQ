@@ -331,7 +331,56 @@ pub struct RoomState {
     pub woofers: Vec<Speaker>,
     #[serde(default = "default_woofer_lowpass_hz")]
     pub woofer_lowpass_hz: f64,
+    #[serde(default)]
+    pub aim_degrees: Vec<f64>,
+    #[serde(default)]
+    pub aim_pitch_deg: Vec<f64>,
+    #[serde(default)]
+    pub beam_width_deg: Vec<f64>,
+    #[serde(default)]
+    pub pre_delay_ms: f64,
+    #[serde(default)]
+    pub early_gain_db: f64,
+    #[serde(default)]
+    pub tail_gain_db: f64,
+    #[serde(default)]
+    pub clarity: f64,
+    #[serde(default)]
+    pub hf_damping_db: f64,
+    #[serde(default = "default_tail_decay_scale")]
+    pub tail_decay_scale: f64,
+    #[serde(default = "default_wet_width")]
+    pub wet_width: f64,
+    #[serde(default)]
+    pub bass_mono_hz: f64,
+    #[serde(default)]
+    pub ducking_db: f64,
+    #[serde(default)]
+    pub presence_duck_db: f64,
+    #[serde(default)]
+    pub limiter: bool,
 }
+
+pub const MIN_PRE_DELAY_MS: f64 = 0.0;
+pub const MAX_PRE_DELAY_MS: f64 = 60.0;
+pub const MIN_EARLY_GAIN_DB: f64 = -12.0;
+pub const MAX_EARLY_GAIN_DB: f64 = 6.0;
+pub const MIN_TAIL_GAIN_DB: f64 = -12.0;
+pub const MAX_TAIL_GAIN_DB: f64 = 6.0;
+pub const MIN_CLARITY: f64 = 0.0;
+pub const MAX_CLARITY: f64 = 100.0;
+pub const MIN_HF_DAMPING_DB: f64 = 0.0;
+pub const MAX_HF_DAMPING_DB: f64 = 12.0;
+pub const MIN_TAIL_DECAY_SCALE: f64 = 0.5;
+pub const MAX_TAIL_DECAY_SCALE: f64 = 1.5;
+pub const MIN_WET_WIDTH: f64 = 0.0;
+pub const MAX_WET_WIDTH: f64 = 1.5;
+pub const MIN_BASS_MONO_HZ: f64 = 0.0;
+pub const MAX_BASS_MONO_HZ: f64 = 200.0;
+pub const MIN_DUCKING_DB: f64 = 0.0;
+pub const MAX_DUCKING_DB: f64 = 9.0;
+pub const MIN_PRESENCE_DUCK_DB: f64 = 0.0;
+pub const MAX_PRESENCE_DUCK_DB: f64 = 9.0;
 
 pub const MAX_WOOFERS: usize = 4;
 pub const MIN_WOOFER_LOWPASS_HZ: f64 = 40.0;
@@ -339,6 +388,14 @@ pub const MAX_WOOFER_LOWPASS_HZ: f64 = 200.0;
 
 fn default_woofer_lowpass_hz() -> f64 {
     80.0
+}
+
+fn default_tail_decay_scale() -> f64 {
+    1.0
+}
+
+fn default_wet_width() -> f64 {
+    1.0
 }
 
 /// Display label for a room source: main speakers are A and B; movable
@@ -383,6 +440,20 @@ impl Default for RoomState {
             ],
             woofers: Vec::new(),
             woofer_lowpass_hz: default_woofer_lowpass_hz(),
+            aim_degrees: Vec::new(),
+            aim_pitch_deg: Vec::new(),
+            beam_width_deg: Vec::new(),
+            pre_delay_ms: 0.0,
+            early_gain_db: 0.0,
+            tail_gain_db: 0.0,
+            clarity: 0.0,
+            hf_damping_db: 0.0,
+            tail_decay_scale: 1.0,
+            wet_width: 1.0,
+            bass_mono_hz: 0.0,
+            ducking_db: 0.0,
+            presence_duck_db: 0.0,
+            limiter: false,
         }
     }
 }
@@ -515,6 +586,55 @@ pub fn normalize_room_value(raw: &Value) -> RoomState {
         MAX_WOOFER_LOWPASS_HZ,
         default_woofer_lowpass_hz(),
     );
+    let pre_delay_ms = clamp_value(value_f64(source.get("preDelayMs"), 0.0), MIN_PRE_DELAY_MS, MAX_PRE_DELAY_MS, 0.0);
+    let early_gain_db = clamp_value(value_f64(source.get("earlyGainDb"), 0.0), MIN_EARLY_GAIN_DB, MAX_EARLY_GAIN_DB, 0.0);
+    let tail_gain_db = clamp_value(value_f64(source.get("tailGainDb"), 0.0), MIN_TAIL_GAIN_DB, MAX_TAIL_GAIN_DB, 0.0);
+    let clarity = clamp_value(value_f64(source.get("clarity"), 0.0), MIN_CLARITY, MAX_CLARITY, 0.0);
+    let hf_damping_db = clamp_value(value_f64(source.get("hfDampingDb"), 0.0), MIN_HF_DAMPING_DB, MAX_HF_DAMPING_DB, 0.0);
+    let tail_decay_scale = clamp_value(value_f64(source.get("tailDecayScale"), 1.0), MIN_TAIL_DECAY_SCALE, MAX_TAIL_DECAY_SCALE, 1.0);
+    let wet_width = clamp_value(value_f64(source.get("wetWidth"), 1.0), MIN_WET_WIDTH, MAX_WET_WIDTH, 1.0);
+    let bass_mono_hz = clamp_value(value_f64(source.get("bassMonoHz"), 0.0), MIN_BASS_MONO_HZ, MAX_BASS_MONO_HZ, 0.0);
+    let ducking_db = clamp_value(value_f64(source.get("duckingDb"), 0.0), MIN_DUCKING_DB, MAX_DUCKING_DB, 0.0);
+    let presence_duck_db = clamp_value(value_f64(source.get("presenceDuckDb"), 0.0), MIN_PRESENCE_DUCK_DB, MAX_PRESENCE_DUCK_DB, 0.0);
+    let limiter = source.get("limiter").and_then(|value| value.as_bool()).unwrap_or(false);
+    let total_sources = speakers.len() + woofers.len();
+    let raw_aim = source.get("aimDegrees").and_then(|value| value.as_array());
+    let raw_pitch = source.get("aimPitchDeg").and_then(|value| value.as_array());
+    let raw_beam = source.get("beamWidthDeg").and_then(|value| value.as_array());
+    let default_aim = |speaker: &Speaker| -> (f64, f64) {
+        let dx = listener.x - speaker.x;
+        let dy = speaker.y - listener.y;
+        let horizontal = (dx * dx + dy * dy).sqrt();
+        let degrees = if horizontal > 1e-9 { dx.atan2(dy).to_degrees() } else { 0.0 };
+        let pitch = if horizontal > 1e-9 || (EAR_HEIGHT_M - speaker.z).abs() > 1e-9 {
+            (EAR_HEIGHT_M - speaker.z).atan2(horizontal).to_degrees()
+        } else {
+            0.0
+        };
+        (degrees, pitch)
+    };
+    let sources: Vec<&Speaker> = speakers.iter().chain(woofers.iter()).collect();
+    let mut aim_degrees = Vec::with_capacity(total_sources);
+    let mut aim_pitch_deg = Vec::with_capacity(total_sources);
+    let mut beam_width_deg = Vec::with_capacity(total_sources);
+    for (index, speaker) in sources.iter().enumerate() {
+        let (default_degrees, default_pitch) = default_aim(speaker);
+        let degrees = raw_aim
+            .and_then(|values| values.get(index))
+            .map(|value| value_f64(Some(value), default_degrees))
+            .unwrap_or(default_degrees);
+        let pitch = raw_pitch
+            .and_then(|values| values.get(index))
+            .map(|value| value_f64(Some(value), default_pitch))
+            .unwrap_or(default_pitch);
+        let beam = raw_beam
+            .and_then(|values| values.get(index))
+            .map(|value| value_f64(Some(value), 0.0))
+            .unwrap_or(0.0);
+        aim_degrees.push(clean_zero(clamp_value(degrees, -360.0, 360.0, default_degrees)));
+        aim_pitch_deg.push(clean_zero(clamp_value(pitch, -90.0, 90.0, default_pitch)));
+        beam_width_deg.push(if beam <= 0.0 { 0.0 } else { clamp_value(beam, 30.0, 160.0, 0.0) });
+    }
     let _ = default_speakers;
     RoomState {
         version: 1,
@@ -535,6 +655,20 @@ pub fn normalize_room_value(raw: &Value) -> RoomState {
         speakers,
         woofers,
         woofer_lowpass_hz,
+        aim_degrees,
+        aim_pitch_deg,
+        beam_width_deg,
+        pre_delay_ms,
+        early_gain_db,
+        tail_gain_db,
+        clarity,
+        hf_damping_db,
+        tail_decay_scale,
+        wet_width,
+        bass_mono_hz,
+        ducking_db,
+        presence_duck_db,
+        limiter,
     }
 }
 
@@ -1025,6 +1159,50 @@ mod tests {
         assert_eq!(UnitSystem::parse("imperial"), UnitSystem::Imperial);
         assert_eq!(UnitSystem::parse("metric"), UnitSystem::Metric);
         assert_eq!(UnitSystem::parse("unknown"), UnitSystem::Metric);
+    }
+
+    #[test]
+    fn sound_adjustments_and_speaker_aim_are_normalized() {
+        let raw = serde_json::json!({
+            "preDelayMs": 999,
+            "earlyGainDb": -99,
+            "tailGainDb": 99,
+            "clarity": 150,
+            "hfDampingDb": -4,
+            "tailDecayScale": 0.1,
+            "wetWidth": 4,
+            "bassMonoHz": 999,
+            "duckingDb": 99,
+            "presenceDuckDb": 99,
+            "limiter": true,
+            "aimDegrees": [90, 999],
+            "aimPitchDeg": [999, -999],
+            "beamWidthDeg": [10, 999]
+        });
+        let room = normalize_room_value(&raw);
+        assert_eq!(room.pre_delay_ms, MAX_PRE_DELAY_MS);
+        assert_eq!(room.early_gain_db, MIN_EARLY_GAIN_DB);
+        assert_eq!(room.tail_gain_db, MAX_TAIL_GAIN_DB);
+        assert_eq!(room.clarity, MAX_CLARITY);
+        assert_eq!(room.hf_damping_db, MIN_HF_DAMPING_DB);
+        assert_eq!(room.tail_decay_scale, MIN_TAIL_DECAY_SCALE);
+        assert_eq!(room.wet_width, MAX_WET_WIDTH);
+        assert_eq!(room.bass_mono_hz, MAX_BASS_MONO_HZ);
+        assert_eq!(room.ducking_db, MAX_DUCKING_DB);
+        assert_eq!(room.presence_duck_db, MAX_PRESENCE_DUCK_DB);
+        assert!(room.limiter);
+        assert_eq!(room.aim_degrees.len(), 2);
+        assert_eq!(room.aim_degrees[0], 90.0);
+        assert_eq!(room.aim_degrees[1], 360.0);
+        assert_eq!(room.aim_pitch_deg[0], 90.0);
+        assert_eq!(room.aim_pitch_deg[1], -90.0);
+        assert_eq!(room.beam_width_deg[0], 30.0);
+        assert_eq!(room.beam_width_deg[1], 160.0);
+        let round_trip = RoomState::from_json_str(&room.to_json_pretty());
+        assert_eq!(round_trip.pre_delay_ms, room.pre_delay_ms);
+        assert_eq!(round_trip.tail_decay_scale, room.tail_decay_scale);
+        assert_eq!(round_trip.beam_width_deg, room.beam_width_deg);
+        assert!(round_trip.limiter);
     }
 
     #[test]

@@ -643,7 +643,8 @@ void Desk::correctionAction(int index)
             if (index==AddSub) room.addSpeaker(true);
             else if (index==RemoveSub) room.removeSpeaker(room.speakerCount-1);
             else setValue(Control::Lowpass,room.wooferLowpassHz+(index==LowerCutoff?-5:5));
-            if (inspector!=Room::soundTab) inspector=std::min(inspector,room.speakerCount+1);
+            if (inspector!=Room::soundTab && inspector!=Room::adjustTab)
+                inspector=std::min(inspector,room.speakerCount+1);
             commit(true);
             s.setRoom(room);
             s.previewAt = GetTickCount64()+350;

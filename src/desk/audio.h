@@ -14,6 +14,17 @@ struct SoundRoom : LyraRoom {
     float originalDb = -6;
     float preampDb = 0;
     bool bypassEq = false;
+    float preDelayMs = 0;
+    float earlyGainDb = 0;
+    float tailGainDb = 0;
+    float clarity = 0;
+    float hfDampingDb = 0;
+    float tailDecayScale = 1;
+    float wetWidth = 1;
+    float bassMonoHz = 0;
+    float duckingDb = 0;
+    float presenceDuckDb = 0;
+    bool limiter = false;
     std::array<bool,LYRA_MAX_SPEAKERS> autoGain{};
 
     void copySource(int dest,const SoundRoom& from,int src)

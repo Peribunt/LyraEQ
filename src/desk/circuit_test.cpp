@@ -346,6 +346,61 @@ void checkProfiles(const fs::path& dir,const Endpoint& a,const Endpoint& b,const
             "Cleared correction remained active on a profile");
 }
 
+void checkSoundAdjustments(Circuit& circuit,const fs::path& data,const Endpoint& output,const Equalizer& eq)
+{
+    SoundRoom room{};
+    lyra_room_defaults(&room);
+    room.order = 1;
+    room.max_time_ms = 500;
+    room.mix = 1;
+    room.original = false;
+    room.preampDb = 0;
+    room.speakerCount = 1;
+    room.speakers[0] = {2,2,1.2f,0,1};
+    room.listener_x = 1;
+    room.listener_y = 2;
+    for (int face=0;face<LYRA_SURFACES;++face) room.material[face] = LYRA_CONCRETE;
+    const auto build = [&] { return circuit.build(data,{output},eq,false,&room); };
+    auto earlyEnergy = [&](const std::string& config) {
+        auto filter = roomFilter(config);
+        filter->initialize(48000,256,{L"L",L"R"});
+        std::array<float,256> left{},right{};
+        float* channels[]{left.data(),right.data()};
+        double energy = 0.0;
+        for (int block=0;block<4;++block) {
+            left.fill(0);
+            right.fill(0);
+            if (!block) left[0] = right[0] = .1f;
+            filter->process(channels,channels,256);
+            for (int i=0;i<256;++i)
+                if (block*256+i >= 300) energy += left[i]*left[i] + right[i]*right[i];
+        }
+        return energy;
+    };
+    const double immediate = earlyEnergy(build());
+    room.preDelayMs = 40;
+    const double delayed = earlyEnergy(build());
+    require(delayed < immediate*.7, "Pre-delay did not move reflections behind the direct sound");
+    room.preDelayMs = 0;
+    room.order = 0;
+    room.limiter = true;
+    auto limited = roomFilter(build());
+    limited->initialize(48000,256,{L"L",L"R"});
+    float peak = 0.0f;
+    for (int block=0;block<40;++block) {
+        std::array<float,256> left{},right{};
+        for (int i=0;i<256;++i) {
+            const float sample = 1.5f*std::sin(2.0f*3.14159265f*1000.0f*(block*256+i)/48000.0f);
+            left[i] = right[i] = sample;
+        }
+        float* channels[]{left.data(),right.data()};
+        limited->process(channels,channels,256);
+        if (block >= 30)
+            for (int i=0;i<256;++i) peak = std::max(peak,std::max(std::abs(left[i]),std::abs(right[i])));
+    }
+    require(peak < 1.05f, "Wet limiter did not bound the room output");
+}
+
 // Keep one processor running: a listener move must update the existing map,
 // not just change the impulse produced after reloading the filter.
 void checkListenerMotion(Circuit& circuit,const fs::path& data,const Endpoint& output,const Equalizer& eq)
@@ -655,6 +710,10 @@ void run()
         require(SetEnvironmentVariableW(L"PUBLIC",dir.c_str()),"Cannot restore isolated publisher");
     }
     checkProfiles(dir,a,b,noFront,eq,room);
+    {
+        Circuit adjustmentCircuit;
+        checkSoundAdjustments(adjustmentCircuit,dir,a,eq);
+    }
     const std::string legacy = "Preamp: -12 dB\r\n";
     const auto file = dir/L"config.txt";
     live::writeAtomic(file,legacy);

@@ -126,7 +126,21 @@ struct ROOM_PARAMS_SHARED
 	ROOM_SPEAKER_SHARED ExtraSpeaker[ROOM_EXTRA_SPEAKERS];
 	volatile LONG ExtraSpeakerCount;
 	volatile FLOAT WooferLowpassHz;
-	volatile LONG Reserved[41];
+	volatile FLOAT PreDelayMs;
+	volatile FLOAT EarlyGainDb;
+	volatile FLOAT TailGainDb;
+	volatile FLOAT Clarity;
+	volatile FLOAT HfDampingDb;
+	volatile FLOAT TailDecayScale;
+	volatile FLOAT WetWidth;
+	volatile FLOAT BassMonoHz;
+	volatile FLOAT DuckingDb;
+	volatile FLOAT PresenceDuckDb;
+	volatile LONG Limiter;
+	volatile FLOAT SpeakerAimDeg[ROOM_SPEAKERS];
+	volatile FLOAT SpeakerAimPitchDeg[ROOM_SPEAKERS];
+	volatile FLOAT SpeakerBeamWidthDeg[ROOM_SPEAKERS];
+	volatile LONG Reserved[12];
 };
 
 static_assert(sizeof(ROOM_SPEAKER_SHARED) == 20, "room speaker shared layout mismatch");
@@ -142,7 +156,21 @@ static_assert(offsetof(ROOM_PARAMS_SHARED, BackWallAbsorption) == 232, "room par
 static_assert(offsetof(ROOM_PARAMS_SHARED, ExtraSpeaker) == 260, "room params extra speaker offset mismatch");
 static_assert(offsetof(ROOM_PARAMS_SHARED, ExtraSpeakerCount) == 340, "room params extra speaker count offset mismatch");
 static_assert(offsetof(ROOM_PARAMS_SHARED, WooferLowpassHz) == 344, "room params woofer lowpass offset mismatch");
-static_assert(offsetof(ROOM_PARAMS_SHARED, Reserved) == 348, "room params reserved offset mismatch");
+static_assert(offsetof(ROOM_PARAMS_SHARED, PreDelayMs) == 348, "room params pre-delay offset mismatch");
+static_assert(offsetof(ROOM_PARAMS_SHARED, EarlyGainDb) == 352, "room params early gain offset mismatch");
+static_assert(offsetof(ROOM_PARAMS_SHARED, TailGainDb) == 356, "room params tail gain offset mismatch");
+static_assert(offsetof(ROOM_PARAMS_SHARED, Clarity) == 360, "room params clarity offset mismatch");
+static_assert(offsetof(ROOM_PARAMS_SHARED, HfDampingDb) == 364, "room params HF damping offset mismatch");
+static_assert(offsetof(ROOM_PARAMS_SHARED, TailDecayScale) == 368, "room params tail decay offset mismatch");
+static_assert(offsetof(ROOM_PARAMS_SHARED, WetWidth) == 372, "room params wet width offset mismatch");
+static_assert(offsetof(ROOM_PARAMS_SHARED, BassMonoHz) == 376, "room params bass mono offset mismatch");
+static_assert(offsetof(ROOM_PARAMS_SHARED, DuckingDb) == 380, "room params ducking offset mismatch");
+static_assert(offsetof(ROOM_PARAMS_SHARED, PresenceDuckDb) == 384, "room params presence ducking offset mismatch");
+static_assert(offsetof(ROOM_PARAMS_SHARED, Limiter) == 388, "room params limiter offset mismatch");
+static_assert(offsetof(ROOM_PARAMS_SHARED, SpeakerAimDeg) == 392, "room params speaker aim offset mismatch");
+static_assert(offsetof(ROOM_PARAMS_SHARED, SpeakerAimPitchDeg) == 416, "room params speaker pitch offset mismatch");
+static_assert(offsetof(ROOM_PARAMS_SHARED, SpeakerBeamWidthDeg) == 440, "room params speaker beam offset mismatch");
+static_assert(offsetof(ROOM_PARAMS_SHARED, Reserved) == 464, "room params reserved offset mismatch");
 
 namespace
 {
@@ -207,6 +235,20 @@ namespace
 		double floorAbsorption[ROOM_BAND_COUNT];
 		double ceilingAbsorption[ROOM_BAND_COUNT];
 		double roomPreampDb;
+		double preDelayMs;
+		double earlyGainDb;
+		double tailGainDb;
+		double clarity;
+		double hfDampingDb;
+		double tailDecayScale;
+		double wetWidth;
+		double bassMonoHz;
+		double duckingDb;
+		double presenceDuckDb;
+		bool limiter;
+		double speakerAimDeg[ROOM_SPEAKERS];
+		double speakerAimPitchDeg[ROOM_SPEAKERS];
+		double speakerBeamWidthDeg[ROOM_SPEAKERS];
 	};
 
 	static RoomParams defaultRoomParams()
@@ -253,6 +295,17 @@ namespace
 			params.ceilingAbsorption[i] = 0.1;
 		}
 		params.roomPreampDb = 0.0;
+		params.preDelayMs = 0.0;
+		params.earlyGainDb = 0.0;
+		params.tailGainDb = 0.0;
+		params.clarity = 0.0;
+		params.hfDampingDb = 0.0;
+		params.tailDecayScale = 1.0;
+		params.wetWidth = 1.0;
+		params.bassMonoHz = 0.0;
+		params.duckingDb = 0.0;
+		params.presenceDuckDb = 0.0;
+		params.limiter = false;
 		return params;
 	}
 
@@ -554,6 +607,10 @@ namespace
 			absorptionBand[band] = absorption;
 			rt60SabineBand[band] = sabineNumerator / (soundSpeed * surfaceArea * absorption);
 		}
+		static const double decayExponent[ROOM_BAND_COUNT] = { 1.2, 1.15, 1.05, 1.0, 0.9, 0.8, 0.7 };
+		const double decayScale = clampDouble(params.tailDecayScale, 0.5, 1.5);
+		for (int band = 0; band < ROOM_BAND_COUNT; band++)
+			rt60SabineBand[band] *= pow(decayScale, decayExponent[band]);
 
 		const double maxTimeSec = clampDouble(params.maxReflectionTimeMs * 0.001, 0.001, 3.0);
 		double maxRtDuration = 0.3;
@@ -703,6 +760,25 @@ namespace
 			snapshot.ceilingAbsorption[band] = loss(LYRA_CEILING, sharedHeader->CeilingAbsorption, 0.1f);
 		}
 		snapshot.roomPreampDb = clampDouble(finiteFloat(sharedHeader->RoomPreampDb, 0.0f), -60.0, 0.0);
+		snapshot.preDelayMs = clampDouble(finiteFloat(sharedHeader->PreDelayMs, 0.0f), 0.0, 60.0);
+		snapshot.earlyGainDb = clampDouble(finiteFloat(sharedHeader->EarlyGainDb, 0.0f), -12.0, 6.0);
+		snapshot.tailGainDb = clampDouble(finiteFloat(sharedHeader->TailGainDb, 0.0f), -12.0, 6.0);
+		snapshot.clarity = clampDouble(finiteFloat(sharedHeader->Clarity, 0.0f), 0.0, 100.0);
+		snapshot.hfDampingDb = clampDouble(finiteFloat(sharedHeader->HfDampingDb, 0.0f), 0.0, 12.0);
+		snapshot.tailDecayScale = clampDouble(finiteFloat(sharedHeader->TailDecayScale, 1.0f), 0.5, 1.5);
+		snapshot.wetWidth = clampDouble(finiteFloat(sharedHeader->WetWidth, 1.0f), 0.0, 1.5);
+		snapshot.bassMonoHz = clampDouble(finiteFloat(sharedHeader->BassMonoHz, 0.0f), 0.0, 200.0);
+		snapshot.duckingDb = clampDouble(finiteFloat(sharedHeader->DuckingDb, 0.0f), 0.0, 9.0);
+		snapshot.presenceDuckDb = clampDouble(finiteFloat(sharedHeader->PresenceDuckDb, 0.0f), 0.0, 9.0);
+		snapshot.limiter = sharedHeader->Limiter != 0;
+		for (int speaker = 0; speaker < ROOM_SPEAKERS; speaker++)
+		{
+			snapshot.speakerAimDeg[speaker] = clampDouble(finiteFloat(sharedHeader->SpeakerAimDeg[speaker], 0.0f), -360.0, 360.0);
+			snapshot.speakerAimPitchDeg[speaker] = clampDouble(finiteFloat(sharedHeader->SpeakerAimPitchDeg[speaker], 0.0f), -90.0, 90.0);
+			snapshot.speakerBeamWidthDeg[speaker] = clampDouble(finiteFloat(sharedHeader->SpeakerBeamWidthDeg[speaker], 0.0f), 0.0, 160.0);
+			if (snapshot.speakerBeamWidthDeg[speaker] > 0.0 && snapshot.speakerBeamWidthDeg[speaker] < 30.0)
+				snapshot.speakerBeamWidthDeg[speaker] = 30.0;
+		}
 	}
 }
 
@@ -825,6 +901,26 @@ struct DynamicConvolutionFilter::Engine
 	float wooferTailZ1[2];
 	float wooferTailZ2[2];
 
+	float tailDampLp;
+	float tailDampZ[2];
+	std::vector<float> tailDelayLeft;
+	std::vector<float> tailDelayRight;
+	unsigned tailDelayMask;
+	unsigned tailDelayWrite;
+	float bassMonoCoeff;
+	float bassMonoState;
+	float transientLp;
+	float transientFast;
+	float transientSlow;
+	float duckGain;
+	float presenceDryLp1;
+	float presenceDryLp5;
+	float presenceFast;
+	float presenceGain;
+	float presenceWetLp1[2];
+	float presenceWetLp5[2];
+	float limiterGain;
+
 	float roomFade;
 	float fadeStep;
 };
@@ -842,11 +938,17 @@ DynamicConvolutionFilter::Engine::Engine(float sampleRateInput, unsigned maxFram
 	  headHalf(0), pinnaHalf(0),
 	  dryDelayStart(0.0f), dryDelayEnd(0.0f),
 	  wooferLpB0(1.0f), wooferLpB1(0.0f), wooferLpB2(0.0f), wooferLpA1(0.0f), wooferLpA2(0.0f),
-	  roomFade(0.0f), fadeStep(0.0f)
+	  tailDampLp(0.0f), tailDelayMask(0), tailDelayWrite(0), bassMonoCoeff(0.0f), bassMonoState(0.0f),
+	  transientLp(0.0f), transientFast(0.0f), transientSlow(0.0f), duckGain(1.0f),
+	  presenceDryLp1(0.0f), presenceDryLp5(0.0f), presenceFast(0.0f), presenceGain(1.0f),
+	  limiterGain(1.0f), roomFade(0.0f), fadeStep(0.0f)
 {
 	targetParams = defaultRoomParams();
 	smoothParams = targetParams;
 
+	memset(tailDampZ, 0, sizeof(tailDampZ));
+	memset(presenceWetLp1, 0, sizeof(presenceWetLp1));
+	memset(presenceWetLp5, 0, sizeof(presenceWetLp5));
 	memset(wooferEarlyZ1, 0, sizeof(wooferEarlyZ1));
 	memset(wooferEarlyZ2, 0, sizeof(wooferEarlyZ2));
 	memset(wooferTailZ1, 0, sizeof(wooferTailZ1));
@@ -1136,6 +1238,13 @@ DynamicConvolutionFilter::Engine::Engine(float sampleRateInput, unsigned maxFram
 	tailCurrentRight.assign(maxFrameCount, 0.0f);
 	tailNextLeft.assign(maxFrameCount, 0.0f);
 	tailNextRight.assign(maxFrameCount, 0.0f);
+	unsigned delayCapacity = 1;
+	const unsigned requiredDelay = (unsigned)ceil((double)sampleRate * 0.08) + 4;
+	while (delayCapacity < requiredDelay)
+		delayCapacity <<= 1;
+	tailDelayMask = delayCapacity - 1;
+	tailDelayLeft.assign(delayCapacity, 0.0f);
+	tailDelayRight.assign(delayCapacity, 0.0f);
 
 	fftwf_make_planner_thread_safe();
 	memset(&builtTailParams, 0, sizeof(builtTailParams));
@@ -1242,7 +1351,8 @@ static bool tailShapeMatches(const RoomParams& a, const RoomParams& b)
 	if (a.speakerCount != b.speakerCount)
 		return false;
 	if (fabs(a.width - b.width) > 1e-4 || fabs(a.depth - b.depth) > 1e-4 || fabs(a.height - b.height) > 1e-4
-		|| fabs(a.temperatureC - b.temperatureC) > 1e-3 || fabs(a.maxReflectionTimeMs - b.maxReflectionTimeMs) > 1e-3)
+		|| fabs(a.temperatureC - b.temperatureC) > 1e-3 || fabs(a.maxReflectionTimeMs - b.maxReflectionTimeMs) > 1e-3
+		|| fabs(a.tailDecayScale - b.tailDecayScale) > 1e-4)
 		return false;
 	for (int wall = 0; wall < 4; wall++)
 	{
@@ -1614,6 +1724,25 @@ void DynamicConvolutionFilter::Engine::updateControl(unsigned chunkFrames, bool 
 		smooth.maxReflectionTimeMs += (target.maxReflectionTimeMs - smooth.maxReflectionTimeMs) * geometryAlpha;
 		smooth.roomPreampDb += (target.roomPreampDb - smooth.roomPreampDb) * geometryAlpha;
 		smooth.wooferLowpassHz += (target.wooferLowpassHz - smooth.wooferLowpassHz) * geometryAlpha;
+		smooth.preDelayMs += (target.preDelayMs - smooth.preDelayMs) * pathAlpha;
+		smooth.earlyGainDb += (target.earlyGainDb - smooth.earlyGainDb) * pathAlpha;
+		smooth.tailGainDb += (target.tailGainDb - smooth.tailGainDb) * pathAlpha;
+		smooth.clarity += (target.clarity - smooth.clarity) * pathAlpha;
+		smooth.hfDampingDb += (target.hfDampingDb - smooth.hfDampingDb) * pathAlpha;
+		smooth.tailDecayScale += (target.tailDecayScale - smooth.tailDecayScale) * pathAlpha;
+		smooth.wetWidth += (target.wetWidth - smooth.wetWidth) * pathAlpha;
+		smooth.bassMonoHz += (target.bassMonoHz - smooth.bassMonoHz) * pathAlpha;
+		smooth.duckingDb += (target.duckingDb - smooth.duckingDb) * pathAlpha;
+		smooth.presenceDuckDb += (target.presenceDuckDb - smooth.presenceDuckDb) * pathAlpha;
+		for (int speaker = 0; speaker < ROOM_SPEAKERS; speaker++)
+		{
+			double aimDelta = target.speakerAimDeg[speaker] - smooth.speakerAimDeg[speaker];
+			while (aimDelta > 180.0) aimDelta -= 360.0;
+			while (aimDelta < -180.0) aimDelta += 360.0;
+			smooth.speakerAimDeg[speaker] += aimDelta * geometryAlpha;
+			smooth.speakerAimPitchDeg[speaker] += (target.speakerAimPitchDeg[speaker] - smooth.speakerAimPitchDeg[speaker]) * geometryAlpha;
+			smooth.speakerBeamWidthDeg[speaker] += (target.speakerBeamWidthDeg[speaker] - smooth.speakerBeamWidthDeg[speaker]) * geometryAlpha;
+		}
 		smooth.listenerX += (target.listenerX - smooth.listenerX) * geometryAlpha;
 		smooth.listenerY += (target.listenerY - smooth.listenerY) * geometryAlpha;
 		double facingDelta = target.listenerFacingDeg - smooth.listenerFacingDeg;
@@ -1649,7 +1778,19 @@ void DynamicConvolutionFilter::Engine::updateControl(unsigned chunkFrames, bool 
 			smooth.ceilingAbsorption[band] += (target.ceilingAbsorption[band] - smooth.ceilingAbsorption[band]) * geometryAlpha;
 		}
 	}
+	smooth.limiter = target.limiter;
 	updateWooferLowpassCoefficients();
+
+	const double clarityAmount = clampDouble(smooth.clarity, 0.0, 100.0) / 100.0;
+	const double clarityTrimDb = -6.0 * clarityAmount;
+	const double earlyGainLinear = pow(10.0, (clampDouble(smooth.earlyGainDb, -12.0, 6.0) + clarityTrimDb) / 20.0);
+	const double tailGainLinear = pow(10.0, (clampDouble(smooth.tailGainDb, -12.0, 6.0) + clarityTrimDb) / 20.0);
+	const double effectiveDampingDb = clampDouble(smooth.hfDampingDb, 0.0, 12.0) + 6.0 * clarityAmount;
+	const double dampingRatio = pow(10.0, -effectiveDampingDb / 20.0);
+	const double preDelaySamples = clampDouble(smooth.preDelayMs, 0.0, 60.0) * 0.001 * (double)sampleRate;
+	tailDampLp = lowpassCoefficientForRatio(lowpassTable, dampingRatio);
+	const double bassMono = clampDouble(smooth.bassMonoHz, 0.0, 200.0);
+	bassMonoCoeff = bassMono > 0.0 ? (float)exp(-2.0 * ROOM_PI * bassMono / (double)sampleRate) : 0.0f;
 
 	bool kernelsNeedUpdate = !materialKernelsValid;
 	if (!kernelsNeedUpdate)
@@ -1716,6 +1857,30 @@ void DynamicConvolutionFilter::Engine::updateControl(unsigned chunkFrames, bool 
 		if (centerDistance < nearestCenterDistance)
 			nearestCenterDistance = centerDistance;
 
+		const double aimRadians = smooth.speakerAimDeg[speaker] * ROOM_PI / 180.0;
+		const double aimPitch = smooth.speakerAimPitchDeg[speaker] * ROOM_PI / 180.0;
+		const double beamX = sin(aimRadians) * cos(aimPitch);
+		const double beamY = -cos(aimRadians) * cos(aimPitch);
+		const double beamZ = sin(aimPitch);
+		const double beamWidth = clampDouble(smooth.speakerBeamWidthDeg[speaker], 0.0, 160.0);
+		double beamExponent = 0.0;
+		if (beamWidth > 0.0)
+		{
+			const double halfBeam = beamWidth * ROOM_PI / 180.0 * 0.5;
+			const double edge = max(1e-6, 0.5 + 0.5 * cos(halfBeam));
+			beamExponent = log(3.0 / 7.0) / log(edge);
+		}
+		auto beamGain = [&](double dx, double dy, double dz) -> double
+		{
+			if (beamExponent == 0.0)
+				return 1.0;
+			const double distance = sqrt(dx * dx + dy * dy + dz * dz);
+			if (!(distance > 1e-12))
+				return 1.0;
+			const double cosine = clampDouble((beamX * dx + beamY * dy + beamZ * dz) / distance, -1.0, 1.0);
+			return 0.125 + 0.875 * pow(clampDouble(0.5 + 0.5 * cosine, 0.0, 1.0), beamExponent);
+		};
+
 		for (int ear = 0; ear < ROOM_EARS; ear++)
 		{
 			double directFrontnessTarget = 0.0;
@@ -1746,8 +1911,10 @@ void DynamicConvolutionFilter::Engine::updateControl(unsigned chunkFrames, bool 
 						distance = 0.05;
 					const double delaySec = distance / soundSpeed;
 					const double delaySamples = delaySec * (double)sampleRate;
-					desiredDelay = delaySamples;
+					desiredDelay = delaySamples + (cell.order > 0 ? preDelaySamples : 0.0);
 					if (delaySamples > (double)(historyCapacity - 8))
+						desiredDelay = (double)(historyCapacity - 8);
+					if (desiredDelay > (double)(historyCapacity - 8))
 						desiredDelay = (double)(historyCapacity - 8);
 
 					if (!(cell.order > 0 && delaySec > maxTimeSec) && delaySamples < (double)(historyCapacity - 8))
@@ -1774,11 +1941,14 @@ void DynamicConvolutionFilter::Engine::updateControl(unsigned chunkFrames, bool 
 
 						const double distanceGain = acoustics::directGain(distance);
 						const double spread = cell.order == 0 ? 1.0 : pow(SPEAKER_DIRECTIVITY, (double)cell.order);
+						const double pressure = cell.order == 0
+							? beamGain(earX[ear] - sourceX, earY[ear] - sourceY, earZ - sourceZ)
+							: beamGain(imageX - earX[ear], imageY - earY[ear], imageZ - earZ);
 						if (cell.order == 0)
-							desiredGain = speakerGain * distanceGain;
+							desiredGain = speakerGain * distanceGain * pressure;
 						else
-							desiredGain = speakerGain * spread * distanceGain * headScalar;
-						const double hfRatio = clampDouble(headHf, 0.02, 1.0);
+							desiredGain = speakerGain * spread * distanceGain * headScalar * pressure * earlyGainLinear;
+						const double hfRatio = clampDouble(cell.order == 0 ? headHf : headHf * dampingRatio, 0.02, 1.0);
 						desiredLp = (double)lowpassCoefficientForRatio(lowpassTable, hfRatio);
 					}
 				}
@@ -1836,13 +2006,16 @@ void DynamicConvolutionFilter::Engine::updateControl(unsigned chunkFrames, bool 
 				const double gain = (double)path.gainEnd;
 				if (fabs(gain) < 1.0e-9)
 					continue;
+				const double baseGain = cell.order == 0 || fabs(earlyGainLinear) < 1e-6
+					? gain
+					: gain / earlyGainLinear;
 				const double kernelEnergy = cell.order == 0
 					? (double)directKernelEnergy[speaker][ear]
 					: (double)materialKernelEnergy[cell.comboIndex];
-				earlyEnergy += gain * gain * kernelEnergy;
+				earlyEnergy += baseGain * baseGain * kernelEnergy;
 			}
 		}
-		const float target = (float)(0.5 * sqrt(earlyEnergy > 0.0 ? earlyEnergy : 0.0));
+		const float target = (float)(0.5 * sqrt(earlyEnergy > 0.0 ? earlyEnergy : 0.0) * tailGainLinear);
 		if (firstBlock)
 			tailGain[speaker] = target;
 		else
@@ -1864,6 +2037,8 @@ void DynamicConvolutionFilter::Engine::processChunk(
 {
 	float inputLeft[CONTROL_BLOCK];
 	float inputRight[CONTROL_BLOCK];
+	float directLeft[CONTROL_BLOCK];
+	float directRight[CONTROL_BLOCK];
 	float earlyLeft[CONTROL_BLOCK];
 	float earlyRight[CONTROL_BLOCK];
 	float roomLeft[CONTROL_BLOCK];
@@ -1879,6 +2054,8 @@ void DynamicConvolutionFilter::Engine::processChunk(
 	{
 		inputLeft[i] = inLeft[i];
 		inputRight[i] = inRight[i];
+		directLeft[i] = 0.0f;
+		directRight[i] = 0.0f;
 		earlyLeft[i] = 0.0f;
 		earlyRight[i] = 0.0f;
 	}
@@ -1902,6 +2079,7 @@ void DynamicConvolutionFilter::Engine::processChunk(
 		for (int ear = 0; ear < ROOM_EARS; ear++)
 		{
 			float* early = ear == 0 ? earlyLeft : earlyRight;
+			float* directBuffer = ear == 0 ? directLeft : directRight;
 			float (*buses)[CONTROL_BLOCK] = ear == 0 ? materialBusLeft : materialBusRight;
 			for (int cellIndex = 0; cellIndex < cellCount; cellIndex++)
 			{
@@ -1948,7 +2126,7 @@ void DynamicConvolutionFilter::Engine::processChunk(
 							tapIndex = (tapIndex - 1) & DIRECT_HISTORY_MASK;
 						}
 						const float gain = gainStart + (gainEnd - gainStart) * t;
-						early[i] += filtered * gain;
+						directBuffer[i] += filtered * gain;
 						historyPosition = (historyPosition + 1) & DIRECT_HISTORY_MASK;
 					}
 					directHistoryPos[speaker][ear] = historyPosition;
@@ -2023,11 +2201,77 @@ void DynamicConvolutionFilter::Engine::processChunk(
 		}
 	}
 
-	// Ear resonance + binaural mixing (causal FIR, linear phase delay ~half kernel).
+	const float wetWidth = (float)clampDouble(smoothParams.wetWidth, 0.0, 1.5);
+	const float duckingDb = (float)clampDouble(smoothParams.duckingDb, 0.0, 9.0);
+	const float presenceDb = (float)clampDouble(smoothParams.presenceDuckDb, 0.0, 9.0);
+	const float transientLpCoeff = (float)exp(-2.0 * ROOM_PI * 200.0 / (double)sampleRate);
+	const float transientFastCoeff = (float)(1.0 - exp(-1.0 / ((double)sampleRate * 0.005)));
+	const float transientSlowCoeff = (float)(1.0 - exp(-1.0 / ((double)sampleRate * 0.120)));
+	const float duckAttack = (float)(1.0 - exp(-1.0 / ((double)sampleRate * 0.002)));
+	const float duckRelease = (float)(1.0 - exp(-1.0 / ((double)sampleRate * 0.080)));
+	const float presenceLow1 = (float)exp(-2.0 * ROOM_PI * 1000.0 / (double)sampleRate);
+	const float presenceLow5 = (float)exp(-2.0 * ROOM_PI * 5000.0 / (double)sampleRate);
+	const float presenceAlpha1 = 1.0f - presenceLow1;
+	const float presenceAlpha5 = 1.0f - presenceLow5;
+	const float presenceAttack = (float)(1.0 - exp(-1.0 / ((double)sampleRate * 0.005)));
+	const float presenceRelease = (float)(1.0 - exp(-1.0 / ((double)sampleRate * 0.080)));
+	auto clampUnit = [](float value) { return value < 0.0f ? 0.0f : (value > 1.0f ? 1.0f : value); };
+
+	// Shape reflections and tail only; the direct path stays unprocessed and
+	// time-aligned while the wet field is widened, bass-monoed and ducked.
 	for (unsigned i = 0; i < chunkFrames; i++)
 	{
-		earHistoryLeft[earHistoryPosition] = earlyLeft[i];
-		earHistoryRight[earHistoryPosition] = earlyRight[i];
+		float wetLeft = earlyLeft[i];
+		float wetRight = earlyRight[i];
+		const float mid = 0.5f * (wetLeft + wetRight);
+		float side = 0.5f * (wetLeft - wetRight) * wetWidth;
+		if (bassMonoCoeff > 0.0f)
+		{
+			bassMonoState += (side - bassMonoState) * bassMonoCoeff;
+			side -= bassMonoState;
+		}
+		else
+		{
+			bassMonoState = 0.0f;
+		}
+		wetLeft = mid + side;
+		wetRight = mid - side;
+
+		const float monoInput = 0.5f * (inputLeft[i] + inputRight[i]);
+		transientLp += (monoInput - transientLp) * transientLpCoeff;
+		const float highPassed = monoInput - transientLp;
+		transientFast += (fabs(highPassed) - transientFast) * transientFastCoeff;
+		transientSlow += (transientFast - transientSlow) * transientSlowCoeff;
+		const float transientAmount = clampUnit((transientFast - transientSlow * 1.15f) / (transientSlow + 0.03f));
+		const float duckTarget = duckingDb > 0.0f ? (float)pow(10.0, -(double)duckingDb / 20.0 * (double)transientAmount) : 1.0f;
+		duckGain += (duckTarget - duckGain) * (duckTarget < duckGain ? duckAttack : duckRelease);
+		duckGain = clampUnit(duckGain);
+		wetLeft *= duckGain;
+		wetRight *= duckGain;
+
+		presenceDryLp1 += (monoInput - presenceDryLp1) * presenceAlpha1;
+		presenceDryLp5 += (monoInput - presenceDryLp5) * presenceAlpha5;
+		const float presenceBand = presenceDryLp5 - presenceDryLp1;
+		presenceFast += (fabs(presenceBand) - presenceFast) * presenceAttack;
+		const float presenceAmount = clampUnit(presenceFast / 0.08f);
+		const float presenceTarget = presenceDb > 0.0f ? (float)pow(10.0, -(double)presenceDb / 20.0 * (double)presenceAmount) : 1.0f;
+		presenceGain += (presenceTarget - presenceGain) * (presenceTarget < presenceGain ? presenceAttack : presenceRelease);
+		presenceGain = clampUnit(presenceGain);
+		if (presenceDb > 0.0f)
+		{
+			presenceWetLp1[0] += (wetLeft - presenceWetLp1[0]) * presenceAlpha1;
+			presenceWetLp5[0] += (wetLeft - presenceWetLp5[0]) * presenceAlpha5;
+			presenceWetLp1[1] += (wetRight - presenceWetLp1[1]) * presenceAlpha1;
+			presenceWetLp5[1] += (wetRight - presenceWetLp5[1]) * presenceAlpha5;
+			const float wetBandLeft = presenceWetLp5[0] - presenceWetLp1[0];
+			const float wetBandRight = presenceWetLp5[1] - presenceWetLp1[1];
+			const float cut = 1.0f - presenceGain;
+			wetLeft -= wetBandLeft * cut;
+			wetRight -= wetBandRight * cut;
+		}
+
+		earHistoryLeft[earHistoryPosition] = directLeft[i] + wetLeft;
+		earHistoryRight[earHistoryPosition] = directRight[i] + wetRight;
 		float left = 0.0f;
 		float right = 0.0f;
 		unsigned index = earHistoryPosition;
@@ -2044,6 +2288,7 @@ void DynamicConvolutionFilter::Engine::processChunk(
 	}
 
 	const float preampGain = (float)pow(10.0, clampDouble(smoothParams.roomPreampDb, -60.0, 0.0) / 20.0);
+	const float limiterRelease = (float)(1.0 - exp(-1.0 / ((double)sampleRate * 0.120)));
 	for (unsigned i = 0; i < chunkFrames; i++)
 	{
 		if (roomFade < 1.0f)
@@ -2063,8 +2308,26 @@ void DynamicConvolutionFilter::Engine::processChunk(
 			dryLeft = dryGain * sampleHistoryLinear(historyLeft.data(), historyMask, currentIndex, dryDelay);
 			dryRight = dryGain * sampleHistoryLinear(historyRight.data(), historyMask, currentIndex, dryDelay);
 		}
-		const float wetLeft = roomLeft[i] * preampGain + dryLeft;
-		const float wetRight = roomRight[i] * preampGain + dryRight;
+		float wetRoomLeft = roomLeft[i] * preampGain;
+		float wetRoomRight = roomRight[i] * preampGain;
+		if (smoothParams.limiter)
+		{
+			const float peak = max(fabs(wetRoomLeft), fabs(wetRoomRight));
+			const float target = peak > 0.95f ? 0.95f / peak : 1.0f;
+			if (target < limiterGain)
+				limiterGain = target;
+			else
+				limiterGain += (target - limiterGain) * limiterRelease;
+			limiterGain = limiterGain < 0.0f ? 0.0f : (limiterGain > 1.0f ? 1.0f : limiterGain);
+			wetRoomLeft *= limiterGain;
+			wetRoomRight *= limiterGain;
+		}
+		else
+		{
+			limiterGain += (1.0f - limiterGain) * limiterRelease;
+		}
+		const float wetLeft = wetRoomLeft + dryLeft;
+		const float wetRight = wetRoomRight + dryRight;
 		float outputLeft = inputLeft[i] * (1.0f - fade) + wetLeft * fade;
 		float outputRight = inputRight[i] * (1.0f - fade) + wetRight * fade;
 		if (!isfinite(outputLeft))
@@ -2090,6 +2353,8 @@ void DynamicConvolutionFilter::Engine::process(
 		return;
 	if (frameCount > maxFrameCount)
 		frameCount = maxFrameCount;
+
+	readSnapshot(sharedHeader, targetParams);
 
 	if (nextTail == NULL)
 	{
@@ -2153,6 +2418,34 @@ void DynamicConvolutionFilter::Engine::process(
 		}
 	}
 
+	if (haveTail)
+	{
+		const double tailDelay = clampDouble(targetParams.preDelayMs, 0.0, 60.0) * 0.001 * (double)sampleRate;
+		for (unsigned i = 0; i < frameCount; i++)
+		{
+			const unsigned writeIndex = tailDelayWrite & tailDelayMask;
+			tailDelayLeft[writeIndex] = tailCurrentLeft[i];
+			tailDelayRight[writeIndex] = tailCurrentRight[i];
+			if (tailDelay > 0.0001)
+			{
+				const double position = (double)tailDelayWrite - tailDelay;
+				const double floored = floor(position);
+				const float fraction = (float)(position - floored);
+				const unsigned indexA = (unsigned)((unsigned long long)(long long)floored & (unsigned long long)tailDelayMask);
+				const unsigned indexB = (indexA + 1) & tailDelayMask;
+				tailCurrentLeft[i] = tailDelayLeft[indexA] + (tailDelayLeft[indexB] - tailDelayLeft[indexA]) * fraction;
+				tailCurrentRight[i] = tailDelayRight[indexA] + (tailDelayRight[indexB] - tailDelayRight[indexA]) * fraction;
+			}
+			const float dampedLeft = tailDampLp * tailDampZ[0] + (1.0f - tailDampLp) * tailCurrentLeft[i];
+			const float dampedRight = tailDampLp * tailDampZ[1] + (1.0f - tailDampLp) * tailCurrentRight[i];
+			tailDampZ[0] = dampedLeft;
+			tailDampZ[1] = dampedRight;
+			tailCurrentLeft[i] = dampedLeft;
+			tailCurrentRight[i] = dampedRight;
+			tailDelayWrite++;
+		}
+	}
+
 	unsigned offset = 0;
 	while (offset < frameCount)
 	{
@@ -2195,6 +2488,22 @@ void DynamicConvolutionFilter::Engine::process(
 			memset(wooferEarlyZ2, 0, sizeof(wooferEarlyZ2));
 			memset(wooferTailZ1, 0, sizeof(wooferTailZ1));
 			memset(wooferTailZ2, 0, sizeof(wooferTailZ2));
+			memset(tailDampZ, 0, sizeof(tailDampZ));
+			memset(presenceWetLp1, 0, sizeof(presenceWetLp1));
+			memset(presenceWetLp5, 0, sizeof(presenceWetLp5));
+			memset(tailDelayLeft.data(), 0, tailDelayLeft.size() * sizeof(float));
+			memset(tailDelayRight.data(), 0, tailDelayRight.size() * sizeof(float));
+			tailDelayWrite = 0;
+			bassMonoState = 0.0f;
+			transientLp = 0.0f;
+			transientFast = 0.0f;
+			transientSlow = 0.0f;
+			duckGain = 1.0f;
+			presenceDryLp1 = 0.0f;
+			presenceDryLp5 = 0.0f;
+			presenceFast = 0.0f;
+			presenceGain = 1.0f;
+			limiterGain = 1.0f;
 		}
 
 		updateControl(chunk, firstBlock, inLeft + offset, inRight + offset);

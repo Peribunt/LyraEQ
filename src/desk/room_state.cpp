@@ -134,7 +134,7 @@ fs::path Room::save(const fs::path& folder) const
 std::string Room::presetText() const
 {
     std::ostringstream out;
-    out << "LyraRoom 11\n" << std::setprecision(9) << width << ' ' << depth << ' ' << height << ' ' << temperature_c << '\n';
+    out << "LyraRoom 12\n" << std::setprecision(9) << width << ' ' << depth << ' ' << height << ' ' << temperature_c << '\n';
     for (int id : material) out << id << ' ';
     out << order << ' ' << max_time_ms
         << '\n' << facing_deg << ' ' << listener_x << ' ' << listener_y << ' ' << mix << '\n';
@@ -149,6 +149,9 @@ std::string Room::presetText() const
     out << original << ' ' << originalDb << '\n';
     for (int i=0;i<speakerCount;++i) out << aim.pitch_deg[i] << ' ';
     out << '\n';
+    out << preDelayMs << ' ' << earlyGainDb << ' ' << tailGainDb << ' ' << clarity << ' '
+        << hfDampingDb << ' ' << tailDecayScale << ' ' << wetWidth << ' ' << bassMonoHz << ' '
+        << duckingDb << ' ' << presenceDuckDb << ' ' << (limiter ? 1 : 0) << '\n';
     return out.str();
 }
 
@@ -168,7 +171,8 @@ Room Room::parse(std::istream& in,bool* legacy)
     in >> r.width >> r.depth >> r.height >> r.temperature_c;
     for (int& id : r.material) in >> id;
     in >> r.order >> r.max_time_ms >> r.facing_deg >> r.listener_x >> r.listener_y >> r.mix;
-    const bool autoFaceWoofersHeader = header=="LyraRoom 11";
+    const bool adjustHeader = header=="LyraRoom 12";
+    const bool autoFaceWoofersHeader = adjustHeader || header=="LyraRoom 11";
     const bool gainHeader = autoFaceWoofersHeader || header=="LyraRoom 10";
     const bool mirrorHeader = gainHeader || header=="LyraRoom 9";
     const bool autoFaceHeader = mirrorHeader || header=="LyraRoom 8";
@@ -220,6 +224,19 @@ Room Room::parse(std::istream& in,bool* legacy)
     }
     if (header=="LyraRoom 5" || layout)
         for (int i=0;i<r.speakerCount;++i) in >> r.aim.pitch_deg[i];
+    if (adjustHeader) {
+        int limiterFlag = 0;
+        if (!(in >> r.preDelayMs >> r.earlyGainDb >> r.tailGainDb >> r.clarity >> r.hfDampingDb
+                 >> r.tailDecayScale >> r.wetWidth >> r.bassMonoHz >> r.duckingDb >> r.presenceDuckDb >> limiterFlag) ||
+            !(r.preDelayMs>=0 && r.preDelayMs<=60) || !(r.earlyGainDb>=-12 && r.earlyGainDb<=6) ||
+            !(r.tailGainDb>=-12 && r.tailGainDb<=6) || !(r.clarity>=0 && r.clarity<=100) ||
+            !(r.hfDampingDb>=0 && r.hfDampingDb<=12) || !(r.tailDecayScale>=.5f && r.tailDecayScale<=1.5f) ||
+            !(r.wetWidth>=0 && r.wetWidth<=1.5f) || !(r.bassMonoHz>=0 && r.bassMonoHz<=200) ||
+            !(r.duckingDb>=0 && r.duckingDb<=9) || !(r.presenceDuckDb>=0 && r.presenceDuckDb<=9) ||
+            (limiterFlag!=0 && limiterFlag!=1))
+            throw std::runtime_error("Invalid sound adjustments");
+        r.limiter = limiterFlag!=0;
+    }
     if (r.autoFace) r.faceAllSpeakers();
     if (r.autoFaceWoofers) r.faceAllWoofers();
     LyraReflection paths[LYRA_SURFACES];
@@ -356,6 +373,34 @@ void Room::resetPlacement()
     if (autoFaceWoofers) faceAllWoofers();
 }
 
+void Room::applySoundPreset(int index)
+{
+    struct Preset {
+        float preDelayMs, earlyGainDb, tailGainDb, clarity, hfDampingDb, tailDecayScale;
+        float wetWidth, bassMonoHz, duckingDb, presenceDuckDb;
+        bool limiter;
+    };
+    static constexpr Preset presets[] = {
+        { 0,  0,  0,  0, 0,   1.00f, 1.00f,   0, 0, 0, false },
+        { 20, -4, -3, 45, 4,  0.80f, 0.85f, 120, 4, 3, true  },
+        { 30, -6, -6, 65, 6,  0.70f, 0.75f, 150, 6, 5, true  },
+        { 10,  2,  2, 10, 1.5f,1.15f, 1.15f,  80, 0, 0, true  },
+    };
+    if (index < 0 || index >= int(std::size(presets))) return;
+    const auto& p = presets[index];
+    preDelayMs = p.preDelayMs;
+    earlyGainDb = p.earlyGainDb;
+    tailGainDb = p.tailGainDb;
+    clarity = p.clarity;
+    hfDampingDb = p.hfDampingDb;
+    tailDecayScale = p.tailDecayScale;
+    wetWidth = p.wetWidth;
+    bassMonoHz = p.bassMonoHz;
+    duckingDb = p.duckingDb;
+    presenceDuckDb = p.presenceDuckDb;
+    limiter = p.limiter;
+}
+
 void Desk::place(int point, Point p)
 {
     p.x = std::clamp(std::round(p.x*100)/100,0.f,room.width);
@@ -413,6 +458,16 @@ Range Desk::range(C id) const
     case C::WooferElevation: return {0,room.height,.01f,L"%.2f m"};
     case C::WooferGain: return {-24,24,.1f,L"%+.1f dB"};
     case C::Crossfeed: return {0,100,1,L"%.0f%%"};
+    case C::Clarity: return {0,100,1,L"%.0f%%"};
+    case C::PreDelay: return {0,60,1,L"%.0f ms"};
+    case C::EarlyGain: return {-12,6,.5f,L"%+.1f dB"};
+    case C::TailGain: return {-12,6,.5f,L"%+.1f dB"};
+    case C::HfDamping: return {0,12,.5f,L"%.1f dB"};
+    case C::TailDecay: return {.5f,1.5f,.05f,L"%.2f×"};
+    case C::WetWidth: return {0,150,1,L"%.0f%%"};
+    case C::BassMono: return {0,200,5,L"%.0f Hz"};
+    case C::WetDucking: return {0,9,.5f,L"%.1f dB"};
+    case C::PresenceDuck: return {0,9,.5f,L"%.1f dB"};
     default: return {-24,24,.1f,L"%+.1f dB"};
     }
 }
@@ -434,6 +489,16 @@ float Desk::value(C id) const
     case C::OriginalDb: return room.originalDb;
     case C::RoomPreamp: return room.preampDb;
     case C::Lowpass: return room.wooferLowpassHz;
+    case C::Clarity: return room.clarity;
+    case C::PreDelay: return room.preDelayMs;
+    case C::EarlyGain: return room.earlyGainDb;
+    case C::TailGain: return room.tailGainDb;
+    case C::HfDamping: return room.hfDampingDb;
+    case C::TailDecay: return room.tailDecayScale;
+    case C::WetWidth: return room.wetWidth*100.f;
+    case C::BassMono: return room.bassMonoHz;
+    case C::WetDucking: return room.duckingDb;
+    case C::PresenceDuck: return room.presenceDuckDb;
     case C::Order: return static_cast<float>(room.order);
     case C::Time: return room.max_time_ms;
     case C::Temperature: return room.temperature_c;
@@ -499,6 +564,16 @@ void Desk::setValue(C id, float v)
     case C::OriginalDb: room.originalDb = v; break;
     case C::RoomPreamp: room.preampDb = v; break;
     case C::Lowpass: room.wooferLowpassHz = v; break;
+    case C::Clarity: room.clarity = v; break;
+    case C::PreDelay: room.preDelayMs = v; break;
+    case C::EarlyGain: room.earlyGainDb = v; break;
+    case C::TailGain: room.tailGainDb = v; break;
+    case C::HfDamping: room.hfDampingDb = v; break;
+    case C::TailDecay: room.tailDecayScale = v; break;
+    case C::WetWidth: room.wetWidth = v/100.f; break;
+    case C::BassMono: room.bassMonoHz = v; break;
+    case C::WetDucking: room.duckingDb = v; break;
+    case C::PresenceDuck: room.presenceDuckDb = v; break;
     case C::Quality: eq.current()->q = v; break;
     case C::Output: eq.output = v; break;
     case C::Crossfeed: effects.crossfeedChannels = v; break;

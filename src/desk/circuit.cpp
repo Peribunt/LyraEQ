@@ -123,7 +123,7 @@ static std::string roomState(const SoundRoom& r,bool live)
     listener.SetNamedValue(L"y",number(r.listener_y));
     listener.SetNamedValue(L"facingDeg",number(r.facing_deg));
     state.SetNamedValue(L"listener",listener);
-    JsonArray speakers, extras;
+    JsonArray speakers, extras, aims, pitches, beams;
     for (int i=0;i<r.speakerCount;++i) {
         if (!live && i>=2 && !r.woofer(i)) continue;
         const auto& s = r.speakers[i];
@@ -131,15 +131,32 @@ static std::string roomState(const SoundRoom& r,bool live)
         speaker.SetNamedValue(L"x",number(s.x));
         speaker.SetNamedValue(L"y",number(s.y));
         speaker.SetNamedValue(L"z",number(s.z));
-        speaker.SetNamedValue(L"gainDb",number(r.listenerGain(i)));
+        speaker.SetNamedValue(L"gainDb",number(live ? r.speakerGain(i) : r.listenerGain(i)));
         speaker.SetNamedValue(L"polarity",number(s.polarity));
         (i<2 && !r.woofer(i) ? speakers : extras).Append(speaker);
+        aims.Append(number(r.aim.degrees[i]));
+        pitches.Append(number(r.aim.pitch_deg[i]));
+        beams.Append(number(r.aim.width_deg[i]));
     }
     state.SetNamedValue(L"speakers",speakers);
     // The v2 publisher provides four extra position/gain slots. The filter
     // directive distinguishes full-range Desk channels from Studio woofers.
     state.SetNamedValue(L"woofers",extras);
     state.SetNamedValue(L"wooferLowpassHz",number(r.wooferLowpassHz));
+    state.SetNamedValue(L"aimDegrees",aims);
+    state.SetNamedValue(L"aimPitchDeg",pitches);
+    state.SetNamedValue(L"beamWidthDeg",beams);
+    state.SetNamedValue(L"preDelayMs",number(r.preDelayMs));
+    state.SetNamedValue(L"earlyGainDb",number(r.earlyGainDb));
+    state.SetNamedValue(L"tailGainDb",number(r.tailGainDb));
+    state.SetNamedValue(L"clarity",number(r.clarity));
+    state.SetNamedValue(L"hfDampingDb",number(r.hfDampingDb));
+    state.SetNamedValue(L"tailDecayScale",number(r.tailDecayScale));
+    state.SetNamedValue(L"wetWidth",number(r.wetWidth));
+    state.SetNamedValue(L"bassMonoHz",number(r.bassMonoHz));
+    state.SetNamedValue(L"duckingDb",number(r.duckingDb));
+    state.SetNamedValue(L"presenceDuckDb",number(r.presenceDuckDb));
+    state.SetNamedValue(L"limiter",JsonValue::CreateBooleanValue(r.limiter));
     return winrt::to_string(state.Stringify());
 }
 

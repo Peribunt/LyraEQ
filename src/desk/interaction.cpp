@@ -340,6 +340,16 @@ void Desk::activate(Hit hit)
         room.bypassEq = !room.bypassEq;
         commit(true);
         break;
+    case C::WetLimiter:
+        remember();
+        room.limiter = !room.limiter;
+        commit(true);
+        break;
+    case C::AdjustPreset:
+        remember();
+        room.applySoundPreset(hit.index);
+        commit(true);
+        break;
     case C::AutoGain: {
         remember();
         if (inspector==Room::allTab) {
@@ -529,7 +539,8 @@ void Desk::activate(Hit hit)
         eq = std::move(next.eq);
         room = std::move(next.room);
         effects = next.effects;
-        if (inspector!=Room::soundTab && inspector!=Room::allTab) inspector = std::min(inspector,room.speakerCount+1);
+        if (inspector!=Room::soundTab && inspector!=Room::allTab && inspector!=Room::adjustTab)
+            inspector = std::min(inspector,room.speakerCount+1);
         from.pop_back();
         lastWheel = {};
         modified = true;
@@ -758,7 +769,8 @@ void Desk::wheel(float delta)
         return;
     }
     if (pressed.id != C::None || menu != C::None) return;
-    if (roomView && inspector == Room::allTab && roomScrollMax > 0 && ui::contains(roomScrollBox, mouse)) {
+    if (roomView && (inspector == Room::allTab || inspector == Room::adjustTab) &&
+        roomScrollMax > 0 && ui::contains(roomScrollBox, mouse)) {
         roomScroll = std::clamp(roomScroll - delta * roomScrollStep, 0.f, roomScrollMax);
         refresh();
         return;

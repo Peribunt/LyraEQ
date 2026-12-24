@@ -141,8 +141,26 @@ Room changes no longer synthesize BRIRs or rewrite config. Whenever the room
 state changes, Studio publishes a compact 512-byte snapshot to
 `%PUBLIC%\LyraEQ\room-params-v2.bin` (NULL DACL; room dimensions, temperature,
 per-wall/floor/ceiling 7-band absorption, reflection order/time, listener
-x/y/facing, both speakers' x/y/z/gain/polarity, and up to four extra WF
-woofers with their active count) using a seqlock. The APO filter polls that
+x/y/facing, both speakers' x/y/z/gain/polarity, up to four extra WF woofers
+with their active count, speaker aim/pitch/beam width, and Sound Adjustments)
+using a seqlock.
+
+The **Sound Adjustments** inspector tab adds a dense-mix control layer that is
+shared by the live engine and the offline synthesis where the control is
+static. **Pre-delay** offsets reflections and the late tail behind the direct
+sound; **Early refl.** and **Late tail** balance the wet components; **Clarity**
+scales wet reflections/tail and adds HF damping; **HF damping** darkens
+reflections and tail; **Tail decay** scales band-dependent RT60 (bass decays
+longer than mids/highs); **Wet width** and **Bass mono** shape only the wet
+field; and **Wet limiter** protects the wet path. **Wet ducking** and
+**Presence duck** are live time-varying processors: a high-passed transient
+detector lowers the wet level during transients, and a 1–5 kHz band detector
+reduces only the wet presence band while the dry direct path stays untouched.
+Presets (Default, Dense, Critical, Live) set a starting point. The existing
+speaker **Pattern** and **Beam width** now also attenuate direct and reflected
+paths in the live engine, matching the room visualization. Dynamic ducking,
+limiting and stereo wet width/bass-mono are live-path adjustments; static
+BRIR export retains the room impulse response without time-varying dynamics. The APO filter polls that
 snapshot every 64-sample control block and smooths geometry (~8 ms) and path
 parameters (~6 ms), so dragging the listener, head orientation, or speakers
 updates audio continuously with minimal latency and no bank rebuilds.
