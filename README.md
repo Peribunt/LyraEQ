@@ -2,13 +2,13 @@
   <img src="assets/lyra-eq.png" alt="Lyra EQ logo" width="132" height="132">
 </p>
 
-<h1 align="center">Lyra EQ — Release 1.0.6</h1>
+<h1 align="center">Lyra EQ — Release 1.0.7</h1>
 
 <p align="center"><b>Native DirectX 11 equalizer, binaural room simulator and Windows audio engine.</b></p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/branch-main-20201f?style=flat-square&labelColor=151514" alt="Branch: main">
-  <img src="https://img.shields.io/badge/version-1.0.6-2ea043?style=flat-square&labelColor=151514" alt="Version 1.0.6">
+  <img src="https://img.shields.io/badge/version-1.0.7-2ea043?style=flat-square&labelColor=151514" alt="Version 1.0.7">
   <img src="https://img.shields.io/badge/platform-Windows%20x64-20201f?style=flat-square&labelColor=151514" alt="Windows x64">
   <img src="https://img.shields.io/badge/UI-DirectX%2011-30302e?style=flat-square&labelColor=151514" alt="DirectX 11">
   <img src="https://img.shields.io/badge/engine-Equalizer%20APO%201.4.2-20201f?style=flat-square&labelColor=151514" alt="Equalizer APO 1.4.2">
@@ -91,7 +91,7 @@
 
 ## Download & quick start
 
-**[Download LyraEQ-Setup.exe](https://github.com/Peribunt/LyraEQ/releases/download/1.0.6/LyraEQ-Setup.exe)** · [1.0.6 release notes](https://github.com/Peribunt/LyraEQ/releases/tag/1.0.6)
+**[Download LyraEQ-Setup.exe](https://github.com/Peribunt/LyraEQ/releases/download/1.0.7/LyraEQ-Setup.exe)** · [1.0.7 release notes](https://github.com/Peribunt/LyraEQ/releases/tag/1.0.7)
 
 **Portable:** run `LyraEQ.exe` or `launch-desk.cmd` from the repository root.
 

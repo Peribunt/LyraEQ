@@ -592,6 +592,12 @@ void Desk::correctionChanged()
     const auto& s = *correction.state;
     headphoneId = s.active.id;
     headphoneName = s.saved.empty() ? L"" : s.saved.front().name;
+    if (hearingTest.referenceReady || hearingTest.playback.busy()) {
+        hearingTest.reset();
+        notify(L"Headphone EQ changed. Restart the hearing test with the new reference.");
+    } else if (personalCorrection()) {
+        notify(L"Personal EQ follows headphone EQ. Retest for the new curve.");
+    }
     updateHeadset();
     audio.reloadCorrection();
     apply();
@@ -838,7 +844,8 @@ void Desk::correctionPanel()
     } else if (!s.session) {
         canvas.text(s.busy() ? s.status : s.error,box(348,128,right-452,34),13,soft);
         if (!s.busy()) button(box(right-88,129,88,32),Retry,L"Retry");
-    } else canvas.text(L"Correction off  ·  Preview before applying.",box(348,128,right-586,34),13,muted);
+    } else canvas.text(personalCorrection() ? L"Personal EQ only  ·  Choose a headphone model." :
+                       L"Correction off  ·  Preview before applying.",box(348,128,right-586,34),13,muted);
 
     canvas.line({28,172},{right,172},border);
     canvas.line({x-21,184},{x-21,bottom-12},border);

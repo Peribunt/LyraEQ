@@ -11,6 +11,8 @@
 #include "lyra_engine.h"
 #include "scene.h"
 #include "correction.h"
+#include "hearing_playback.h"
+#include "hearing_profile.h"
 #include "tracking.h"
 #include "analysis.h"
 #include <future>
@@ -29,7 +31,7 @@ enum class Control {
     Frequency, Gain, Quality, Output, Width, Depth, Height, Wet, Order, Time, Temperature,
     Facing, Pitch, PosX, PosY, Elevation, BeamWidth, OriginalDb, RoomPreamp, Lowpass, SpeakerGain, InputGain, ResetInputGain, Dismiss, Original,
     AddWoofer, BypassEq, AutoFace, AutoGain, ResetPlacement, Units, QMode, DeleteSaved, Advanced, Page, CorrectionAction, TrackingAction, AnalysisAction,
-    Theme, CheckUpdate, Releases, StartupCheck, InstallUpdate, DismissUpdate, UpdatePanel,
+    HearingAction, HearingLink, HearingLevel, Theme, CheckUpdate, Releases, StartupCheck, InstallUpdate, DismissUpdate, UpdatePanel,
     BandList, SelectBand, WallMenu, AllWalls, CaptureDevice, Inputs,
     CameraMenu, SetCamera, SearchField, CorrectionLink, SavedPhones, UsePhone, DeletePhone, Listen,
     HeadsetMenu, SetHeadset,
@@ -46,7 +48,7 @@ enum class Control {
 inline bool parameter(Control id)
 {
     return (id >= Control::Frequency && id <= Control::InputGain) || id == Control::Crossfeed ||
-           id == Control::WooferElevation || id == Control::WooferGain;
+           id == Control::WooferElevation || id == Control::WooferGain || id == Control::HearingLevel;
 }
 
 struct Range {
@@ -166,6 +168,27 @@ private:
     bool advanced = false, imperial = false;
     int page = 0, theme = 0;
     Correction correction;
+    static constexpr int hearingPage = 3;
+    struct HearingSession {
+        enum Stage { Setup, Testing, Review, Saved } stage = Setup;
+        hearing::Playback playback;
+        hearing::Test test;
+        std::optional<hearing::Profile> saved;
+        hearing::Gains gains{};
+        std::wstring endpoint;
+        bool referenceReady = false;
+        int level = hearing::silenceDb;
+        bool bandReady = false;
+        bool paused = false;
+        void updateSound() { playback.setLevel(paused ? hearing::silenceDb : level); }
+        bool canContinue() const { return !paused && level>=hearing::floorDb && playback.running(); }
+        void reset();
+        void playBand();
+    } hearingTest;
+    bool personalCorrection() const;
+    void hearingPanel();
+    void hearingAction(int action);
+    void hearingTick();
     Headphones headsetChoice = Headphones::Auto, headset = Headphones::OverEar;
     std::wstring headphoneId, headphoneName;
     void correctionChanged();

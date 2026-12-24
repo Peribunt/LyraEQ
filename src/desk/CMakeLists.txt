@@ -1,7 +1,7 @@
 enable_language(RC)
 configure_file("${root}/assets/routing/VBCABLE_Driver_Pack46.zip" "${dist}/VBCABLE_Driver_Pack46.zip" COPYONLY)
 add_subdirectory(../ui ui)
-add_library(DeskCircuit STATIC circuit.cpp effects.cpp live_config.cpp ../engine/room.cpp)
+add_library(DeskCircuit STATIC circuit.cpp effects.cpp hearing.cpp hearing_profile.cpp live_config.cpp ../engine/room.cpp)
 target_compile_features(DeskCircuit PUBLIC cxx_std_17)
 target_compile_definitions(DeskCircuit PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_include_directories(DeskCircuit PUBLIC "${root}/src/engine" "${apo}")
@@ -12,7 +12,8 @@ target_compile_definitions(DeskRouting PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_ME
 target_link_libraries(DeskRouting PUBLIC shell32 ole32 advapi32 uuid cfgmgr32 winhttp bcrypt)
 add_executable(LyraDesk WIN32 main.cpp dialog.cpp interaction.cpp dimension.cpp view.cpp effects_view.cpp room_view.cpp room_state.cpp
     scene.cpp models.cpp listener.cpp materials.cpp canvas.cpp audio.cpp equalizer.cpp input_monitor.cpp session.cpp output_view.cpp
-    advanced.cpp releases.cpp correction.cpp correction_probe.cpp tracking.cpp camera.cpp analysis.cpp mixer.cpp mixer_view.cpp profiles.cpp app_routing.cpp
+    advanced.cpp releases.cpp correction.cpp correction_probe.cpp hearing_view.cpp hearing_playback.cpp
+    tracking.cpp camera.cpp analysis.cpp mixer.cpp mixer_view.cpp profiles.cpp app_routing.cpp
     "${apo}/filters/BiQuad.cpp" desk.rc listener.rc)
 set_source_files_properties(desk.rc PROPERTIES OBJECT_DEPENDS "${root}/assets/lyra-eq.ico")
 set_source_files_properties(listener.rc PROPERTIES OBJECT_DEPENDS "${root}/assets/david.mesh")
@@ -49,6 +50,13 @@ if(BUILD_TESTING)
     target_compile_options(curve_test PRIVATE /UNDEBUG)
     target_compile_definitions(curve_test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
     add_test(NAME live_curves COMMAND curve_test)
+    add_executable(hearing_test tests/hearing_test.cpp)
+    add_executable(hearing_playback_test tests/hearing_playback_test.cpp hearing_playback.cpp "${apo}/filters/BiQuad.cpp")
+    foreach(part hearing hearing_playback)
+        target_compile_options(${part}_test PRIVATE /UNDEBUG)
+        target_link_libraries(${part}_test PRIVATE DeskCircuit uuid)
+        add_test(NAME live_${part} COMMAND ${part}_test)
+    endforeach()
     add_executable(correction_probe_test tests/correction_probe_test.cpp correction_probe.cpp)
     target_compile_features(correction_probe_test PRIVATE cxx_std_20)
     target_compile_options(correction_probe_test PRIVATE /UNDEBUG /Zc:char8_t-)

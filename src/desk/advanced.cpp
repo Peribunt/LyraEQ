@@ -132,18 +132,19 @@ void Desk::updatePanel()
 
 void Desk::advancedPanel()
 {
-    constexpr const wchar_t* pages[] = {L"Correction",L"Tracking",L"Analysis",L"Preferences"};
+    constexpr const wchar_t* pages[] = {L"Correction",L"Tracking",L"Analysis",L"Hearing test",L"Preferences"};
     canvas.line({28,111},{width-28,111},border);
-    const auto bar=box(width/2-224,65,448,44);
+    const auto bar=box(width/2-280,65,560,44);
     for (int i=0;i<int(std::size(pages));++i) {
         const auto r = ui::cell(bar,i,int(std::size(pages)));
         tab(r,{C::Page,i},pages[i],page==i,109,settingsTabs);
         if (i==1 && tracking.active()) canvas.circle({r.right-15,87},3,accent);
     }
-    canvas.text(room.name,box(width/2+234,65,width/2-262,44),13,muted,500,2);
+    canvas.text(room.name,box(bar.right+10,65,width-bar.right-38,44),13,muted,500,2);
     if (page==0) { correctionPanel(); return; }
     if (page==1) { trackingPanel(); return; }
     if (page==2) { analysisPanel(); return; }
+    if (page==hearingPage) { hearingPanel(); return; }
     const SettingsLayout layout(width,height,111);
     const float left = layout.left, right = layout.right, split = layout.split, mid = layout.middle;
     const float y = (layout.top+mid)*.5f;

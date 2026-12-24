@@ -390,6 +390,7 @@ Range Desk::range(C id) const
     case C::Gain: return {-60,60,.1f,L"%+.3f dB"};
     case C::Output: return {-30,30,.1f,L"%+.3f dB"};
     case C::InputGain: return {-60,12,.5f,L"%+.1f dB"};
+    case C::HearingLevel: return {hearing::silenceDb,0,1,L"%.0f dB"};
     case C::RoomPreamp: return {-60,0,.1f,L"%.1f dB"};
     case C::Lowpass: return {40,200,1,L"%.0f Hz"};
     case C::OriginalDb: return {-60,6,.1f,L"%+.1f dB"};
@@ -425,6 +426,7 @@ float Desk::value(C id) const
     case C::Output: return eq.output;
     case C::Crossfeed: return effects.crossfeedChannels;
     case C::InputGain: return audio.monitorInput.gainDb();
+    case C::HearingLevel: return float(hearingTest.level);
     case C::Width: return room.width;
     case C::Depth: return room.depth;
     case C::Height: return room.height;
@@ -501,6 +503,10 @@ void Desk::setValue(C id, float v)
     case C::Output: eq.output = v; break;
     case C::Crossfeed: effects.crossfeedChannels = v; break;
     case C::InputGain: audio.monitorInput.setGainDb(v); break;
+    case C::HearingLevel:
+        hearingTest.level = int(v);
+        hearingTest.updateSound();
+        break;
     case C::Width: case C::Depth: {
         const float w = id == C::Width ? v : room.width, d = id == C::Depth ? v : room.depth;
         const auto& base = (pressed.id==C::Dimension || pressed.id==id) ? undo.back().room : room;

@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "studio.h"
 #include "view.h"
+#include "circuit.h"
+#include "eq_filter.h"
 #include "live_config.h"
 #include <mmsystem.h>
 #include <mmreg.h>
 #include <shobjidl.h>
 #include <bit>
 #include <complex>
-#include <fstream>
 #include <future>
 #include <numbers>
 #include <stdexcept>
@@ -200,67 +201,6 @@ void transform(std::vector<Complex>& data,bool inverse)
     }
 }
 
-Equalizer readCorrection()
-{
-    // Starting another Studio would publish its room snapshot, even in no-sync mode.
-    const auto file = live::dataFolder()/L"headphone-correction.json";
-    std::ifstream in(file,std::ios::binary);
-    if (!in) {
-        if (fs::exists(file)) throw std::runtime_error("Cannot read headphone correction");
-        return {};
-    }
-    std::string bytes{std::istreambuf_iterator<char>(in),{}};
-    const auto json = winrt::to_hstring(bytes);
-    JsonObject object{nullptr};
-    if (!JsonObject::TryParse(json,object)) {
-        if (JsonValue::Parse(json).ValueType()==JsonValueType::Null) return {};
-        throw std::runtime_error("Invalid headphone correction");
-    }
-    Equalizer correction;
-    correction.output = float(object.GetNamedNumber(L"preampDb"));
-    correction.name = object.GetNamedString(L"name").c_str();
-    for (const auto& item : object.GetNamedArray(L"bands")) {
-        const auto filter = item.GetObject();
-        if (!filter.GetNamedBoolean(L"enabled")) continue;
-        const auto code = winrt::to_string(filter.GetNamedString(L"type"));
-        const auto shape = std::find_if(std::begin(shapes),std::end(shapes),[&](const Shape& s){ return code==s.code; });
-        if (shape==std::end(shapes)) throw std::runtime_error("Unsupported correction filter");
-        correction.bands.push_back({float(filter.GetNamedNumber(L"frequency")),float(filter.GetNamedNumber(L"gain")),
-            float(filter.GetNamedNumber(L"q")),int(shape-shapes)});
-    }
-    return correction;
-}
-
-bool appliesTo(std::string_view channels,int ear)
-{
-    if (channels.empty()) return true;
-    for (;;) {
-        const auto end = channels.find(' ');
-        const auto token = channels.substr(0,end);
-        if (token=="ALL" || token==(ear?"R":"L") || token==(ear?"2":"1")) return true;
-        if (end==channels.npos) return false;
-        channels.remove_prefix(end+1);
-    }
-}
-
-struct Filter {
-    double preamp;
-    std::vector<BiQuad> sections[2];
-    explicit Filter(const Equalizer& curve) : preamp(std::pow(10.,curve.output/20.)) {
-        for (const auto& band : curve.bands) if (band.on) {
-            for (int ch=0;ch<2;++ch) {
-                if (!appliesTo(band.channel,ch)) continue;
-                sections[ch].emplace_back(shapes[band.shape].type,band.gain(),band.hz,sampleRate,curve.effectiveQ(band),false);
-            }
-        }
-    }
-    double apply(double value,int channel) {
-        value *= preamp;
-        for (auto& filter : sections[channel]) value = filter.process(value);
-        return value;
-    }
-};
-
 struct Mix {
     double wet, dry;
     explicit Mix(const SoundRoom& room) {
@@ -289,7 +229,7 @@ std::vector<short> preview(const Response& ir,int kind,const SoundRoom& room,con
     for (size_t i=0;i<size;++i) ears[i] *= signal[i];
     transform(ears,true);
     const double scale = mix.wet/size;
-    Filter main(eq), headphones(correction);
+    EqFilter main(eq,sampleRate), headphones(correction,sampleRate);
     std::vector<short> pcm(2*count);
     for (size_t i=0;i<count;++i) for (int ch=0;ch<2;++ch) {
         double wet = (ch?ears[i].imag():ears[i].real())*scale;
@@ -328,7 +268,7 @@ void exportWav(const fs::path& file,const Response& ir,const Equalizer& correcti
     if (correction.bands.empty() && correction.output==0) {
         wav.append(reinterpret_cast<const char*>(ir.samples.data()),bytes);
     } else {
-        Filter headphones(correction);
+        EqFilter headphones(correction,sampleRate);
         for (auto frame : ir.samples) {
             for (int ch=0;ch<2;++ch) frame[ch] = float(headphones.apply(frame[ch],ch));
             wav.append(reinterpret_cast<const char*>(frame.data()),sizeof frame);
@@ -382,7 +322,7 @@ Result render(int command,SoundRoom room,int source,Equalizer eq,bool bypass,fs:
         }
         result.ir = cached ? std::move(cached) : synthesize(room,source);
         if (command==Compute) return result;
-        const auto correction = bypass ? Equalizer{} : readCorrection();
+        const auto correction = bypass ? Equalizer{} : readHeadphoneCorrection(live::dataFolder());
         if (command==Export) {
             exportWav(path,*result.ir,correction);
             result.status = L"Saved "+path.filename().wstring();

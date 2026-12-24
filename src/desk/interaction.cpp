@@ -274,6 +274,7 @@ void Desk::activate(Hit hit)
     case C::MixerView: advanced = effectsView = false; mixerView = true; break;
     case C::Advanced: mixerView = effectsView = false; advanced = true; break;
     case C::CorrectionLink: mixerView = effectsView = false; advanced = true; page = 0; break;
+    case C::HearingLink: mixerView = effectsView = false; advanced = true; page = hearingPage; break;
     case C::EffectsOrder:
         if (hit.index<0 || hit.index>1 || effects.order==EffectOrder(hit.index)) break;
         remember();
@@ -300,6 +301,7 @@ void Desk::activate(Hit hit)
     case C::CorrectionAction: correctionAction(hit.index); break;
     case C::TrackingAction: trackingAction(hit.index); break;
     case C::AnalysisAction: analysisAction(hit.index); break;
+    case C::HearingAction: hearingAction(hit.index); break;
     case C::Units: imperial = hit.index!=0; preferences(true); break;
     case C::Theme: theme = hit.index; preferences(true); break;
     case C::CheckUpdate: checkUpdate(false); break;
@@ -631,7 +633,7 @@ void Desk::down(bool twice)
     }
     if (parameter(pressed.id) && !pressed.index) {
         dragTrack = findRegion(pressed)->rect;
-        if (pressed.id!=C::InputGain) remember();
+        if (pressed.id!=C::InputGain && pressed.id!=C::HearingLevel) remember();
         slide();
     }
     refresh();
@@ -713,8 +715,8 @@ void Desk::slide()
     const float t = std::clamp((mouse.x-dragTrack.left)/(dragTrack.right-dragTrack.left),0.f,1.f);
     const C id = pressed.id;
     setValue(id,range(id).at(t));
-    if (id==C::InputGain) {
-        modified = true;
+    if (id==C::InputGain || id==C::HearingLevel) {
+        if (id==C::InputGain) modified = true;
         refresh();
     } else if (id==C::Crossfeed) commitEffects();
     else commit(id >= C::Width);
@@ -763,6 +765,7 @@ void Desk::wheel(float delta)
     }
     if (advanced) {
         if (page==0) scrollCorrection(-int(std::copysign(3.f,delta)));
+        else if (page==hearingPage && hitAt(mouse).id==C::HearingLevel) adjust({C::HearingLevel},delta);
         return;
     }
     finishSize(true);
@@ -782,9 +785,9 @@ void Desk::adjust(Hit target, float steps)
         target.id = C::Quality;
     }
     if (!parameter(target.id)) return;
-    if (target.id==C::InputGain) {
+    if (target.id==C::InputGain || target.id==C::HearingLevel) {
         setValue(target.id,value(target.id)+steps*range(target.id).step);
-        modified = true;
+        if (target.id==C::InputGain) modified = true;
         refresh();
         return;
     }

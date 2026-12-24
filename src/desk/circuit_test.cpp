@@ -2,6 +2,7 @@
 #include "audio.h"
 #include "circuit.h"
 #include "equalizer.h"
+#include "hearing_profile.h"
 #include "filters/DynamicConvolutionFilterFactory.h"
 #include "filters/ReflectionDiffuser.h"
 #include "room_materials.h"
@@ -202,6 +203,69 @@ void checkRouted(Circuit& circuit,const fs::path& dir,const Endpoint& cable,cons
     require(publishedGain()>raised+6,"Moving the listener did not recompute speaker gain");
     room.autoGain[0] = false;
     require(publishedGain()==-3,"Distance compensation overwrote manual trim");
+}
+
+void checkHearing(const fs::path& dir,const Endpoint& output,const Endpoint& other,const Equalizer& eq,SoundRoom room)
+{
+    Circuit circuit;
+    live::writeAtomic(dir/L"headphone-correction.json",
+        R"({"preampDb":-11,"name":"Headphones","bands":[{"id":"1","type":"PK","frequency":600,"gain":3,"q":1,"enabled":true}]})");
+    const auto curve = readHeadphoneCorrection(dir);
+    require(curve.output==-11 && curve.bands.size()==1 && curve.bands[0].hz==600 && curve.bands[0].db==3,
+            "Test stimulus did not load the active headphone curve");
+    hearing::Profile profile{};
+    profile.enabled = true;
+    for (auto& ear : profile.thresholds) ear.fill(-30);
+    profile.thresholds[0][0] = -60;
+    profile.thresholds[1][6] = -13;
+    profile.thresholds[1][1] = hearing::missing;
+    hearing::save(dir,output,profile);
+    const auto saved = hearing::load(dir,output);
+    require(saved && saved->enabled && saved->thresholds==profile.thresholds,"Hearing results lost on reload");
+    const auto config = circuit.build(dir,{output,other},eq,false,&room);
+    const auto personal = playback(config,output), shared = playback(config,other);
+    const auto none = std::string::npos;
+    require(once(personal,"Channel: L\r\nGraphicEQ: 62 0; 125 -6; 250 0") &&
+            once(personal,"Channel: R\r\nGraphicEQ: 62 0; 125 0; 250 0") &&
+            once(personal,"8000 4.25; 16000 0\r\nChannel: all") &&
+            once(personal,"Preamp: -11") && once(personal,"Preamp: -4.25 dB") &&
+            personal.find("DynamicConvolution:")<personal.find("Preamp: -11") &&
+            personal.find("Preamp: -11")<personal.find("Fc 600 Hz") &&
+            personal.find("Fc 600 Hz")<personal.find("Preamp: -4.25 dB") &&
+            personal.find("Preamp: -4.25 dB")<personal.find("GraphicEQ:") &&
+            once(shared,"Preamp: -11") && shared.find("GraphicEQ:")==none,
+            "Hearing EQ must follow model EQ only on its output with shared headroom and missing bands flat");
+    require(circuit.build(dir,{output},eq,true,&room).empty(),"Bypass retained hearing EQ");
+    room.bypassEq = true;
+    const auto routed = circuit.buildRouted(dir,other,output,eq,false,&room,true);
+    for (const auto* device : {&other,&output}) {
+        const auto chain = playback(routed,*device);
+        require(once(chain,"Fc 600 Hz") && once(chain,"125 -6") && chain.find("Fc 600 Hz")<chain.find("125 -6"),
+                "Raw relay and physical output must each carry model then hearing EQ exactly once");
+    }
+    require(circuit.buildRouted(dir,other,output,eq,false,&room,false).find("GraphicEQ:")==none,
+            "Routed correction switch retained hearing EQ");
+    room.bypassEq = false;
+    const auto normal = circuit.buildRouted(dir,other,output,eq,false,&room,true);
+    require(once(normal,"125 -6") && playback(normal,other).find("GraphicEQ:")==none,
+            "Shared relay applied hearing correction twice");
+    live::writeAtomic(dir/L"headphone-correction.json","null");
+    circuit.reloadCorrection(dir);
+    const auto personalOnly = circuit.build(dir,{output},eq,false,nullptr);
+    require(once(personalOnly,"8000 4.25") && personalOnly.find("Fc 600 Hz")==none,
+            "Clearing the model also cleared hearing EQ or left stale headphone filters");
+    live::writeAtomic(dir/L"headphone-correction.json",R"({"preampDb":-11,"bands":[]})");
+    profile.enabled = false;
+    hearing::save(dir,output,profile);
+    circuit.reloadCorrection(dir);
+    const auto off = circuit.build(dir,{output},eq,false,nullptr);
+    require(off.find("GraphicEQ:")==none && once(off,"Preamp: -11"),"Turning off personal EQ did not restore model EQ");
+    profile.enabled = true;
+    profile.thresholds[0][0] = 60;
+    hearing::save(dir,output,profile);
+    require(!hearing::load(dir,output),"Invalid threshold accepted");
+    hearing::save(dir,output,std::nullopt);
+    require(!hearing::load(dir,output),"Removed hearing profile returned");
 }
 
 void checkProfiles(const fs::path& dir,const Endpoint& a,const Endpoint& b,const Endpoint& noFront,
@@ -584,6 +648,12 @@ void run()
     Equalizer eq;
     eq.output = -6;
     eq.bands = {{1300,-3,1.2f},{70,2,1,0,false}};
+    {
+        const Folder hearingDir;
+        require(SetEnvironmentVariableW(L"PUBLIC",hearingDir.path.c_str()),"Cannot isolate hearing test");
+        checkHearing(hearingDir.path,a,b,eq,room);
+        require(SetEnvironmentVariableW(L"PUBLIC",dir.c_str()),"Cannot restore isolated publisher");
+    }
     checkProfiles(dir,a,b,noFront,eq,room);
     const std::string legacy = "Preamp: -12 dB\r\n";
     const auto file = dir/L"config.txt";

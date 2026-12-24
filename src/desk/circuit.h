@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -10,6 +11,7 @@
 struct Endpoint;
 struct SoundRoom;
 struct Equalizer;
+Equalizer readHeadphoneCorrection(const std::filesystem::path& data);
 
 // One Studio publisher per active room. The two snapshots must stay mapped
 // independently, even while Desk is updating only one of them.
@@ -33,4 +35,6 @@ private:
     LyraStudio* music = nullptr;
     LyraStudio* media = nullptr;
     std::optional<std::string> correction;
+    std::map<std::wstring,std::string> hearingFilters;
+    const std::string& correctionFor(const std::filesystem::path& data,const Endpoint& output);
 };

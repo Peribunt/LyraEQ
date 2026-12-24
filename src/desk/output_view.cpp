@@ -33,23 +33,26 @@ void Desk::outputBar(Rect bounds)
     canvas.line({divider,y-19},{divider,y+19},border);
     const bool saved = !headphoneName.empty();
     const auto shortcut=box(divider+7,y-30,x-divider-14,60);
-    const auto selector=saved ? C::SavedPhones : C::CorrectionLink;
+    const bool personal = personalCorrection();
+    const auto selector = saved ? C::SavedPhones : personal ? C::HearingLink : C::CorrectionLink;
     zone(shortcut,selector);
     const float over=menu==C::SavedPhones ? 1.f : highlight({selector});
     if (over) canvas.fill(shortcut,panel,8,over);
     if (saved) chevron({x-28,y},correctionArrow,menu==C::SavedPhones);
-    const bool applied=!headphoneId.empty();
-    const auto ink=applied && !bypass ? accent : soft;
+    const bool model = !headphoneId.empty();
+    const auto ink=(model || personal) && !bypass ? accent : soft;
     const float cx=divider+30;
     canvas.ring({cx,y-1},9,ink,1.8f);
     canvas.fill(box(cx-11,y-1,22,12),background);
     if (over) canvas.fill(box(cx-11,y-1,22,12),panel,0,over);
     for (float s : {-1.f,1.f}) canvas.fill(box(cx+s*8-2.5f,y-1,5,10),ink,2);
     const float textWidth=x-divider-(saved ? 94 : 62);
-    canvas.text(!saved ? L"Headphones" : applied ? headphoneName : L"None",box(divider+50,y-23,textWidth,24),15,white,550);
-    canvas.text(!saved ? L"Set up correction  →" :
-                !applied ? L"Headphone correction  ·  Off" : bypass ? L"Correction  ·  Bypassed" : L"Headphone correction",
-                box(divider+50,y+1,textWidth,24),13,saved ? muted : accent);
+    canvas.text(model ? headphoneName : personal ? L"Personal correction" : saved ? L"None" : L"Headphones",
+                box(divider+50,y-23,textWidth,24),15,white,550);
+    canvas.text(bypass && (model || personal) ? L"Correction  ·  Bypassed" :
+                model && personal ? L"Headphone + personal EQ" : personal ? L"Hearing test" :
+                model ? L"Headphone correction" : saved ? L"Headphone correction  ·  Off" : L"Set up correction  →",
+                box(divider+50,y+1,textWidth,24),13,saved && !personal ? muted : accent);
     const float end = width-141;
     const bool listening = !audio.monitorInput.source().empty();
     const bool update = !listening && !audio.noSync && audio.needsRoomUpdate && !audio.installing() &&

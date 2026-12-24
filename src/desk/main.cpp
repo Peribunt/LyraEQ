@@ -158,6 +158,7 @@ LRESULT Desk::message(UINT msg, WPARAM wp, LPARAM lp)
         mixerTick();
         correctionTick();
         analysisTick();
+        hearingTick();
         trackingTick();
         updateTick();
         if ((menu==C::Inputs && inputs!=audio.inputRevision) || listening==audio.monitorInput.source().empty()) refresh();
@@ -192,7 +193,12 @@ LRESULT Desk::message(UINT msg, WPARAM wp, LPARAM lp)
             }
         }
         return 0;
-    case WM_KILLFOCUS: finishSize(true); focusSearch(false); menu = C::None; break;
+    case WM_KILLFOCUS:
+        hearingTest.playback.stop();
+        finishSize(true);
+        focusSearch(false);
+        menu = C::None;
+        break;
     case WM_SETCURSOR:
         if (LOWORD(lp)==HTCLIENT) {
             const Hit target = pressed.id == C::None ? hover : pressed;
@@ -215,6 +221,11 @@ LRESULT Desk::message(UINT msg, WPARAM wp, LPARAM lp)
         if (wp==VK_ESCAPE && updateNotice && menu==C::None) { updateNotice = false; refresh(); }
         else if (editing.id!=C::None) sizeKey(wp);
         else if (advanced && page==0 && menu==C::None && correctionKey(wp)) return 0;
+        else if (wp==VK_ESCAPE && advanced && page==hearingPage && menu==C::None &&
+                 (hearingTest.stage==HearingSession::Testing || hearingTest.playback.busy())) {
+            hearingTest.reset();
+            refresh();
+        }
         else if (wp==VK_ESCAPE && pressed.id==C::AppRoute) {
             releasePointer();
             changed = false;
@@ -230,7 +241,7 @@ LRESULT Desk::message(UINT msg, WPARAM wp, LPARAM lp)
             if (lp & (1LL<<30)) return 0;
             if (parameter(focus.id)) {
                 if (focus.index) adjust(focus,float(focus.index));
-                else if (focus.id!=C::InputGain) editSize({C::Readout,int(focus.id)});
+                else if (focus.id!=C::InputGain && focus.id!=C::HearingLevel) editSize({C::Readout,int(focus.id)});
             } else {
                 menu=C::None;
                 activate(focus);
@@ -265,6 +276,7 @@ LRESULT Desk::message(UINT msg, WPARAM wp, LPARAM lp)
         if (!wp) return 0;
         [[fallthrough]];
     case WM_CLOSE:
+        hearingTest.playback.stop();
         if (msg==WM_CLOSE && (audio.installing() || routePhase==RoutePhase::Starting || routePhase==RoutePhase::Installing)) {
             if (inTray) showDesk(window);
             notify(L"Finish audio setup before closing Desk.");
