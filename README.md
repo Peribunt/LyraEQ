@@ -2,13 +2,13 @@
   <img src="assets/lyra-eq.png" alt="Lyra EQ logo" width="132" height="132">
 </p>
 
-<h1 align="center">Lyra EQ — Release 1.0.7</h1>
+<h1 align="center">Lyra EQ — Beta 1.1.0</h1>
 
 <p align="center"><b>Native DirectX 11 equalizer, binaural room simulator and Windows audio engine.</b></p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/branch-main-20201f?style=flat-square&labelColor=151514" alt="Branch: main">
-  <img src="https://img.shields.io/badge/version-1.0.7-2ea043?style=flat-square&labelColor=151514" alt="Version 1.0.7">
+  <img src="https://img.shields.io/badge/branch-experimental--beta-20201f?style=flat-square&labelColor=151514" alt="Branch: experimental-beta">
+  <img src="https://img.shields.io/badge/version-1.1.0b-2ea043?style=flat-square&labelColor=151514" alt="Version 1.1.0b">
   <img src="https://img.shields.io/badge/platform-Windows%20x64-20201f?style=flat-square&labelColor=151514" alt="Windows x64">
   <img src="https://img.shields.io/badge/UI-DirectX%2011-30302e?style=flat-square&labelColor=151514" alt="DirectX 11">
   <img src="https://img.shields.io/badge/engine-Equalizer%20APO%201.4.2-20201f?style=flat-square&labelColor=151514" alt="Equalizer APO 1.4.2">
@@ -17,7 +17,7 @@
 
 <p align="center">
   Lyra Desk is a native Windows application for live system EQ, binaural room simulation and measured headphone correction.
-  It pairs a custom DirectX 11 interface with the Lyra EQ 1.0.6 backend and a customized Equalizer APO 1.4.2 engine.
+  It pairs a custom DirectX 11 interface with the Lyra EQ 1.1.0b backend and a customized Equalizer APO 1.4.2 engine.
 </p>
 
 <p align="center">
@@ -86,12 +86,14 @@
 - **Native DirectX 11 UI** built on the standalone C++ Lyra UI framework — no Electron, WebView or browser runtime.
 - **Six-source room simulation** in the live Windows audio service: mains plus up to four movable bass-only WF woofers with a 24 dB/oct low-pass, 13 room presets, 24 materials and a Glass room 2.2 layout.
 - **Room-scoped EQ bypass** keeps the main EQ and preamp on original channels when mixed in; headphone correction follows the final mix.
+- **Sound Adjustments** tab for busy music: clarity, pre-delay, early/late balance, HF damping, tail decay, wet/presence ducking, wet limiter, wet width, bass mono, and Dense/Critical/Live presets; speaker Pattern and Beam width now shape the audio paths.
+- **Hearing test and per-ear correction** after headphone EQ, with a manual reference-level test, saved per-output profiles, and shared preamp headroom.
 - **System-level integration** with per-output APO setup, post-APO meters, atomic config writes, backup/restore and a per-user installer that installs or updates the bundled Equalizer APO engine.
 - **Built for accuracy** with runtime AVX-512F / AVX2+FMA / SSE2 / scalar dispatch, adaptive hybrid partitioned convolution and bit-exact verification.
 
 ## Download & quick start
 
-**[Download LyraEQ-Setup.exe](https://github.com/Peribunt/LyraEQ/releases/download/1.0.7/LyraEQ-Setup.exe)** · [1.0.7 release notes](https://github.com/Peribunt/LyraEQ/releases/tag/1.0.7)
+**[Download LyraEQ-Setup.exe](https://github.com/Peribunt/LyraEQ/releases/download/1.1.0b/LyraEQ-Setup.exe)** · [1.1.0b release notes](https://github.com/Peribunt/LyraEQ/releases/tag/1.1.0b)
 
 **Portable:** run `LyraEQ.exe` or `launch-desk.cmd` from the repository root.
 
@@ -115,7 +117,7 @@ LyraEQ.exe --no-sync --no-update --data-dir "%TEMP%\LyraDeskPreview"
 | Layer | Technology | Role |
 | --- | --- | --- |
 | **Desk UI** | C++17/20 + DirectX 11 | Native window, Direct2D/Direct3D rendering, custom Lyra UI widgets, 3D room scene and live controls |
-| **Backend** | Rust 1.0.6 DLL | DSP, EQ state, room synthesis, persistence and C ABI (`LyraEQBackend.dll`) |
+| **Backend** | Rust 1.1.0b DLL | DSP, EQ state, room synthesis, persistence and C ABI (`LyraEQBackend.dll`) |
 | **Audio engine** | Equalizer APO 1.4.2 | Customized APO with dynamic room convolution, SIMD kernels, shared-memory room parameters and device setup helper |
 | **Installer** | C++ per-user setup | Installs Desk and runtime, installs/updates the bundled Equalizer APO engine, backs up non-Lyra installs and preserves settings |
 
