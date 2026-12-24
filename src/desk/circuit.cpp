@@ -521,7 +521,14 @@ std::string Circuit::buildRouted(const std::filesystem::path& data,const Endpoin
                 route(result,cableId,publishRoom(music,*room,originalGain(*room),false));
             }
         }
-        // Media and system sounds still use the physical output's APO.
+        // Media and system sounds still use the physical output's APO. The
+        // routed Music relay is a raw stream, so it skips pre-mix processing;
+        // Equalizer APO installations that register both stages can still run
+        // the post-mix APO on it. Keep the physical chain in pre-mix while
+        // bypassEq is active so the relay is not equalized a second time while
+        // Media and system sounds keep their EQ and correction.
+        if (room && room->bypassEq)
+            result += "Stage: pre-mix\r\n";
         if (!before.empty()) route(result,id,before);
         route(result,id,filters);
         if (!after.empty()) route(result,id,after);

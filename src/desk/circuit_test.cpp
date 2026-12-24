@@ -134,6 +134,10 @@ void checkRouted(Circuit& circuit,const fs::path& dir,const Endpoint& cable,cons
     require(once(physical,"Preamp: -6") && once(physical,"Fc 1300 Hz") && once(physical,"Preamp: -11") &&
             physical.find("Fc 1300 Hz")<physical.find("Preamp: -11") && physical.find("DynamicConvolution:")==none,
             "Shared output must apply EQ then correction exactly once");
+    const auto physicalDevice = config.find("Device: "+std::string(output.guid.begin(),output.guid.end()));
+    const auto premix = config.find("Stage: pre-mix\r\n");
+    require(premix!=none && physicalDevice!=none && premix<physicalDevice,
+            "Routed bypass did not move Media processing to the pre-mix stage");
     const auto normal = circuit.build(dir,{output},eq,false,nullptr);
     require(physical==playback(normal,output) && routed(nullptr)==normal,
             "Disabling Room changed shared EQ or left processing on Music");
