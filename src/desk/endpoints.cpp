@@ -374,6 +374,62 @@ struct Peaks {
     }
 };
 
+constexpr int SPECTRUM_FFT_SIZE = 4096;
+constexpr float SPECTRUM_PI = 3.14159265358979323846f;
+
+void analyzeSpectrum(const std::array<float,SPECTRUM_FFT_SIZE>& history,size_t write,int rate,
+                     std::array<float,LYRA_SPECTRUM_BANDS>& bands)
+{
+    constexpr int N = SPECTRUM_FFT_SIZE;
+    std::array<float,N> re{}, im{};
+    for (int i=0;i<N;++i) {
+        const float window = .5f-.5f*std::cos(2.f*SPECTRUM_PI*i/(N-1));
+        re[i] = history[(write+i)%N]*window;
+    }
+    for (int i=1,j=0;i<N;++i) {
+        int bit = N>>1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i<j) {
+            std::swap(re[i],re[j]);
+            std::swap(im[i],im[j]);
+        }
+    }
+    for (int len=2;len<=N;len<<=1) {
+        const float angle = -2.f*SPECTRUM_PI/len;
+        const float stepR = std::cos(angle), stepI = std::sin(angle);
+        for (int i=0;i<N;i+=len) {
+            float wR = 1, wI = 0;
+            for (int j=0;j<len/2;++j) {
+                const int a = i+j, b = a+len/2;
+                const float vR = re[b]*wR-im[b]*wI;
+                const float vI = re[b]*wI+im[b]*wR;
+                re[b] = re[a]-vR;
+                im[b] = im[a]-vI;
+                re[a] += vR;
+                im[a] += vI;
+                const float nextR = wR*stepR-wI*stepI;
+                wI = wR*stepI+wI*stepR;
+                wR = nextR;
+            }
+        }
+    }
+    const float safeRate = rate>0 ? float(rate) : 48000.f;
+    const float scale = 4.f/float(N);
+    for (int band=0;band<LYRA_SPECTRUM_BANDS;++band) {
+        const float f0 = 20.f*std::pow(1000.f,float(band)/LYRA_SPECTRUM_BANDS);
+        const float f1 = 20.f*std::pow(1000.f,float(band+1)/LYRA_SPECTRUM_BANDS);
+        const int lo = std::clamp(int(std::lround(f0*N/safeRate)),1,N/2-1);
+        const int hi = std::clamp(int(std::lround(f1*N/safeRate)),lo,N/2-1);
+        float magnitude = 0;
+        for (int bin=lo;bin<=hi;++bin)
+            magnitude = std::max(magnitude,std::hypot(re[bin],im[bin]));
+        const float amplitude = std::clamp(magnitude*scale,0.f,1.f);
+        const float db = 20.f*std::log10(std::max(amplitude,1e-5f));
+        bands[band] = std::clamp((db+60.f)/60.f,0.f,1.f);
+    }
+}
+
 // Binary contract with EqualizerAPO::publishPeakMeter (Lyra 0.0.7).
 struct Slot {
     volatile LONG claimed, left, right, clipL, clipR;
@@ -438,7 +494,9 @@ struct Tap {
 struct Loopback {
     ComPtr<IAudioClient> client;
     ComPtr<IAudioCaptureClient> capture;
-    int channels = 0;
+    int channels = 0, rate = 48000;
+    std::array<float,SPECTRUM_FFT_SIZE> history{};
+    size_t historyWrite = 0;
     ~Loopback() { if (capture) client->Stop(); }
 
     HRESULT start(const std::wstring& id)
@@ -462,6 +520,9 @@ struct Loopback {
         WAVEFORMATEX stereo{WAVE_FORMAT_IEEE_FLOAT, 2, mix->nSamplesPerSec, mix->nSamplesPerSec * 8, 8, 32, 0};
         auto* format = native ? mix : &stereo;
         channels = format->nChannels;
+        rate = format->nSamplesPerSec>0 ? int(format->nSamplesPerSec) : 48000;
+        history.fill(0);
+        historyWrite = 0;
         const DWORD flags = AUDCLNT_STREAMFLAGS_LOOPBACK | (native ? 0 : AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM);
         hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 1000000, 0, format, nullptr);
         CoTaskMemFree(mix);
@@ -470,26 +531,43 @@ struct Loopback {
         return FAILED(hr) ? hr : client->Start();
     }
 
-    HRESULT read(Peaks& peaks)
+    HRESULT read(Peaks& peaks,std::array<float,LYRA_SPECTRUM_BANDS>& bands,bool& updated)
     {
+        updated = false;
+        bool received = false;
         for (;;) {
             BYTE* data;
             UINT32 frames;
             DWORD flags;
             HRESULT hr = capture->GetBuffer(&data, &frames, &flags, nullptr, nullptr);
-            if (hr == AUDCLNT_S_BUFFER_EMPTY) return S_OK;
+            if (hr == AUDCLNT_S_BUFFER_EMPTY) break;
             if (FAILED(hr)) return hr;
             if (!(flags & AUDCLNT_BUFFERFLAGS_SILENT)) {
                 const auto* sample = reinterpret_cast<const float*>(data);
                 for (UINT32 i = 0; i < frames; ++i, sample += channels) {
-                    const float l = std::abs(sample[0]), r = std::abs(sample[channels > 1 ? 1 : 0]);
+                    const float rawL = sample[0], rawR = sample[channels > 1 ? 1 : 0];
+                    const float l = std::abs(rawL), r = std::abs(rawR);
                     if (std::isfinite(l)) peaks.left = std::max(peaks.left, l);
                     if (std::isfinite(r)) peaks.right = std::max(peaks.right, r);
+                    const float mono = std::isfinite(rawL) && std::isfinite(rawR) ? .5f*(rawL+rawR) : 0.f;
+                    history[historyWrite++] = mono;
+                    if (historyWrite == history.size()) historyWrite = 0;
+                }
+            } else {
+                for (UINT32 i = 0; i < frames; ++i) {
+                    history[historyWrite++] = 0.f;
+                    if (historyWrite == history.size()) historyWrite = 0;
                 }
             }
+            received = true;
             hr = capture->ReleaseBuffer(frames);
             if (FAILED(hr)) return hr;
         }
+        if (received) {
+            analyzeSpectrum(history,historyWrite,rate,bands);
+            updated = true;
+        }
+        return S_OK;
     }
 };
 
@@ -635,6 +713,8 @@ struct Meter::State {
     unsigned request = 0;
     bool quit = false, clearing = false, tapping = false;
     Peaks pending;
+    std::array<float,LYRA_SPECTRUM_BANDS> pendingSpectrum{};
+    bool spectrumPending = false;
     HRESULT result = E_PENDING;
 
     // UI thread only.
@@ -671,14 +751,17 @@ struct Meter::State {
             HRESULT hr = com.hr;
             for (;;) {
                 Peaks peaks;
+                std::array<float,LYRA_SPECTRUM_BANDS> bands{};
+                bool haveSpectrum = false;
                 const bool matched = key.size() == 38 && tap.poll(key, peaks);
-                if (matched) {
-                    stream.reset();
-                    retry = 0;
-                } else if (SUCCEEDED(com.hr)) {
+                if (SUCCEEDED(com.hr)) {
                     if (!stream && GetTickCount64() >= retry) hr = stream.emplace().start(device);
                     if (stream) {
-                        if (SUCCEEDED(hr)) hr = stream->read(peaks);
+                        if (SUCCEEDED(hr)) {
+                            bool updated = false;
+                            hr = stream->read(peaks,bands,updated);
+                            haveSpectrum = SUCCEEDED(hr) && updated;
+                        }
                         if (FAILED(hr)) {
                             stream.reset();
                             retry = GetTickCount64() + 1000;
@@ -690,7 +773,15 @@ struct Meter::State {
                 if (obsolete()) break;
                 tapping = matched;
                 result = matched ? S_OK : hr;
-                if (!clearing) pending.merge(peaks);
+                if (!clearing) {
+                    pending.merge(peaks);
+                    if (haveSpectrum) {
+                        pendingSpectrum = bands;
+                        spectrumPending = true;
+                    }
+                } else {
+                    spectrumPending = false;
+                }
                 clearing = false;
                 if (changed.wait_for(publish, FAILED(result) ? 100ms : 16ms, obsolete)) break;
             }
@@ -714,11 +805,14 @@ void Meter::monitor(const Endpoint* endpoint)
         state->guid = endpoint ? endpoint->guid.c_str() : L"";
         ++state->request;
         state->pending = {};
+        state->pendingSpectrum = {};
+        state->spectrumPending = false;
         state->clearing = state->tapping = false;
         state->displayed = state->result = E_PENDING;
     }
     state->changed.notify_one();
     left = right = holdL = holdR = 0;
+    spectrum.fill(0);
     clipL = clipR = tap = available = false;
     status = endpoint ? L"Connecting" : L"No output";
     state->last = GetTickCount64();
@@ -728,9 +822,12 @@ void Meter::reset()
 {
     holdL = holdR = 0;
     clipL = clipR = false;
+    spectrum.fill(0);
     if (!state) return;
     std::lock_guard lock(state->mutex);
     state->pending = {};
+    state->pendingSpectrum = {};
+    state->spectrumPending = false;
     state->clearing = true;
 }
 
@@ -738,12 +835,15 @@ void Meter::tick()
 {
     if (!state) return;
     Peaks peaks;
+    std::array<float,LYRA_SPECTRUM_BANDS> pendingSpectrum{};
     HRESULT hr;
-    bool matched;
+    bool matched, hasSpectrum;
     {
         std::lock_guard lock(state->mutex);
         if (state->id.empty()) return;
         peaks = std::exchange(state->pending, {});
+        pendingSpectrum = state->pendingSpectrum;
+        hasSpectrum = std::exchange(state->spectrumPending, false);
         hr = state->result;
         matched = state->tapping;
     }
@@ -760,10 +860,19 @@ void Meter::tick()
     }
     const auto now = GetTickCount64();
     const auto elapsed = now - std::exchange(state->last, now);
+    const float spectrumDecay = std::exp(-1.5f * static_cast<float>(elapsed) / 1000.f);
+    bool spectrumActive = false;
+    for (int i=0;i<LYRA_SPECTRUM_BANDS;++i) {
+        float next = spectrum[i]*spectrumDecay;
+        if (hasSpectrum) next = std::max(next, pendingSpectrum[i]);
+        spectrum[i] = next;
+        if (next > .001f) spectrumActive = true;
+    }
     constexpr float warning = .89125094f; // −1 dBFS
     clipL |= peaks.clipL || peaks.left >= warning;
     clipR |= peaks.clipR || peaks.right >= warning;
-    if (left == 0 && right == 0 && holdL == 0 && holdR == 0 && peaks.left == 0 && peaks.right == 0) return;
+    if (left == 0 && right == 0 && holdL == 0 && holdR == 0 && peaks.left == 0 && peaks.right == 0 &&
+        !spectrumActive) return;
     const float decay = std::pow(10.f, -24.f * static_cast<float>(elapsed) / 20000.f);
     auto update = [&](float peak, float& level, float& hold, ULONGLONG& until) {
         level = std::max(peak, level > .001f ? level * decay : 0.f);

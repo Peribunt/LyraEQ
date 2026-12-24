@@ -261,7 +261,7 @@ private:
     void sizeChar(wchar_t ch);
     void finishSize(bool accept, bool keepInvalid = false);
     void drawSize(Rect r);
-    bool animating() const { return roomView && !advanced && !mixerView && reflections && visibleDesk(); }
+    bool animating() const { return roomView && !advanced && !mixerView && (reflections || inspector==Room::adjustTab) && visibleDesk(); }
     bool bypass = false;
     bool pending = false;
     bool split = true, modified = false;

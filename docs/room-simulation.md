@@ -155,7 +155,10 @@ pass. Each filter can be enabled, bypassed, selected, removed or changed
 between shapes; Bell and shelf shapes use the reflection rate as attenuation
 (100% unchanged, 0% fully absorbed), while cuts, notch, band pass and all pass
 shape the wet spectrum directly. Filters shape the reflected/tail field only,
-leaving the direct path untouched; overlapping filters multiply. **Pre-delay** offsets
+leaving the direct path untouched; overlapping filters multiply. The graph
+background displays a live output-spectrum visualizer weighted by the current
+reflection rate, showing the reflected energy at each frequency in real time.
+**Pre-delay** offsets
 reflections and the late tail behind the direct sound; **Early refl.** and
 **Late tail** balance the wet components; **Clarity**
 scales wet reflections/tail and adds HF damping; **HF damping** darkens

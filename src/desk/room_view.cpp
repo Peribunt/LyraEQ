@@ -248,6 +248,24 @@ void Desk::roomPanel()
         reflectionPlot = plot;
         zone(plot,C::ReflectionPlot);
         canvas.fill(plot,raised,4,.22f);
+        if (audio.available) {
+            canvas.clip(plot);
+            const float span = plot.right-plot.left;
+            const float barWidth = std::max(2.f,span/LYRA_SPECTRUM_BANDS*.72f);
+            for (int i=0;i<LYRA_SPECTRUM_BANDS;++i) {
+                const float energy = std::clamp(audio.spectrum[i],0.f,1.f);
+                if (energy<=.001f) continue;
+                const float hz = spectrumBandHz(i);
+                const float rate = std::clamp(room.reflectionRate(hz)/100.f,0.f,1.f);
+                const float height = (plot.bottom-plot.top)*energy*rate;
+                if (height<=.5f) continue;
+                const float cx = plot.left+normalized(hz,20.f,20000.f)*span;
+                const float left = std::max(plot.left,cx-barWidth*.5f);
+                const float right = std::min(plot.right,cx+barWidth*.5f);
+                canvas.fill({left,plot.bottom-height,right,plot.bottom},accent,1.5f,.16f+.14f*energy);
+            }
+            canvas.unclip();
+        }
         for (int pct : {0,25,50,75,100}) {
             const float y = plot.bottom-(pct/100.f)*(plot.bottom-plot.top);
             canvas.line({plot.left,y},{plot.right,y},soft,1,pct%50 ? .08f : .22f);
