@@ -420,6 +420,8 @@ pub struct RoomState {
     pub presence_duck_db: f64,
     #[serde(default)]
     pub limiter: bool,
+    #[serde(default = "default_binaural_amount")]
+    pub binaural_amount: f64,
     #[serde(default)]
     pub reflection_filters: Vec<ReflectionFilter>,
 }
@@ -444,6 +446,12 @@ pub const MIN_DUCKING_DB: f64 = 0.0;
 pub const MAX_DUCKING_DB: f64 = 9.0;
 pub const MIN_PRESENCE_DUCK_DB: f64 = 0.0;
 pub const MAX_PRESENCE_DUCK_DB: f64 = 9.0;
+pub const MIN_BINAURAL_AMOUNT: f64 = 0.0;
+pub const MAX_BINAURAL_AMOUNT: f64 = 1.0;
+
+fn default_binaural_amount() -> f64 {
+    1.0
+}
 
 pub const MAX_WOOFERS: usize = 4;
 pub const MIN_WOOFER_LOWPASS_HZ: f64 = 40.0;
@@ -517,6 +525,7 @@ impl Default for RoomState {
             ducking_db: 0.0,
             presence_duck_db: 0.0,
             limiter: false,
+            binaural_amount: default_binaural_amount(),
             reflection_filters: Vec::new(),
         }
     }
@@ -661,6 +670,12 @@ pub fn normalize_room_value(raw: &Value) -> RoomState {
     let ducking_db = clamp_value(value_f64(source.get("duckingDb"), 0.0), MIN_DUCKING_DB, MAX_DUCKING_DB, 0.0);
     let presence_duck_db = clamp_value(value_f64(source.get("presenceDuckDb"), 0.0), MIN_PRESENCE_DUCK_DB, MAX_PRESENCE_DUCK_DB, 0.0);
     let limiter = source.get("limiter").and_then(|value| value.as_bool()).unwrap_or(false);
+    let binaural_amount = clamp_value(
+        value_f64(source.get("binauralAmount"), default_binaural_amount()),
+        MIN_BINAURAL_AMOUNT,
+        MAX_BINAURAL_AMOUNT,
+        default_binaural_amount(),
+    );
     let mut reflection_filters = Vec::new();
     if let Some(filters) = source.get("reflectionFilters").and_then(|value| value.as_array()) {
         for raw_filter in filters.iter().take(MAX_REFLECTION_FILTERS) {
@@ -749,6 +764,7 @@ pub fn normalize_room_value(raw: &Value) -> RoomState {
         ducking_db,
         presence_duck_db,
         limiter,
+        binaural_amount,
         reflection_filters,
     }
 }
@@ -1256,6 +1272,7 @@ mod tests {
             "duckingDb": 99,
             "presenceDuckDb": 99,
             "limiter": true,
+            "binauralAmount": 99,
             "aimDegrees": [90, 999],
             "aimPitchDeg": [999, -999],
             "beamWidthDeg": [10, 999]
@@ -1272,6 +1289,7 @@ mod tests {
         assert_eq!(room.ducking_db, MAX_DUCKING_DB);
         assert_eq!(room.presence_duck_db, MAX_PRESENCE_DUCK_DB);
         assert!(room.limiter);
+        assert_eq!(room.binaural_amount, MAX_BINAURAL_AMOUNT);
         assert_eq!(room.aim_degrees.len(), 2);
         assert_eq!(room.aim_degrees[0], 90.0);
         assert_eq!(room.aim_degrees[1], 360.0);

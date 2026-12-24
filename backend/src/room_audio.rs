@@ -122,6 +122,12 @@ fn delta_kernel() -> Kernel {
     Kernel { half: 0, data: vec![1.0] }
 }
 
+fn centered_delta_kernel(half: usize) -> Kernel {
+    let mut data = vec![0.0; half * 2 + 1];
+    data[half] = 1.0;
+    Kernel { half, data }
+}
+
 fn scale_kernel(kernel: &Kernel, scale: f64) -> Kernel {
     if scale == 1.0 {
         return kernel.clone();
@@ -224,20 +230,25 @@ fn scaled_half(base_half: i32, sample_rate: f64) -> usize {
     ((base_half as f64 * sample_rate) / 48000.0).round().max(base_half as f64) as usize
 }
 
-fn design_ear_kernel(curve: &EarCurve, sample_rate: f64) -> Kernel {
+fn design_ear_kernel(curve: &EarCurve, sample_rate: f64, binaural_amount: f64) -> Kernel {
+    let half = scaled_half(EAR_HALF, sample_rate);
+    if binaural_amount <= 0.0 {
+        return centered_delta_kernel(half);
+    }
     let frequencies = &curve.frequencies;
     let gains = &curve.gain_db;
     let response_fn = |frequency: f64| {
-        let gain_db = interpolate_log(frequencies, gains, frequency) * EAR_BASE_MIX;
+        let gain_db = interpolate_log(frequencies, gains, frequency) * EAR_BASE_MIX * binaural_amount;
         10.0f64.powf(clamp(gain_db, -60.0, 40.0) / 20.0)
     };
-    design_symmetric_kernel(response_fn, sample_rate, scaled_half(EAR_HALF, sample_rate), 512)
+    design_symmetric_kernel(response_fn, sample_rate, half, 512)
 }
 
-fn design_pinna_kernel(level: i32, sample_rate: f64, cache: &mut HashMap<i32, Kernel>) -> Kernel {
+fn design_pinna_kernel(level: i32, sample_rate: f64, binaural_amount: f64, cache: &mut HashMap<i32, Kernel>) -> Kernel {
+    let half = scaled_half(PINNA_HALF, sample_rate);
     let key = clamp(level as f64, -PINNA_LEVELS as f64, PINNA_LEVELS as f64) as i32;
-    if key == 0 {
-        return delta_kernel();
+    if key == 0 || binaural_amount <= 0.0 {
+        return centered_delta_kernel(half);
     }
     if let Some(cached) = cache.get(&key) {
         return cached.clone();
@@ -247,10 +258,10 @@ fn design_pinna_kernel(level: i32, sample_rate: f64, cache: &mut HashMap<i32, Ke
         let f = frequency.max(1.0);
         let front_cue = (-0.5 * ((f / PINNA_CUE_FRONT_HZ).ln() / 0.28).powi(2)).exp() * 2.2;
         let pinna_cue = (-0.5 * ((f / PINNA_CUE_REAR_HZ).ln() / 0.24).powi(2)).exp() * 1.8;
-        let directional_db = frontness * (front_cue + pinna_cue);
+        let directional_db = frontness * (front_cue + pinna_cue) * binaural_amount;
         10.0f64.powf(clamp(directional_db, -6.0, 6.0) / 20.0)
     };
-    let kernel = design_symmetric_kernel(response_fn, sample_rate, scaled_half(PINNA_HALF, sample_rate), 256);
+    let kernel = design_symmetric_kernel(response_fn, sample_rate, half, 256);
     cache.insert(key, kernel.clone());
     kernel
 }
@@ -439,22 +450,23 @@ fn design_absorption_kernel(
     kernel
 }
 
-fn design_head_kernel(level: i32, sample_rate: f64, cache: &mut HashMap<i32, Kernel>) -> Kernel {
+fn design_head_kernel(level: i32, sample_rate: f64, binaural_amount: f64, cache: &mut HashMap<i32, Kernel>) -> Kernel {
+    let half = scaled_half(HEAD_HALF, sample_rate);
     let key = clamp_int(level as f64, 0, HEAD_LEVELS, 0);
-    if key == 0 {
-        return delta_kernel();
+    if key == 0 || binaural_amount <= 0.0 {
+        return centered_delta_kernel(half);
     }
     if let Some(cached) = cache.get(&key) {
         return cached.clone();
     }
-    let strength = key as f64 / HEAD_LEVELS as f64;
+    let strength = key as f64 / HEAD_LEVELS as f64 * binaural_amount;
     let response_fn = |frequency: f64| {
         let f = frequency.max(0.0);
         let hf = (f * f) / (f * f + 2500.0 * 2500.0);
         let attenuation_db = strength * (2.0 + 14.0 * hf);
         10.0f64.powf(-attenuation_db / 20.0)
     };
-    let kernel = design_symmetric_kernel(response_fn, sample_rate, scaled_half(HEAD_HALF, sample_rate), 64);
+    let kernel = design_symmetric_kernel(response_fn, sample_rate, half, 64);
     cache.insert(key, kernel.clone());
     kernel
 }
@@ -714,6 +726,7 @@ fn synthesize_room_response_subset(
         })
         .collect();
     let clarity_amount = clamp(finite_or(room.clarity, 0.0), 0.0, 100.0) / 100.0;
+    let binaural_amount = clamp(finite_or(room.binaural_amount, 1.0), 0.0, 1.0);
     let clarity_trim_db = -6.0 * clarity_amount;
     let early_gain_linear = 10.0f64.powf(
         (clamp(finite_or(room.early_gain_db, 0.0), -12.0, 6.0) + clarity_trim_db) / 20.0,
@@ -856,8 +869,8 @@ fn synthesize_room_response_subset(
                     } else {
                         absorption_kernel
                     };
-                    let head_kernel = design_head_kernel(shadow_level, sr, &mut head_cache);
-                    let pinna_kernel = design_pinna_kernel(pinna_level, sr, &mut pinna_cache);
+                    let head_kernel = design_head_kernel(shadow_level, sr, binaural_amount, &mut head_cache);
+                    let pinna_kernel = design_pinna_kernel(pinna_level, sr, binaural_amount, &mut pinna_cache);
                     let combined = convolve_kernels(&convolve_kernels(&absorption_kernel, &head_kernel), &pinna_kernel);
                     combined_cache.insert(combined_key, combined.clone());
                     combined
@@ -946,7 +959,7 @@ fn synthesize_room_response_subset(
         }
     }
 
-    let ear_kernel = design_ear_kernel(&curve, sr);
+    let ear_kernel = design_ear_kernel(&curve, sr, binaural_amount);
     let shaped_left = apply_zero_phase_kernel(&early_left, &ear_kernel);
     let shaped_right = apply_zero_phase_kernel(&early_right, &ear_kernel);
     let mut max_abs = 0.0f64;

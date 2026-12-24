@@ -156,6 +156,7 @@ static std::string roomState(const SoundRoom& r,bool live)
     state.SetNamedValue(L"bassMonoHz",number(r.bassMonoHz));
     state.SetNamedValue(L"duckingDb",number(r.duckingDb));
     state.SetNamedValue(L"presenceDuckDb",number(r.presenceDuckDb));
+    state.SetNamedValue(L"binauralAmount",number(r.binauralAmount));
     state.SetNamedValue(L"limiter",JsonValue::CreateBooleanValue(r.limiter));
     JsonArray filters;
     for (int i=0;i<r.reflectionFilterCount;++i) {

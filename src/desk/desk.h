@@ -44,7 +44,7 @@ enum class Control {
     EffectsOrder, ReverseChannels, CrossfeedFilter, Crossfeed,
     WooferElevation, WooferGain, WooferAutoGain, WooferPolarity, AutoFaceWoofers,
     Clarity, PreDelay, EarlyGain, TailGain, HfDamping, TailDecay, WetWidth, BassMono,
-    WetDucking, PresenceDuck, WetLimiter, AdjustPreset,
+    WetDucking, PresenceDuck, BinauralAmount, WetLimiter, AdjustPreset,
     ReflectionPlot, ReflectionNode, ReflectionAdd, ReflectionRemove, ReflectionReset,
     ReflectionHz, ReflectionQ, ReflectionRate,
     ReflectionEnable, ReflectionShapeMenu, ReflectionShape, ReflectionPrevious, ReflectionNext
@@ -55,6 +55,7 @@ inline bool parameter(Control id)
     return (id >= Control::Frequency && id <= Control::InputGain) || id == Control::Crossfeed ||
            id == Control::WooferElevation || id == Control::WooferGain || id == Control::HearingLevel ||
            (id >= Control::Clarity && id <= Control::PresenceDuck) ||
+           id == Control::BinauralAmount ||
            (id >= Control::ReflectionHz && id <= Control::ReflectionRate);
 }
 

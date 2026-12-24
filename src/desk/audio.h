@@ -33,6 +33,7 @@ struct SoundRoom : LyraRoom {
     float bassMonoHz = 0;
     float duckingDb = 0;
     float presenceDuckDb = 0;
+    float binauralAmount = 1;
     bool limiter = false;
     std::array<ReflectionFilter,LYRA_MAX_REFLECTION_FILTERS> reflectionFilters{};
     int reflectionFilterCount = 0;

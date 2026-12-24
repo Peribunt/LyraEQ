@@ -445,6 +445,45 @@ void checkSoundAdjustments(Circuit& circuit,const fs::path& data,const Endpoint&
             }
     }
     require(outputEnergy > inputEnergy*.9, "Original-channel dry path lost high-frequency quality");
+
+    auto directEnergy = [&](float amount, float hz) {
+        SoundRoom room{};
+        lyra_room_defaults(&room);
+        room.order = 0;
+        room.speakerCount = 1;
+        room.speakers[0] = {2,2,1.2f,0,1};
+        room.listener_x = 1;
+        room.listener_y = 2;
+        room.original = false;
+        room.preampDb = 0;
+        room.mix = 1;
+        room.tailGainDb = -12;
+        room.clarity = 100;
+        room.max_time_ms = 20;
+        room.binauralAmount = amount;
+        for (int face=0;face<LYRA_SURFACES;++face) room.material[face] = LYRA_CONCRETE;
+        auto filter = roomFilter(circuit.build(data,{output},flat,false,&room));
+        filter->initialize(48000,256,{L"L",L"R"});
+        double energy = 0.0;
+        for (int block=0;block<48;++block) {
+            std::array<float,256> left{},right{};
+            for (int i=0;i<256;++i) {
+                const float sample = .25f*std::sin(2.0f*3.14159265f*hz*(block*256+i)/48000.0f);
+                left[i] = right[i] = sample;
+            }
+            float* channels[]{left.data(),right.data()};
+            filter->process(channels,channels,256);
+            if (block >= 24)
+                for (int i=0;i<256;++i) energy += left[i]*left[i] + right[i]*right[i];
+        }
+        return energy;
+    };
+    const double flatLow = directEnergy(0.0f,1000.0f), flatHigh = directEnergy(0.0f,18000.0f);
+    const double fullLow = directEnergy(1.0f,1000.0f), fullHigh = directEnergy(1.0f,18000.0f);
+    require(flatHigh/flatLow > .8 && flatHigh/flatLow < 1.25,
+            "Zero binaural amount did not make the direct path flat");
+    require(fullHigh/fullLow < flatHigh/flatLow*.8,
+            "Binaural amount did not reduce head/pinna/ear coloration");
 }
 
 // Keep one processor running: a listener move must update the existing map,

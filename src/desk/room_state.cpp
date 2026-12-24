@@ -134,7 +134,7 @@ fs::path Room::save(const fs::path& folder) const
 std::string Room::presetText() const
 {
     std::ostringstream out;
-    out << "LyraRoom 14\n" << std::setprecision(9) << width << ' ' << depth << ' ' << height << ' ' << temperature_c << '\n';
+    out << "LyraRoom 15\n" << std::setprecision(9) << width << ' ' << depth << ' ' << height << ' ' << temperature_c << '\n';
     for (int id : material) out << id << ' ';
     out << order << ' ' << max_time_ms
         << '\n' << facing_deg << ' ' << listener_x << ' ' << listener_y << ' ' << mix << '\n';
@@ -151,7 +151,8 @@ std::string Room::presetText() const
     out << '\n';
     out << preDelayMs << ' ' << earlyGainDb << ' ' << tailGainDb << ' ' << clarity << ' '
         << hfDampingDb << ' ' << tailDecayScale << ' ' << wetWidth << ' ' << bassMonoHz << ' '
-        << duckingDb << ' ' << presenceDuckDb << ' ' << (limiter ? 1 : 0) << '\n';
+        << duckingDb << ' ' << presenceDuckDb << ' ' << (limiter ? 1 : 0) << ' '
+        << binauralAmount << '\n';
     out << reflectionFilterCount << '\n';
     for (int i=0;i<reflectionFilterCount;++i) {
         const auto& filter = reflectionFilters[i];
@@ -177,7 +178,8 @@ Room Room::parse(std::istream& in,bool* legacy)
     in >> r.width >> r.depth >> r.height >> r.temperature_c;
     for (int& id : r.material) in >> id;
     in >> r.order >> r.max_time_ms >> r.facing_deg >> r.listener_x >> r.listener_y >> r.mix;
-    const bool shapeHeader = header=="LyraRoom 14";
+    const bool binauralHeader = header=="LyraRoom 15";
+    const bool shapeHeader = binauralHeader || header=="LyraRoom 14";
     const bool filterHeader = shapeHeader || header=="LyraRoom 13";
     const bool adjustHeader = filterHeader || header=="LyraRoom 12";
     const bool autoFaceWoofersHeader = adjustHeader || header=="LyraRoom 11";
@@ -244,6 +246,8 @@ Room Room::parse(std::istream& in,bool* legacy)
             (limiterFlag!=0 && limiterFlag!=1))
             throw std::runtime_error("Invalid sound adjustments");
         r.limiter = limiterFlag!=0;
+        if (binauralHeader && (!(in >> r.binauralAmount) || !(r.binauralAmount>=0 && r.binauralAmount<=1)))
+            throw std::runtime_error("Invalid binaural amount");
     }
     if (filterHeader) {
         if (!(in >> r.reflectionFilterCount) || r.reflectionFilterCount<0 ||
@@ -537,6 +541,7 @@ Range Desk::range(C id) const
     case C::BassMono: return {0,200,5,L"%.0f Hz"};
     case C::WetDucking: return {0,9,.5f,L"%.1f dB"};
     case C::PresenceDuck: return {0,9,.5f,L"%.1f dB"};
+    case C::BinauralAmount: return {0,100,1,L"%.0f%%"};
     case C::ReflectionHz: return {20,20000,1,L"%.0f Hz",true};
     case C::ReflectionQ: return {.1f,20,.05f,L"%.2f"};
     case C::ReflectionRate: return {0,100,1,L"%.0f%%"};
@@ -571,6 +576,7 @@ float Desk::value(C id) const
     case C::BassMono: return room.bassMonoHz;
     case C::WetDucking: return room.duckingDb;
     case C::PresenceDuck: return room.presenceDuckDb;
+    case C::BinauralAmount: return room.binauralAmount*100.f;
     case C::ReflectionHz: case C::ReflectionQ: case C::ReflectionRate: {
         const int index = std::clamp(room.reflectionSelected,0,std::max(0,room.reflectionFilterCount-1));
         if (room.reflectionFilterCount<=0) return id==C::ReflectionHz ? 2000.f : id==C::ReflectionQ ? 1.f : 100.f;
@@ -652,6 +658,7 @@ void Desk::setValue(C id, float v)
     case C::BassMono: room.bassMonoHz = v; break;
     case C::WetDucking: room.duckingDb = v; break;
     case C::PresenceDuck: room.presenceDuckDb = v; break;
+    case C::BinauralAmount: room.binauralAmount = v/100.f; break;
     case C::ReflectionHz: case C::ReflectionQ: case C::ReflectionRate:
         if (room.reflectionFilterCount>0) {
             const int index = std::clamp(room.reflectionSelected,0,room.reflectionFilterCount-1);

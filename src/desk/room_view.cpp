@@ -182,7 +182,7 @@ void Desk::roomPanel()
     }
     const bool directional = speaker && room.aim.width_deg[inspector-2]>0;
     const bool woofer = speaker && room.woofer(inspector-2);
-    const int rows = adjust ? 21 : all ? 18 : speaker ? (woofer?8:10) : inspector==Room::soundTab ? 7+room.speakerCount : 5+room.speakerCount;
+    const int rows = adjust ? 22 : all ? 18 : speaker ? (woofer?8:10) : inspector==Room::soundTab ? 7+room.speakerCount : 5+room.speakerCount;
     const float start = adjust ? 264.f : speaker || all ? 152.f : 122.f;
     const float viewportBottom = height - 209;
     const float viewportHeight = std::max(1.f, viewportBottom - start);
@@ -401,8 +401,9 @@ void Desk::roomPanel()
         switchRow(box(x,middle(16)-row/2,w,row),{C::WetLimiter},L"Wet limiter",room.limiter,accent);
         section(17,L"Image");
         field(18,C::WetWidth,L"Wet width");
-        field(19,C::BassMono,L"Bass mono");
-        canvas.text(L"100% = unchanged · double-click graph to add",box(x,middle(20)-15,w,30),12,muted);
+        field(19,C::BinauralAmount,L"Binaural");
+        field(20,C::BassMono,L"Bass mono");
+        canvas.text(L"100% = unchanged · double-click graph to add",box(x,middle(21)-15,w,30),12,muted);
     } else if (all) {
         section(0,L"All Speakers");
         switchRow(box(x,middle(1)-row/2,w,row),{C::AutoFace},L"Auto-face all speakers",room.autoFace,accent);

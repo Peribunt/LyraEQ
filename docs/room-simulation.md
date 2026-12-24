@@ -160,7 +160,9 @@ background displays a live output-spectrum visualizer weighted by the current
 reflection rate, showing the reflected energy at each frequency in real time.
 **Pre-delay** offsets
 reflections and the late tail behind the direct sound; **Early refl.** and
-**Late tail** balance the wet components; **Clarity**
+**Late tail** balance the wet components; **Binaural** scales head shadow,
+pinna cues and ear resonance from 0% (flat stereo direct path) to 100% (full
+binaural coloration); **Clarity**
 scales wet reflections/tail and adds HF damping; **HF damping** darkens
 reflections and tail; **Tail decay** scales band-dependent RT60 (bass decays
 longer than mids/highs); **Wet width** and **Bass mono** shape only the wet

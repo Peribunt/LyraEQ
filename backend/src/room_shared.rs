@@ -210,6 +210,12 @@ fn snapshot_from_room(room: &RoomState, room_preamp_db: f64) -> PublishedRoomPar
         reflection_band_hz[index] = finite_f32(filter.hz);
         reflection_band_q_rate[index] = q11 | (rate14 << 11) | (shape3 << 25) | disabled;
     }
+    // Store binaural amount in the unused bits 28..30 of the first four
+    // reflection slots: 10 bits, with 0 reserved for legacy snapshots (100%).
+    let amount_raw = ((room.binaural_amount.clamp(0.0, 1.0) * 1000.0).round() as i32 + 1).clamp(1, 1001);
+    for (slot, packed) in reflection_band_q_rate.iter_mut().take(4).enumerate() {
+        *packed |= ((amount_raw >> (slot * 3)) & 0x7) << 28;
+    }
     let mut extra_speakers = [PublishedSpeaker::default(); EXTRA_SPEAKER_CAPACITY];
     let extra_speaker_count = room.woofers.len().min(EXTRA_SPEAKER_CAPACITY);
     for (slot, woofer) in extra_speakers.iter_mut().zip(room.woofers.iter()) {
@@ -1000,6 +1006,7 @@ mod tests {
         room.ducking_db = 5.0;
         room.presence_duck_db = 3.0;
         room.limiter = true;
+        room.binaural_amount = 0.35;
         room.reflection_filters = vec![
             crate::room_data::ReflectionFilter {
                 hz: 1800.0,
@@ -1091,9 +1098,14 @@ mod tests {
                 assert_eq!(on, filter.on);
             } else {
                 assert_eq!(actual.reflection_band_hz[index], 0.0);
-                assert_eq!(actual.reflection_band_q_rate[index], 0);
+                assert_eq!(actual.reflection_band_q_rate[index] & 0x0FFF_FFFF, 0);
             }
         }
+        let amount_raw: i32 = (0..4)
+            .map(|slot| ((actual.reflection_band_q_rate[slot] >> 28) & 0x7) << (slot * 3))
+            .sum();
+        assert!(amount_raw > 0);
+        assert!((((amount_raw - 1) as f32) / 1000.0 - room.binaural_amount as f32).abs() < 1e-3);
         for (index, woofer) in room.woofers.iter().enumerate() {
             let published = &actual.extra_speakers[index];
             assert!((published.x - woofer.x as f32).abs() < 1e-4);
