@@ -47,7 +47,15 @@ constexpr ThemePreset themes[] = {
     {"warm", L"Warm", 0x1b1510, 0x261e17, 0x382c21, 0x493a2c,
      0xfff3e2, 0xdbc8b3, 0xa8917b, 0x6e5b49, 0xffb36b},
     {"forest", L"Forest", 0x101712, 0x18231b, 0x24362a, 0x324a39,
-     0xf1f8f2, 0xc3d6c6, 0x8fa892, 0x5d7561, 0x7bd88f}
+     0xf1f8f2, 0xc3d6c6, 0x8fa892, 0x5d7561, 0x7bd88f},
+    {"rose", L"Rose", 0x1b1418, 0x261b21, 0x362831, 0x473641,
+     0xfff1f6, 0xdcc4cf, 0xa88a97, 0x705865, 0xff8fb1},
+    {"paper", L"Paper", 0xf2efe7, 0xe6e0d4, 0xd8d0c0, 0xc5bba8,
+     0x2a2620, 0x514a3e, 0x776e60, 0xa69b89, 0x2f6fed},
+    {"slate", L"Slate", 0x15181d, 0x1e232b, 0x2b323d, 0x3a4350,
+     0xf2f5f8, 0xc5ccd5, 0x929ca9, 0x606b78, 0x9db4d0},
+    {"sunset", L"Sunset", 0x1c1214, 0x28191c, 0x3a2428, 0x4c3036,
+     0xfff2ea, 0xe2c7ba, 0xac8e82, 0x725c54, 0xff8a5c}
 };
 }
 
@@ -196,32 +204,33 @@ void Desk::advancedPanel()
     const float spacing = std::min(88.f,(mid-layout.top)*.25f);
     canvas.text(L"Theme presets",box(left,y-spacing-16,240,32),19,white,550);
     canvas.text(L"Interface palette and accent",box(left,y-spacing+16,300,22),13,muted);
-    constexpr int themeColumns = 4, themeRows = 3;
-    const float themeGap = 8.f;
-    const float themeTop = y-10.f;
-    const float themeAvailable = std::max(60.f,mid-themeTop-8.f);
-    const float themeHeight = std::clamp((themeAvailable-themeGap*(themeRows-1))/themeRows,30.f,54.f);
+    constexpr int themeColumns = 4, themeRows = 4;
+    const float themeGap = 6.f;
+    const float themeTop = y-8.f;
+    const float themeAvailable = std::max(64.f,mid-themeTop-8.f);
+    const float themeHeight = std::clamp((themeAvailable-themeGap*(themeRows-1))/themeRows,22.f,32.f);
     const float themeWidth = (split-left-themeGap*(themeColumns-1))/themeColumns;
+    const float themeFont = split-left<700 ? 10.5f : 11.5f;
     for (int i=0;i<int(std::size(themes));++i) {
         const auto& t = themes[i];
         const int col = i%themeColumns, row = i/themeColumns;
         const Rect r = box(left+col*(themeWidth+themeGap),themeTop+row*(themeHeight+themeGap),themeWidth,themeHeight);
         const bool hot = zone(r,C::Theme,i);
         const bool selected = theme==i;
-        if (selected || hot) canvas.fill(r,raised,7,selected?.72f:.45f);
-        const Rect swatch{r.left+5,r.top+5,r.right-5,r.bottom-19};
-        canvas.fill(swatch,t.background,4);
-        const float bandWidth = std::max(4.f,swatch.right-swatch.left-8);
-        const float bandHeight = std::max(2.f,(swatch.bottom-swatch.top)*.30f);
-        canvas.fill(box(swatch.left+4,swatch.top+4,bandWidth,bandHeight),t.panel,2);
-        canvas.fill(box(swatch.left+4,swatch.top+4+bandHeight+2,bandWidth*.58f,std::max(2.f,bandHeight*.55f)),t.raised,2);
-        canvas.circle({swatch.right-10,swatch.bottom-10},4,t.accent);
-        canvas.outline(swatch,t.border,4);
-        if (selected) {
-            canvas.outline(r,accent,7,1.5f);
-            ui::draw::icon(canvas,ui::Icon::Check,{swatch.right-10,swatch.top+10},t.accent);
-        }
-        canvas.text(t.label,box(r.left,r.bottom-18,r.right-r.left,15),11.5f,selected||hot?white:soft,selected?600:450,1);
+        if (selected || hot) canvas.fill(r,raised,6,selected?.72f:.45f);
+        const float swatchSize = std::clamp(themeHeight-10.f,14.f,18.f);
+        const Rect swatch = box(r.left+4,r.top+(themeHeight-swatchSize)/2,swatchSize,swatchSize);
+        canvas.fill(swatch,t.background,3);
+        const float bandWidth = std::max(3.f,swatchSize-6.f);
+        const float bandHeight = std::max(1.5f,swatchSize*.28f);
+        canvas.fill(box(swatch.left+3,swatch.top+3,bandWidth,bandHeight),t.panel,1);
+        canvas.fill(box(swatch.left+3,swatch.top+3+bandHeight+1,bandWidth*.58f,std::max(1.5f,bandHeight*.55f)),t.raised,1);
+        canvas.circle({swatch.right-4.5f,swatch.bottom-4.5f},2.4f,t.accent);
+        canvas.outline(swatch,t.border,3);
+        if (selected) canvas.outline(r,accent,6,1.5f);
+        const float labelLeft = swatch.right+5;
+        canvas.text(t.label,box(labelLeft,r.top,r.right-labelLeft-3,themeHeight),themeFont,
+                    selected||hot?white:soft,selected?600:450,0);
     }
 
     canvas.text(L"Display units",box(split,y-spacing-16,260,32),19,white,550);
