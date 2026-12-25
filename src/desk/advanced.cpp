@@ -10,11 +10,44 @@ using C = Control;
 using namespace view;
 using namespace winrt::Windows::Data::Json;
 namespace {
-struct Theme { const char* id; const wchar_t* label; Color color; };
-constexpr Theme themes[] = {
-    {"desk",L"Desk",white},{"crimson",L"Crimson",0xff7389},{"cyan",L"Cyan",0x57dce9},
-    {"ember",L"Ember",0xffa366},{"emerald",L"Emerald",0x67dfab},{"violet",L"Violet",0xc1a1ff},
-    {"cobalt",L"Cobalt",0x80adff}
+struct ThemePreset {
+    const char* id;
+    const wchar_t* label;
+    Color background, panel, raised, border, white, soft, muted, faint, accent;
+};
+constexpr Color defaultBackground = 0x151514;
+constexpr Color defaultPanel = 0x20201f;
+constexpr Color defaultRaised = 0x30302e;
+constexpr Color defaultBorder = 0x333331;
+constexpr Color defaultWhite = 0xf7f6f2;
+constexpr Color defaultSoft = 0xc5c4c0;
+constexpr Color defaultMuted = 0x989894;
+constexpr Color defaultFaint = 0x61615e;
+constexpr ThemePreset themes[] = {
+    {"desk", L"Desk", defaultBackground, defaultPanel, defaultRaised, defaultBorder,
+     defaultWhite, defaultSoft, defaultMuted, defaultFaint, defaultWhite},
+    {"crimson", L"Crimson", defaultBackground, defaultPanel, defaultRaised, defaultBorder,
+     defaultWhite, defaultSoft, defaultMuted, defaultFaint, 0xff7389},
+    {"cyan", L"Cyan", defaultBackground, defaultPanel, defaultRaised, defaultBorder,
+     defaultWhite, defaultSoft, defaultMuted, defaultFaint, 0x57dce9},
+    {"ember", L"Ember", defaultBackground, defaultPanel, defaultRaised, defaultBorder,
+     defaultWhite, defaultSoft, defaultMuted, defaultFaint, 0xffa366},
+    {"emerald", L"Emerald", defaultBackground, defaultPanel, defaultRaised, defaultBorder,
+     defaultWhite, defaultSoft, defaultMuted, defaultFaint, 0x67dfab},
+    {"violet", L"Violet", defaultBackground, defaultPanel, defaultRaised, defaultBorder,
+     defaultWhite, defaultSoft, defaultMuted, defaultFaint, 0xc1a1ff},
+    {"cobalt", L"Cobalt", defaultBackground, defaultPanel, defaultRaised, defaultBorder,
+     defaultWhite, defaultSoft, defaultMuted, defaultFaint, 0x80adff},
+    {"midnight", L"Midnight", 0x0b0f17, 0x121926, 0x1c2738, 0x26344a,
+     0xf2f6ff, 0xc3cfe2, 0x8797b0, 0x56657d, 0x7aa2ff},
+    {"oled", L"OLED", 0x000000, 0x090909, 0x161616, 0x262626,
+     0xffffff, 0xd0d0d0, 0x8a8a8a, 0x4f4f4f, 0x67e8f9},
+    {"nord", L"Nord", 0x1c2027, 0x252b35, 0x333c4a, 0x414c5e,
+     0xeceff4, 0xc2cbd9, 0x909eb3, 0x607086, 0x88c0d0},
+    {"warm", L"Warm", 0x1b1510, 0x261e17, 0x382c21, 0x493a2c,
+     0xfff3e2, 0xdbc8b3, 0xa8917b, 0x6e5b49, 0xffb36b},
+    {"forest", L"Forest", 0x101712, 0x18231b, 0x24362a, 0x324a39,
+     0xf1f8f2, 0xc3d6c6, 0x8fa892, 0x5d7561, 0x7bd88f}
 };
 }
 
@@ -72,7 +105,20 @@ void Desk::preferences(bool save)
         }
     } catch (const std::exception&) { notify(L"Cannot access display preferences."); }
       catch (const winrt::hresult_error&) { notify(L"Cannot read display preferences."); }
-    accent = themes[theme].color;
+    const auto& selected = themes[theme];
+    ui::Theme next{};
+    next.background = selected.background;
+    next.panel = selected.panel;
+    next.raised = selected.raised;
+    next.border = selected.border;
+    next.white = selected.white;
+    next.soft = selected.soft;
+    next.muted = selected.muted;
+    next.faint = selected.faint;
+    next.accent = selected.accent;
+    setTheme(next);
+    canvas.setBackground(selected.background == defaultBackground
+        ? std::nullopt : std::optional<Color>(selected.background));
 }
 
 void Desk::toggleStartupCheck()
@@ -149,18 +195,34 @@ void Desk::advancedPanel()
     const float left = layout.left, right = layout.right, split = layout.split, mid = layout.middle;
     const float y = (layout.top+mid)*.5f;
     const float spacing = std::min(88.f,(mid-layout.top)*.25f);
-    canvas.text(L"Accent color",box(left,y-spacing-16,240,32),19,white,550);
-    canvas.text(L"Active controls and highlights",box(left,y-spacing+16,300,22),13,muted);
-    const float slot = (split-left-48)/std::size(themes);
+    canvas.text(L"Theme presets",box(left,y-spacing-16,240,32),19,white,550);
+    canvas.text(L"Interface palette and accent",box(left,y-spacing+16,300,22),13,muted);
+    constexpr int themeColumns = 4, themeRows = 3;
+    const float themeGap = 8.f;
+    const float themeTop = y-10.f;
+    const float themeAvailable = std::max(60.f,mid-themeTop-8.f);
+    const float themeHeight = std::clamp((themeAvailable-themeGap*(themeRows-1))/themeRows,30.f,54.f);
+    const float themeWidth = (split-left-themeGap*(themeColumns-1))/themeColumns;
     for (int i=0;i<int(std::size(themes));++i) {
         const auto& t = themes[i];
-        const Point p{left+(i+.5f)*slot,y+spacing*.25f};
-        const auto r = box(p.x-slot/2,p.y-25,slot,78);
+        const int col = i%themeColumns, row = i/themeColumns;
+        const Rect r = box(left+col*(themeWidth+themeGap),themeTop+row*(themeHeight+themeGap),themeWidth,themeHeight);
         const bool hot = zone(r,C::Theme,i);
-        canvas.circle(p,16,t.color);
-        if (theme==i || hot) canvas.ring(p,21,theme==i?t.color:muted,1.5f);
-        if (theme==i) ui::draw::icon(canvas,ui::Icon::Check,p,background);
-        canvas.text(t.label,box(r.left,p.y+26,slot,24),13,theme==i||hot?white:soft,theme==i?600:450,1);
+        const bool selected = theme==i;
+        if (selected || hot) canvas.fill(r,raised,7,selected?.72f:.45f);
+        const Rect swatch{r.left+5,r.top+5,r.right-5,r.bottom-19};
+        canvas.fill(swatch,t.background,4);
+        const float bandWidth = std::max(4.f,swatch.right-swatch.left-8);
+        const float bandHeight = std::max(2.f,(swatch.bottom-swatch.top)*.30f);
+        canvas.fill(box(swatch.left+4,swatch.top+4,bandWidth,bandHeight),t.panel,2);
+        canvas.fill(box(swatch.left+4,swatch.top+4+bandHeight+2,bandWidth*.58f,std::max(2.f,bandHeight*.55f)),t.raised,2);
+        canvas.circle({swatch.right-10,swatch.bottom-10},4,t.accent);
+        canvas.outline(swatch,t.border,4);
+        if (selected) {
+            canvas.outline(r,accent,7,1.5f);
+            ui::draw::icon(canvas,ui::Icon::Check,{swatch.right-10,swatch.top+10},t.accent);
+        }
+        canvas.text(t.label,box(r.left,r.bottom-18,r.right-r.left,15),11.5f,selected||hot?white:soft,selected?600:450,1);
     }
 
     canvas.text(L"Display units",box(split,y-spacing-16,260,32),19,white,550);

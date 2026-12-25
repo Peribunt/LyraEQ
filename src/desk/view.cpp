@@ -33,7 +33,7 @@ void Desk::button(Rect r, Control id, std::wstring_view label, bool enabled)
 
 void Desk::header()
 {
-    brand(canvas,width);
+    brand(canvas,width,*this);
     const bool compact = width<1110;
     const float x = width - 298;
     const float end = compact ? x+82 : x-4;

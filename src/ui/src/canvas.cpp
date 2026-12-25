@@ -42,10 +42,10 @@ bool Canvas::createDevice(HWND window, UINT width, UINT height, D3D_DRIVER_TYPE 
     Ptr<ID3D11Device> device;
     Ptr<IDXGIDevice1> dxgi;
     Ptr<ID2D1Device> drawing;
-    if (FAILED(D3D11CreateDevice(nullptr, driver, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+        if (FAILED(D3D11CreateDevice(nullptr, driver, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
                                  nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                  immediate.GetAddressOf())) ||
-        (!background && !createShaders(device.Get())) ||
+        !createShaders(device.Get()) ||
         FAILED(device.As(&dxgi)) ||
         FAILED(factory->CreateDevice(dxgi.Get(), drawing.GetAddressOf())) ||
         FAILED(drawing->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, context.GetAddressOf())) ||
