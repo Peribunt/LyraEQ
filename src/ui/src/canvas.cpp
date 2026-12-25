@@ -74,6 +74,13 @@ bool Canvas::createDevice(HWND window, UINT width, UINT height, D3D_DRIVER_TYPE 
 
     display->MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER);
     dxgi->SetMaximumFrameLatency(1);
+    D3D11_BUFFER_DESC params{};
+    params.ByteWidth = 16;
+    params.Usage = D3D11_USAGE_DYNAMIC;
+    params.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    params.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    if (FAILED(device->CreateBuffer(&params, nullptr, matteParams.GetAddressOf())))
+        return false;
     context->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
     targetWindow = window;
     return true;
@@ -103,6 +110,7 @@ void Canvas::releaseDevice()
     target.Reset();
     matte.Reset();
     cover.Reset();
+    matteParams.Reset();
     swapChain.Reset();
     if (immediate) {
         // Retire deferred references before another flip chain can use the same HWND.
@@ -156,15 +164,13 @@ bool Canvas::begin(HWND window, float dpi)
         pixelHeight = height;
     }
 
-    if (!background && !drawMatte()) {
+    if (!drawMatte()) {
         releaseDevice();
         return false;
     }
     frameFailed = false;
     context->SetDpi(dpi, dpi);
     context->BeginDraw();
-    if (background)
-        context->Clear(D2D1::ColorF(*background));
     return true;
 }
 
@@ -187,13 +193,24 @@ bool Canvas::drawMatte()
     }
 
     // Full-screen triangle paints the material before D2D: text and strokes
-    // stay sharp, and no texture, time uniform, or postprocess copy is needed.
-    const D3D11_VIEWPORT viewport{0, 0, float(pixelWidth), float(pixelHeight), 0, 1};
+    // stay sharp, and no texture, time uniform or postprocess copy is needed.
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(immediate->Map(matteParams.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+        return false;
+    const Color ink = background.value_or(0x151514);
+    float* values = static_cast<float*>(mapped.pData);
+    values[0] = float((ink >> 16) & 0xFF) / 255.0f;
+    values[1] = float((ink >> 8) & 0xFF) / 255.0f;
+    values[2] = float(ink & 0xFF) / 255.0f;
+    values[3] = 1.0f;
+    immediate->Unmap(matteParams.Get(), 0);
+    const D3D11_VIEWPORT viewport{0, 0, float(pixelWidth), float(pixelHeight)};
     immediate->RSSetViewports(1, &viewport);
     immediate->OMSetRenderTargets(1, target.GetAddressOf(), nullptr);
     immediate->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     immediate->VSSetShader(cover.Get(), nullptr, 0);
     immediate->PSSetShader(matte.Get(), nullptr, 0);
+    immediate->PSSetConstantBuffers(0, 1, matteParams.GetAddressOf());
     immediate->Draw(3, 0);
     immediate->OMSetRenderTargets(0, nullptr, nullptr);
     return true;

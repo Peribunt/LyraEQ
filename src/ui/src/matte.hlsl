@@ -11,6 +11,11 @@ Vertex cover(uint index : SV_VertexID)
     return v;
 }
 
+cbuffer MatteParams : register(b0)
+{
+    float4 ink;
+};
+
 // Hash only the physical pixel, never time or the current swap-chain buffer.
 float grain(uint2 p)
 {
@@ -26,7 +31,6 @@ float grain(uint2 p)
 float4 matte(Vertex v) : SV_Target
 {
     uint2 pixel = uint2(v.position.xy);
-    float3 ink = float3(21,21,20);
-    float noiseValue = 5.8 * grain(pixel) + 1.4 * grain(pixel / 2u + 937u);
-    return float4((ink + noiseValue) / 255.0, 1);
+    float noiseValue = (5.8 * grain(pixel) + 1.4 * grain(pixel / 2u + 937u)) / 255.0;
+    return float4(saturate(ink.rgb + noiseValue), 1);
 }

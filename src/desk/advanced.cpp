@@ -117,8 +117,7 @@ void Desk::preferences(bool save)
     next.faint = selected.faint;
     next.accent = selected.accent;
     setTheme(next);
-    canvas.setBackground(selected.background == defaultBackground
-        ? std::nullopt : std::optional<Color>(selected.background));
+    canvas.setBackground(selected.background);
 }
 
 void Desk::toggleStartupCheck()
