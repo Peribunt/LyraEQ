@@ -190,6 +190,12 @@ LYRA_BACKEND_API char* lyra_head_tracker_call(
     LyraHeadTracker* tracker,
     const char* method,
     const char* payload_json);
+/* Copy the latest normalized 468-point face mesh as interleaved x,y pairs
+ * into out_xy. Returns the number of points copied (0 without a face). */
+LYRA_BACKEND_API uint32_t lyra_head_tracker_mesh(
+    LyraHeadTracker* tracker,
+    float* out_xy,
+    uint32_t capacity_points);
 
 #ifdef __cplusplus
 }

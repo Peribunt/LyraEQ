@@ -258,7 +258,8 @@ Open the **Room Simulator** tab in Lyra EQ:
   auto-centres both head yaw and Listener facing at 0°, and listener facing is
   held when no face is visible or pose RMS exceeds 15 px. Turning the head left
   decreases listener facing by default. The listener facing field is locked
-  while tracking is active.
+  while tracking is active. The webcam preview overlays the live 468-point
+  Argus face mesh as a wireframe, mirrored with **Flip preview**.
 - Toggle **Apply room circuit to all Equalizer APO audio devices** and the
   original-channel mix option; applied room changes publish compact room
   parameters live through shared memory without rewriting the config. Use

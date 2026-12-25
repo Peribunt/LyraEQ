@@ -14,6 +14,7 @@ use crate::dsp::{
 use crate::head_tracking::{
     apply_calibration, apply_tracking_pose, facing_from_yaw, recenter_config, CalibrationResult,
     HeadPose, HeadTrackingConfig, HeadTrackingState, HeadTrackingStatus, HeadTracker,
+    ARGUS_LANDMARK_COUNT,
 };
 use crate::headphone_eq::{self, HeadphoneCorrection, HeadphoneEntry};
 use crate::speaker_eq::{self, SpeakerEntry, SpeakerMatchOptions};
@@ -1279,6 +1280,26 @@ pub unsafe extern "C" fn lyra_head_tracker_destroy(tracker: *mut LyraHeadTracker
     if !tracker.is_null() {
         drop(Box::from_raw(tracker));
     }
+}
+
+/// Copy the latest normalized 468-point face mesh as interleaved x,y pairs.
+/// Returns the number of points copied (0 when no face is detected).
+#[no_mangle]
+pub unsafe extern "C" fn lyra_head_tracker_mesh(
+    tracker: *mut LyraHeadTracker,
+    out_xy: *mut f32,
+    capacity_points: u32,
+) -> u32 {
+    if tracker.is_null() || out_xy.is_null() || capacity_points == 0 {
+        return 0;
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let handle = &*tracker;
+        let capacity = (capacity_points as usize).min(ARGUS_LANDMARK_COUNT);
+        let out = std::slice::from_raw_parts_mut(out_xy, capacity * 2);
+        handle.tracker.copy_face_mesh(out) as u32
+    }));
+    result.unwrap_or(0)
 }
 
 fn head_status_json(status: &HeadTrackingStatus, tracker: &HeadTracker) -> Value {

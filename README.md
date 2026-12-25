@@ -54,7 +54,7 @@
 </td>
 <td width="50%" valign="top">
   <img src="assets/features/desk-tracking.png" alt="Lyra Desk Argus head tracking controls" width="100%">
-  <br><b>Head tracking</b> — optional Argus webcam tracking with a 468-point face mesh, PnP head pose, calibration and live listener facing.
+  <br><b>Head tracking</b> — optional Argus webcam tracking with a live 468-point face-mesh overlay, PnP head pose, calibration and live listener facing.
 </td>
 </tr>
 <tr>
@@ -194,7 +194,7 @@ See [ui.h](src/ui/include/ui/ui.h) and the [interactive gallery](src/ui/examples
 
 ### Verification and limits
 
-- Desk has 10 CTest suites (`live_engine_setup`, `live_routing`, `live_curves`, `live_waves`, `live_mixer`, `live_vb_devices`, `live_app_routing`, `ui_input`, `ui_layout`, `ui_text`); the backend suite has 86 passing tests.
+- Desk has 14 CTest suites (`live_setup_playback`, `live_engine_setup`, `live_routing`, `live_curves`, `live_hearing`, `live_hearing_playback`, `live_correction_probe`, `live_releases`, `live_mixer`, `live_vb_devices`, `live_app_routing`, `ui_input`, `ui_layout`, `ui_text`); the backend suite has 90 passing tests (4 ignored).
 - SIMD dispatch supports AVX-512F, AVX2+FMA, SSE2 and scalar fallbacks (`EAPO_SIMD_LEVEL` can cap dispatch for testing). Implementation notes are in [docs/simd-implementation.md](docs/simd-implementation.md).
 - Convolution accepts varying callback sizes; multiples of the configured block size avoid extra FFTs for partial blocks. Long hybrid convolution adds a few milliseconds of one-time filter initialization on the config-loader thread, not in `process`.
 - SIMD fast paths target x64; ARM64 builds remain scalar. Equalizer APO is GPLv2; distributed modifications must include source.

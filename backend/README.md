@@ -30,7 +30,8 @@ from an installed copy.
 (default `C:\Users\ReaP\source\repos\Argus`, as for Studio). Argus models live in
 `studio/Models/argus_face_detector.agn` and `studio/Models/argus_face_mesh.agn`;
 a consumer UI should place a `Models` folder beside its executable or set
-`LYRA_ARGUS_MODELS`.
+`LYRA_ARGUS_MODELS`. The latest 468-point face mesh is exposed through
+`lyra_head_tracker_mesh` as normalized x,y pairs for preview overlays.
 
 ## Integration
 

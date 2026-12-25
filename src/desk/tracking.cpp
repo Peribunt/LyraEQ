@@ -2,6 +2,7 @@
 #include "studio.h"
 #include "view.h"
 #include "live_config.h"
+#include "face_mesh.h"
 #include <algorithm>
 #include <cmath>
 #include <fstream>
@@ -134,6 +135,7 @@ void Tracking::stop()
     status = Status::Off;
     step = 0;
     hasPose = false;
+    hasMesh = false;
     nextPoll = syncAt = 0;
     error.clear();
 }
@@ -160,6 +162,7 @@ void Tracking::sync()
     request(*this,"sync",settings(*this,true).c_str());
     status = Status::Starting;
     hasPose = false;
+    hasMesh = false;
     syncAt = nextPoll = 0;
     error.clear();
 }
@@ -177,6 +180,7 @@ bool Tracking::poll()
 {
     const auto data = request(*this,"poll").GetObject();
     status = trackingStatus(data);
+    hasMesh = lyra_head_tracker_mesh(handle.get(),mesh.data(),uint32_t(FaceMeshPoints))==FaceMeshPoints;
     if (status==Status::Tracking) {
         const auto pose = data.GetNamedObject(L"pose");
         yaw = pose.GetNamedNumber(L"yaw");
@@ -375,6 +379,7 @@ void Desk::trackingAction(int index)
                 t.syncAt = GetTickCount64()+350;
                 t.status = Status::Starting;
                 t.hasPose = false;
+                t.hasMesh = false;
             }
             t.summary.clear();
         }
@@ -477,8 +482,9 @@ void Desk::trackingPanel()
     const Point dial{(preview.left+preview.right)/2,(preview.top+preview.bottom)/2};
     const auto frame=t.previewing ? t.preview.latest() : nullptr;
     const auto error=t.previewing ? t.preview.error() : std::wstring{};
-    if (!t.previewing || !error.empty() || !canvas.cameraFrame(preview,frame ? frame->pixels.data() : nullptr,
-            frame ? frame->width : 0,frame ? frame->height : 0,frame ? frame->stride : 0,t.flipPreview)) {
+    const bool shown=t.previewing && error.empty() && frame &&
+        canvas.cameraFrame(preview,frame->pixels.data(),frame->width,frame->height,frame->stride,t.flipPreview);
+    if (!shown) {
         if (!error.empty()) {
             canvas.clearCamera();
             canvas.text(L"Preview unavailable",preview,14,warning,500,1);
@@ -501,6 +507,25 @@ void Desk::trackingPanel()
             canvas.circle(tip,4,accent);
             canvas.circle(dial,6,white);
         }
+    }
+    else if (t.hasMesh) {
+        // Match Canvas::image's Contain fit and optional horizontal preview flip.
+        const float scale=std::min((preview.right-preview.left)/float(frame->width),
+                                   (preview.bottom-preview.top)/float(frame->height));
+        const float imageWidth=float(frame->width)*scale, imageHeight=float(frame->height)*scale;
+        const float imageLeft=(preview.left+preview.right)*.5f-imageWidth*.5f;
+        const float imageTop=(preview.top+preview.bottom)*.5f-imageHeight*.5f;
+        std::array<Point,Tracking::FaceMeshPoints> points{};
+        for (size_t i=0;i<points.size();++i) {
+            const float nx=t.mesh[i*2], ny=t.mesh[i*2+1];
+            points[i]={imageLeft+(t.flipPreview ? 1.f-nx : nx)*imageWidth,imageTop+ny*imageHeight};
+        }
+        canvas.clip(preview);
+        for (const auto& edge : faceMeshEdges)
+            canvas.line(points[edge[0]],points[edge[1]],0x071018,2.2f,.35f);
+        for (const auto& edge : faceMeshEdges)
+            canvas.line(points[edge[0]],points[edge[1]],accent,1.f,.85f);
+        canvas.unclip();
     }
     canvas.text(L"Listener facing",box(info,dial.y-74,span,24),13,muted,500);
     canvas.text(number(L"%+.1f°",room.facing_deg),box(info,dial.y-52,span,43),30,white,600);
