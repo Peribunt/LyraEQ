@@ -55,7 +55,15 @@ constexpr ThemePreset themes[] = {
     {"slate", L"Slate", 0x15181d, 0x1e232b, 0x2b323d, 0x3a4350,
      0xf2f5f8, 0xc5ccd5, 0x929ca9, 0x606b78, 0x9db4d0},
     {"sunset", L"Sunset", 0x1c1214, 0x28191c, 0x3a2428, 0x4c3036,
-     0xfff2ea, 0xe2c7ba, 0xac8e82, 0x725c54, 0xff8a5c}
+     0xfff2ea, 0xe2c7ba, 0xac8e82, 0x725c54, 0xff8a5c},
+    {"day", L"Day", 0xf7f7f4, 0xecebe6, 0xdedcd4, 0xc8c5ba,
+     0x1f1e1b, 0x47443d, 0x706c62, 0xa8a397, 0x2f6fed},
+    {"cream", L"Cream", 0xf7f1e5, 0xeee5d5, 0xe0d3bd, 0xcdbc9f,
+     0x2b241a, 0x554a3a, 0x7c6e59, 0xb3a48c, 0xc26a2e},
+    {"mint", L"Mint", 0xf1f7f3, 0xe3efe7, 0xd1e3d6, 0xb8cfc0,
+     0x1c2a21, 0x40564a, 0x687d70, 0xa2b5a8, 0x16875a},
+    {"sky", L"Sky", 0xf1f5fa, 0xe2eaf4, 0xcfdbea, 0xb4c5db,
+     0x1b2634, 0x3e4e62, 0x68788d, 0xa0afc1, 0x2563c9}
 };
 }
 
@@ -204,13 +212,15 @@ void Desk::advancedPanel()
     const float spacing = std::min(88.f,(mid-layout.top)*.25f);
     canvas.text(L"Theme presets",box(left,y-spacing-16,240,32),19,white,550);
     canvas.text(L"Interface palette and accent",box(left,y-spacing+16,300,22),13,muted);
-    constexpr int themeColumns = 4, themeRows = 4;
+    const int themeColumns = split-left>=540.f ? 5 : 4;
+    const int themeRows = (int(std::size(themes))+themeColumns-1)/themeColumns;
     const float themeGap = 6.f;
+    const float themeRightMargin = 26.f;
     const float themeTop = y-8.f;
     const float themeAvailable = std::max(64.f,mid-themeTop-8.f);
-    const float themeHeight = std::clamp((themeAvailable-themeGap*(themeRows-1))/themeRows,22.f,32.f);
-    const float themeWidth = (split-left-themeGap*(themeColumns-1))/themeColumns;
-    const float themeFont = split-left<700 ? 10.5f : 11.5f;
+    const float themeHeight = std::clamp((themeAvailable-themeGap*(themeRows-1))/themeRows,20.f,32.f);
+    const float themeWidth = (split-left-themeRightMargin-themeGap*(themeColumns-1))/themeColumns;
+    const float themeFont = split-left<500 ? 9.5f : split-left<700 ? 10.5f : 11.5f;
     for (int i=0;i<int(std::size(themes));++i) {
         const auto& t = themes[i];
         const int col = i%themeColumns, row = i/themeColumns;
