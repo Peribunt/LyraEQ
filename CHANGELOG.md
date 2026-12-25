@@ -31,6 +31,21 @@ All notable changes to Lyra EQ are documented here.
   convolution, direct shared-memory room parameter transport, and live room
   analysis.
 
+<p align="center">
+  <img src="assets/features/desk-preferences.png" alt="Lyra Desk Preferences showing 20 dark and light theme presets" width="760"><br>
+  <em>Theme presets in Advanced → Preferences</em>
+</p>
+
+<p align="center">
+  <img src="assets/features/desk-binaural.png" alt="Lyra Desk Sound Adjustments showing the Binaural directivity slider at 100%" width="760"><br>
+  <em>Binaural directivity amount in Room → Sound Adjustments → Image</em>
+</p>
+
+<p align="center">
+  <img src="assets/features/desk-sound.png" alt="Lyra Desk Sound Adjustments with reflection-rate filters and live weighted spectrum" width="760"><br>
+  <em>Reflection-rate filters and live weighted spectrum in Sound Adjustments</em>
+</p>
+
 ### Fixed
 
 - **Routed room EQ bypass** no longer re-applies the main EQ to the raw Music
