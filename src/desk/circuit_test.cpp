@@ -381,6 +381,22 @@ void checkSoundAdjustments(Circuit& circuit,const fs::path& data,const Endpoint&
         }
         return energy;
     };
+    auto lateEnergy = [&](const std::string& config) {
+        auto filter = roomFilter(config);
+        filter->initialize(48000,256,{L"L",L"R"});
+        std::array<float,256> left{},right{};
+        float* channels[]{left.data(),right.data()};
+        double energy = 0.0;
+        for (int block=0;block<8;++block) {
+            left.fill(0);
+            right.fill(0);
+            if (!block) left[0] = right[0] = .1f;
+            filter->process(channels,channels,256);
+            for (int i=0;i<256;++i)
+                if (block*256+i >= 700) energy += left[i]*left[i] + right[i]*right[i];
+        }
+        return energy;
+    };
     const double immediate = earlyEnergy(build());
     room.preDelayMs = 40;
     const double delayed = earlyEnergy(build());
@@ -394,6 +410,14 @@ void checkSoundAdjustments(Circuit& circuit,const fs::path& data,const Endpoint&
     room.reflectionFilters[0] = {200,1.f,100,true,4};
     const double lowPass = earlyEnergy(build());
     require(lowPass < unfiltered*.9, "Reflection filter shape did not attenuate wet reflections");
+    room.reflectionFilterCount = 0;
+    const double unfilteredLate = lateEnergy(build());
+    room.reflectionFilters[0] = {20000,1.f,0,true,1};
+    room.reflectionFilters[1] = {20,1.f,0,true,2};
+    room.reflectionFilterCount = 2;
+    const double mutedLate = lateEnergy(build());
+    require(unfilteredLate > 0.0 && mutedLate < unfilteredLate*.02,
+            "Zero reflection rate shelves did not mute wet reflections and tail");
     room.reflectionFilterCount = 0;
     room.order = 0;
     room.limiter = true;
@@ -479,11 +503,14 @@ void checkSoundAdjustments(Circuit& circuit,const fs::path& data,const Endpoint&
         return energy;
     };
     const double flatLow = directEnergy(0.0f,1000.0f), flatHigh = directEnergy(0.0f,18000.0f);
-    const double fullLow = directEnergy(1.0f,1000.0f), fullHigh = directEnergy(1.0f,18000.0f);
+    const double fullLow = directEnergy(1.0f,1000.0f), fullMid = directEnergy(1.0f,4000.0f);
+    const double fullHigh = directEnergy(1.0f,18000.0f);
     require(flatHigh/flatLow > .8 && flatHigh/flatLow < 1.25,
             "Zero binaural amount did not make the direct path flat");
     require(fullHigh/fullLow < flatHigh/flatLow*.8,
             "Binaural amount did not reduce head/pinna/ear coloration");
+    require(fullMid/fullLow < 1.6,
+            "Binaural direct path has a cup-like 4 kHz resonance");
 }
 
 // Keep one processor running: a listener move must update the existing map,

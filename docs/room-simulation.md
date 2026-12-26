@@ -103,8 +103,12 @@ maximum reflection time. Path delay is distance/c and spreading is modeled as
 speaker × image-source path × ear with windowed-sinc fractional delay,
 1/d spreading, per-wall frequency-dependent absorption, speaker gain/polarity,
 light base ear resonance, directional pinna cue, head shadow, and a
-deterministic diffuse late tail shaped by RT60. The synthesis is normalized to
-avoid clipping. All room sources (A, B and any WF woofers) are synthesized;
+deterministic diffuse late tail shaped by RT60. The binaural path mixes the ear
+resonance curve at a light 12% so the direct sound stays natural instead of
+cupping, and applies the same softened binaural shaping to the reflected/tail
+field. Reflection-rate filters shape both early reflections and the late tail;
+a 0% gain-shape filter removes that band from the wet field. The synthesis is
+normalized to avoid clipping. All room sources (A, B and any WF woofers) are synthesized;
 `synthesizeRoomSpeakerResponses()` produces one stereo ear pair per source with
 energy/response normalization.
 Synthesis stays in f64 and uses runtime-dispatched AVX-512/AVX2/scalar kernels
@@ -161,8 +165,8 @@ reflection rate, showing the reflected energy at each frequency in real time.
 **Pre-delay** offsets
 reflections and the late tail behind the direct sound; **Early refl.** and
 **Late tail** balance the wet components; **Binaural** scales head shadow,
-pinna cues and ear resonance from 0% (flat stereo direct path) to 100% (full
-binaural coloration); **Clarity**
+pinna cues and the light ear resonance from 0% (flat stereo direct path) to
+100% (full binaural coloration); **Clarity**
 scales wet reflections/tail and adds HF damping; **HF damping** darkens
 reflections and tail; **Tail decay** scales band-dependent RT60 (bass decays
 longer than mids/highs); **Wet width** and **Bass mono** shape only the wet

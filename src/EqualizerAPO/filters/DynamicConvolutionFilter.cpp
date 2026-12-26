@@ -67,8 +67,8 @@ namespace
 	const unsigned DIRECT_HISTORY_MASK = DIRECT_HISTORY_SIZE - 1;
 	const double PINNA_FRONT_HZ = 4800.0;
 	const double PINNA_REAR_HZ = 9500.0;
-	const double PINNA_FRONT_GAIN_DB = 2.2;
-	const double PINNA_REAR_GAIN_DB = 1.8;
+	const double PINNA_FRONT_GAIN_DB = 1.5;
+	const double PINNA_REAR_GAIN_DB = 1.2;
 	const double PINNA_FRONT_LOG_WIDTH = 0.28;
 	const double PINNA_REAR_LOG_WIDTH = 0.24;
 	const int ROOM_MAIN_SPEAKERS = 2;
@@ -89,7 +89,9 @@ namespace
 	const unsigned EAR_HISTORY_MASK = EAR_HISTORY_SIZE - 1;
 	const float ROOM_FADE_SECONDS = 0.100f;
 	const float FDN_INPUT_BASE = 0.80f;
-	const double EAR_BASE_MIX = 0.4;
+	const double HEAD_BASE_ATTENUATION_DB = 1.5;
+	const double HEAD_HF_ATTENUATION_DB = 11.0;
+	const double EAR_BASE_MIX = 0.12;
 	const int BINAURAL_AMOUNT_STEPS = 101;
 }
 
@@ -1706,7 +1708,7 @@ void DynamicConvolutionFilter::Engine::rebuildDirectKernel(int speaker, int ear,
 	{
 		const double frequency = (double)bin * (double)sampleRate / (double)headBins;
 		const double hf = (frequency * frequency) / (frequency * frequency + 2500.0 * 2500.0);
-		const double attenuationDb = clampDouble(shadowStrength, 0.0, 1.0) * (2.0 + 14.0 * hf) * clampDouble(binauralAmount, 0.0, 1.0);
+		const double attenuationDb = clampDouble(shadowStrength, 0.0, 1.0) * (HEAD_BASE_ATTENUATION_DB + HEAD_HF_ATTENUATION_DB * hf) * clampDouble(binauralAmount, 0.0, 1.0);
 		headMagnitude[bin] = pow(10.0, -attenuationDb / 20.0);
 	}
 	double headData[HEAD_MAX_HALF * 2 + 1];
@@ -2130,7 +2132,7 @@ void DynamicConvolutionFilter::Engine::updateControl(unsigned chunkFrames, bool 
 
 	const double hfFrac1k = 1.0e6 / (1.0e6 + 2500.0 * 2500.0);
 	const double hfFrac4k = 16.0e6 / (16.0e6 + 2500.0 * 2500.0);
-	const double headHfExponent = 14.0 * (hfFrac4k - hfFrac1k);
+	const double headHfExponent = HEAD_HF_ATTENUATION_DB * (hfFrac4k - hfFrac1k);
 	const double binauralAmount = clampDouble(smooth.binauralAmount, 0.0, 1.0);
 	double nearestCenterDistance = 1.0e30;
 
@@ -2217,7 +2219,7 @@ void DynamicConvolutionFilter::Engine::updateControl(unsigned chunkFrames, bool 
 							lateral = (centerDx * rightX + centerDy * rightY) / horizontal;
 						const double sameSide = (ear == 0 ? -1.0 : 1.0) * lateral;
 						const double shadowStrength = clampDouble(-sameSide, 0.0, 1.0);
-						const double headAttenuationDb = shadowStrength * (2.0 + 14.0 * hfFrac1k) * binauralAmount;
+						const double headAttenuationDb = shadowStrength * (HEAD_BASE_ATTENUATION_DB + HEAD_HF_ATTENUATION_DB * hfFrac1k) * binauralAmount;
 						const double headScalar = pow(10.0, -headAttenuationDb / 20.0);
 						const double headHf = pow(10.0, -shadowStrength * headHfExponent * binauralAmount / 20.0);
 						if (cell.order == 0)
