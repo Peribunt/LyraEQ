@@ -24,7 +24,7 @@ enum Action { Overview, Bands, Paths, Measure, Compute, Click, Noise, Sweep, Sto
 // are applied to the cached impulse when rendering, never baked into it.
 bool sameRoom(const SoundRoom& a,const SoundRoom& b,bool tracking)
 {
-    if (a.speakerCount!=b.speakerCount || a.wooferCount!=b.wooferCount) return false;
+    if (a.sourceMode!=b.sourceMode || a.speakerCount!=b.speakerCount || a.wooferCount!=b.wooferCount) return false;
     for (int i=0;i<a.mains();++i) {
         if (a.aim.width_deg[i]!=b.aim.width_deg[i]) return false;
         if (a.aim.width_deg[i] && (a.aim.degrees[i]!=b.aim.degrees[i] || a.aim.pitch_deg[i]!=b.aim.pitch_deg[i])) return false;
@@ -144,19 +144,24 @@ void addImpulse(Response& result,const SoundRoom& room,int slot,bool normalize)
 std::shared_ptr<Response> synthesize(const SoundRoom& room,int source)
 {
     auto ir = std::make_shared<Response>();
-    const bool combine = source<0 && room.mains()!=2 && room.speakerCount>1;
-    if (source<0 && room.mains()>=2) addImpulse(*ir,room,-1,!combine);
-    // Studio's extra slots are low-passed. Render additional mains in a real
-    // main slot instead, and normalize the sum once to preserve relative gains.
-    for (int i=0;i<room.speakerCount;++i) {
-        if (source>=0 ? i!=source : room.mains()>=2 && (i<2 || i>=room.mains())) continue;
-        auto single = room;
-        const bool woofer = i>=room.mains();
-        single.wooferCount = woofer ? 1 : 0;
-        single.speakerCount = 2+single.wooferCount;
-        single.copySource(1,room,0);
-        single.copySource(woofer?2:0,room,i);
-        addImpulse(*ir,single,woofer?2:0,!combine);
+    const bool headSource = room.sourceMode==1;
+    const bool combine = !headSource && source<0 && room.mains()!=2 && room.speakerCount>1;
+    if (headSource) {
+        addImpulse(*ir,room,0,true);
+    } else {
+        if (source<0 && room.mains()>=2) addImpulse(*ir,room,-1,!combine);
+        // Studio's extra slots are low-passed. Render additional mains in a real
+        // main slot instead, and normalize the sum once to preserve relative gains.
+        for (int i=0;i<room.speakerCount;++i) {
+            if (source>=0 ? i!=source : room.mains()>=2 && (i<2 || i>=room.mains())) continue;
+            auto single = room;
+            const bool woofer = i>=room.mains();
+            single.wooferCount = woofer ? 1 : 0;
+            single.speakerCount = 2+single.wooferCount;
+            single.copySource(1,room,0);
+            single.copySource(woofer?2:0,room,i);
+            addImpulse(*ir,single,woofer?2:0,!combine);
+        }
     }
     Frame peaks{};
     for (size_t i=0;i<ir->samples.size();++i) for (int ch=0;ch<2;++ch) {
@@ -216,14 +221,19 @@ std::vector<short> preview(const Response& ir,int kind,const SoundRoom& room,con
     const auto stimulus = studio::call(nullptr,"sound.render_stimulus",json).GetArray();
     const size_t length = stimulus.Size(), count = length+ir.samples.size()-1, size = std::bit_ceil(count);
     const Mix mix(room);
+    const bool headSource = room.sourceMode==1;
     std::vector<Complex> signal(size), ears(size);
     std::vector<float> dry;
-    if (mix.dry) dry.resize(length);
+    if (mix.dry || headSource) dry.resize(length);
     for (unsigned i=0;i<length;++i) {
         signal[i] = stimulus.GetNumberAt(i);
-        if (mix.dry) dry[i] = float(signal[i].real());
+        if (mix.dry || headSource) dry[i] = float(signal[i].real());
     }
-    for (size_t i=0;i<ir.samples.size();++i) ears[i] = Complex(ir.samples[i][0],ir.samples[i][1]);
+    for (size_t i=0;i<ir.samples.size();++i) {
+        double left = ir.samples[i][0], right = ir.samples[i][1];
+        if (headSource && i==0) { left = 0.0; right = 0.0; }
+        ears[i] = Complex(left,right);
+    }
     transform(signal,false);
     transform(ears,false);
     for (size_t i=0;i<size;++i) ears[i] *= signal[i];
@@ -233,6 +243,13 @@ std::vector<short> preview(const Response& ir,int kind,const SoundRoom& room,con
     std::vector<short> pcm(2*count);
     for (size_t i=0;i<count;++i) for (int ch=0;ch<2;++ch) {
         double wet = (ch?ears[i].imag():ears[i].real())*scale;
+        if (headSource) {
+            double value = wet + (i<dry.size() ? dry[i] : 0.0);
+            if (!room.bypassEq) value = main.apply(value,ch);
+            value = headphones.apply(value,ch)*.35;
+            pcm[2*i+ch] = short(std::lround(std::clamp(value,-1.,1.)*32767.));
+            continue;
+        }
         double original = i<dry.size() ? dry[i] : 0.;
         if (room.bypassEq && i<dry.size()) original = main.apply(original,ch);
         double value = wet+original*mix.dry;
@@ -285,7 +302,8 @@ fs::path savePath(HWND window,const Room& room,bool imperial,int source)
     const double factor = imperial ? 1./.3048 : 1.;
     auto name = number(L"room-brir-%.1f",room.width*factor)+number(L"x%.1f",room.depth*factor)+
         number(L"x%.1f",room.height*factor)+(imperial?L"-ft":L"-m");
-    if (source>=0) name += std::wstring(L"-")+room.label(source);
+    if (room.sourceMode==1) name += L"-Head";
+    else if (source>=0) name += std::wstring(L"-")+room.label(source);
     name += L".wav";
     dialog->SetTitle(L"Export room impulse response");
     dialog->SetFileTypes(1,&type);
@@ -582,7 +600,7 @@ void Desk::analysisPanel()
         tableRow(box(34,top+34,cut-45,row),0,headers);
         int i = 0;
         for (const auto& s : m.sources) {
-            const std::wstring cells[] = {room.label(i),number(L"%.2f",s.distance*unit),number(L"%.1f",s.delay),
+            const std::wstring cells[] = {room.sourceMode==1 ? L"Head" : room.label(i),number(L"%.2f",s.distance*unit),number(L"%.1f",s.delay),
                 s.nearest<0?L"None":number(L"%.1f",s.nearest),std::to_wstring(s.paths),std::to_wstring(s.reflections)};
             ++i;
             tableRow(box(34,top+34+i*row,cut-45,row),i,cells);
@@ -598,7 +616,9 @@ void Desk::analysisPanel()
     const float y = footer+10;
     canvas.text(L"BRIR",box(28,y,44,30),14,white,600);
     button(72,y,45,All,L"All",!busy,state.source<0);
-    for (int i=0;i<room.speakerCount;++i)
+    if (room.sourceMode==1)
+        button(122,y,60,All+1,L"Head",!busy,state.source==0);
+    else for (int i=0;i<room.speakerCount;++i)
         button(122+i*46.f,y,42,All+1+i,room.label(i),!busy,state.source==i);
     const float right = end;
     button(right-515,y,96,Compute,L"Compute",!busy && !state.ir);

@@ -71,6 +71,21 @@ synthesis and the live C++ engine apply a 24 dB/oct low-pass at
 through them. In live stereo processing woofers receive the low-passed mono
 `(L+R)/2` sum while A/B continue to receive left/right.
 
+### Source mode: speakers or head
+
+`RoomState.sourceMode` selects between `"speakers"` (default; the placed A/B
+and WF sources drive the room) and `"head"` (normal headphone channels drive
+the room). In head mode the placed speakers and woofers are ignored for
+acoustics: the stereo input passes through directly at unity gain with no
+delay or head/pinna/ear coloration, while a virtual source at the listener's
+head position radiates reflections and the diffuse tail into the room. Room
+dimensions, materials, reflection order/time, pre-delay, early/tail gains,
+reflection-rate filters, clarity, damping, binaural amount, wet width, bass
+mono, ducking, limiter and room trim shape the echoes; the direct headphone
+channels remain untouched. Speaker placement is preserved in the room state
+and resumes when switching back to `"speakers"`. Presets use `LyraRoom 16`;
+the live shared snapshot carries the mode in bit 1 of the limiter field.
+
 ### Anthropometry and ear resonance
 
 The listener uses average adult anthropometric constants: head width 0.155 m,
@@ -223,6 +238,10 @@ synchronous.
 
 Open the **Room Simulator** tab in Lyra EQ:
 
+- In **Speakers → Source**, switch between **Speakers** (placed speaker
+  emulation) and **Head** (normal headphone channels at the listener head).
+  Head mode keeps the direct L/R channels clean and radiates room echoes from
+  the listener position; speaker placement is saved while Head is active.
 - Edit room width, depth, height, temperature, wall/floor/ceiling materials,
   reflection order, maximum reflection time, listener facing, and per-speaker
   gain, polarity, and vertical height.
@@ -276,7 +295,8 @@ Open the **Room Simulator** tab in Lyra EQ:
 ## Persistence
 
 - `ui/data/room-state.json` (repository) or
-  `%LOCALAPPDATA%\Lyra EQ\room-state.json` (installed) — current room/layout.
+  `%LOCALAPPDATA%\Lyra EQ\room-state.json` (installed) — current room/layout,
+  including `sourceMode` (`"speakers"` or `"head"`).
 - `ui/data/room-applied.json` or `%LOCALAPPDATA%\Lyra EQ\room-applied.json` —
   applied-circuit, original-mix, room-preamp (`roomPreampDb`), and preview
   settings.

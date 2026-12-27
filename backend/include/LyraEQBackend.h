@@ -111,7 +111,7 @@ LYRA_BACKEND_API void lyra_studio_destroy(LyraStudio* studio);
  *  studio.stop_preview
  *  eq.get | eq.set              set payload: EqState
  *  eq.reset
- *  room.get | room.set          set payload: RoomState
+ *  room.get | room.set          set payload: RoomState (sourceMode: "speakers" | "head")
  *  room.snippet                 DynamicConvolution snippet
  *  room.applied_json
  *  room.live_enabled

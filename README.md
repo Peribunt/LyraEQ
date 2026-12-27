@@ -85,6 +85,7 @@
 
 - **Native DirectX 11 UI** built on the standalone C++ Lyra UI framework — no Electron, WebView or browser runtime.
 - **Six-source room simulation** in the live Windows audio service: mains plus up to four movable bass-only WF woofers with a 24 dB/oct low-pass, 13 room presets, 24 materials and a Glass room 2.2 layout.
+- **Head source mode** switches the room simulator between placed speakers and the normal headphone L/R channels at the listener's head: direct sound passes through unchanged while room echoes radiate from the listener position.
 - **Room-scoped EQ bypass** keeps the main EQ and preamp on original channels when mixed in; headphone correction follows the final mix.
 - **Sound Adjustments** tab for busy music: clarity, pre-delay, early/late balance, HF damping, tail decay, wet/presence ducking, wet limiter, wet width, bass mono, and Dense/Critical/Live presets; speaker Pattern and Beam width now shape the audio paths.
 - **Hearing test and per-ear correction** after headphone EQ, with a manual reference-level test, saved per-output profiles, and shared preamp headroom.
@@ -167,6 +168,7 @@ See [ui.h](src/ui/include/ui/ui.h) and the [interactive gallery](src/ui/examples
 
 ### Room controls reference
 
+- **Room → Speakers → Source:** switch between **Speakers** (placed emulation) and **Head**. In Head mode the normal headphone L/R channels pass through directly and room reflections/tail radiate from the listener's head position; room dimensions, materials, reflection order and Sound Adjustments shape the echoes. Speaker placement is saved and resumes when switching back to Speakers.
 - **Room → Speakers:** **+** adds a main, **+ WF** adds a woofer and **−** or **Delete** removes the selected source. Keep at least one main; combine up to six virtual sources including up to four woofers. One main plays mono; multiple mains alternate left/right. Extra mains start at −6 dB.
 - **WF** sources sum left and right, with a shared 40–200 Hz low-pass at 24 dB/octave (80 Hz by default). They are simulated sources, not additional Windows outputs.
 - **Speakers → All** separates **All Speakers** and **All Woofers**. **All Speakers** syncs height, aim, gain, pattern, beam width and polarity for the main speakers; **All Woofers** syncs height, gain, auto gain, low-pass and polarity across every woofer, and newly added woofers inherit the existing woofer configuration. **Auto-face all speakers** aims only the main speakers at the listener; **Auto-face all woofers** is a separate option for the woofers. **Reset placement** snaps to a symmetric front-main / rear-woofer layout; **Mirror placing** in the room footer mirrors a dragged speaker across the room center (L↔R, L2↔R2, WF↔WF2, WF3↔WF4).
@@ -194,7 +196,7 @@ See [ui.h](src/ui/include/ui/ui.h) and the [interactive gallery](src/ui/examples
 
 ### Verification and limits
 
-- Desk has 14 CTest suites (`live_setup_playback`, `live_engine_setup`, `live_routing`, `live_curves`, `live_hearing`, `live_hearing_playback`, `live_correction_probe`, `live_releases`, `live_mixer`, `live_vb_devices`, `live_app_routing`, `ui_input`, `ui_layout`, `ui_text`); the backend suite has 92 passing tests (4 ignored).
+- Desk has 14 CTest suites (`live_setup_playback`, `live_engine_setup`, `live_routing`, `live_curves`, `live_hearing`, `live_hearing_playback`, `live_correction_probe`, `live_releases`, `live_mixer`, `live_vb_devices`, `live_app_routing`, `ui_input`, `ui_layout`, `ui_text`); the backend suite has 94 passing tests (4 ignored).
 - SIMD dispatch supports AVX-512F, AVX2+FMA, SSE2 and scalar fallbacks (`EAPO_SIMD_LEVEL` can cap dispatch for testing). Implementation notes are in [docs/simd-implementation.md](docs/simd-implementation.md).
 - Convolution accepts varying callback sizes; multiples of the configured block size avoid extra FFTs for partial blocks. Long hybrid convolution adds a few milliseconds of one-time filter initialization on the config-loader thread, not in `process`.
 - SIMD fast paths target x64; ARM64 builds remain scalar. Equalizer APO is GPLv2; distributed modifications must include source.

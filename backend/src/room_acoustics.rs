@@ -257,7 +257,7 @@ pub fn compute_reflection_summary(room_input: &RoomState, options: &EnumerateOpt
     let mut speakers = Vec::new();
     let mut total_paths = 0usize;
     let mut total_reflections = 0usize;
-    let sources = room.all_sources();
+    let sources = room.acoustic_sources();
 
     for (index, speaker) in sources.iter().enumerate() {
         let source = [speaker.x, speaker.y, speaker.z];

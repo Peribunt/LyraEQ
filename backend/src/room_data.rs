@@ -387,6 +387,8 @@ pub struct RoomState {
     pub reflection_order: i32,
     pub max_reflection_time_ms: f64,
     pub listener: Listener,
+    #[serde(default = "default_source_mode")]
+    pub source_mode: String,
     pub speakers: Vec<Speaker>,
     #[serde(default)]
     pub woofers: Vec<Speaker>,
@@ -448,9 +450,22 @@ pub const MIN_PRESENCE_DUCK_DB: f64 = 0.0;
 pub const MAX_PRESENCE_DUCK_DB: f64 = 9.0;
 pub const MIN_BINAURAL_AMOUNT: f64 = 0.0;
 pub const MAX_BINAURAL_AMOUNT: f64 = 1.0;
+pub const SOURCE_MODE_SPEAKERS: &str = "speakers";
+pub const SOURCE_MODE_HEAD: &str = "head";
 
 fn default_binaural_amount() -> f64 {
     1.0
+}
+
+fn default_source_mode() -> String {
+    SOURCE_MODE_SPEAKERS.to_string()
+}
+
+fn normalize_source_mode(value: Option<&Value>) -> String {
+    match value.and_then(|value| value.as_str()) {
+        Some(mode) if mode.eq_ignore_ascii_case(SOURCE_MODE_HEAD) => SOURCE_MODE_HEAD.to_string(),
+        _ => SOURCE_MODE_SPEAKERS.to_string(),
+    }
 }
 
 pub const MAX_WOOFERS: usize = 4;
@@ -505,6 +520,7 @@ impl Default for RoomState {
             reflection_order: 4,
             max_reflection_time_ms: 250.0,
             listener: Listener { x: 2.5, y: 2.0, facing_deg: 0.0 },
+            source_mode: default_source_mode(),
             speakers: vec![
                 Speaker { x: 1.25, y: 1.0, z: SPEAKER_HEIGHT_M, gain_db: 0.0, polarity: 1 },
                 Speaker { x: 3.75, y: 1.0, z: SPEAKER_HEIGHT_M, gain_db: 0.0, polarity: 1 },
@@ -642,6 +658,7 @@ pub fn normalize_room_value(raw: &Value) -> RoomState {
         y: clamp_value(value_f64(listener_source.and_then(|o| o.get("y")), default_listener.y), 0.0, depth, depth / 2.0),
         facing_deg: normalize_facing_deg(listener_source.and_then(|o| o.get("facingDeg")).map(|v| value_f64(Some(v), 0.0)).unwrap_or(0.0)),
     };
+    let source_mode = normalize_source_mode(source.get("sourceMode"));
     let speaker_list = source.get("speakers").and_then(|v| v.as_array());
     let speakers = vec![
         normalize_speaker(speaker_list.and_then(|list| list.get(0)), 0, width, depth, height),
@@ -747,6 +764,7 @@ pub fn normalize_room_value(raw: &Value) -> RoomState {
         reflection_order,
         max_reflection_time_ms,
         listener,
+        source_mode,
         speakers,
         woofers,
         woofer_lowpass_hz,
@@ -785,12 +803,34 @@ impl RoomState {
         normalize_room_value(&serde_json::to_value(self).unwrap_or(Value::Null))
     }
 
+    /// True when the room uses the listener's head (normal headphone channels)
+    /// as the sound source instead of the placed speakers.
+    pub fn head_source(&self) -> bool {
+        self.source_mode == SOURCE_MODE_HEAD
+    }
+
     /// All acoustic sources in the room: the A/B main speakers followed by
     /// any movable WF woofers.
     pub fn all_sources(&self) -> Vec<Speaker> {
         let mut sources = self.speakers.clone();
         sources.extend(self.woofers.iter().cloned());
         sources
+    }
+
+    /// Sources that actually radiate into the room. In head mode a single
+    /// virtual source sits at the listener head position.
+    pub fn acoustic_sources(&self) -> Vec<Speaker> {
+        if self.head_source() {
+            vec![Speaker {
+                x: self.listener.x,
+                y: self.listener.y,
+                z: EAR_HEIGHT_M,
+                gain_db: 0.0,
+                polarity: 1,
+            }]
+        } else {
+            self.all_sources()
+        }
     }
 
     pub fn source_count(&self) -> usize {
@@ -1241,6 +1281,21 @@ mod tests {
         let baseline_mid = baseline.bands.iter().find(|band| band.frequency_hz == 1000.0).unwrap();
         let treated_mid = treated_metrics.bands.iter().find(|band| band.frequency_hz == 1000.0).unwrap();
         assert!(treated_mid.absorption > baseline_mid.absorption);
+    }
+
+    #[test]
+    fn source_mode_defaults_to_speakers_and_accepts_head() {
+        let default = normalize_room_value(&serde_json::json!({}));
+        assert_eq!(default.source_mode, SOURCE_MODE_SPEAKERS);
+        assert!(!default.head_source());
+        let head = normalize_room_value(&serde_json::json!({ "sourceMode": "HEAD" }));
+        assert_eq!(head.source_mode, SOURCE_MODE_HEAD);
+        assert!(head.head_source());
+        assert_eq!(head.acoustic_sources().len(), 1);
+        assert_eq!(head.acoustic_sources()[0].x, head.listener.x);
+        assert_eq!(head.acoustic_sources()[0].y, head.listener.y);
+        let invalid = normalize_room_value(&serde_json::json!({ "sourceMode": "speaker" }));
+        assert_eq!(invalid.source_mode, SOURCE_MODE_SPEAKERS);
     }
 
     #[test]

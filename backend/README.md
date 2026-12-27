@@ -105,7 +105,11 @@ published 512-byte live room snapshot and the C++ `DynamicConvolution` room
 engine (where they receive the low-passed mono L/R sum and merge with the room
 output). `room.add_woofer` and `room.remove_woofer` manage them, and
 `RoomState.woofers` / `RoomState.wooferLowpassHz` round-trip through
-`room.set`/`room.get` and saved rooms.
+`room.set`/`room.get` and saved rooms. `RoomState.sourceMode` is `"speakers"`
+(default) or `"head"`: in `"head"` mode the placed speakers/woofers are ignored
+and the normal headphone L/R direct path passes through unchanged while a
+virtual source at the listener head position drives room reflections and the
+tail. The mode is packed into bit 1 of the shared snapshot limiter field.
 Speaker matching uses the actual room woofers when present (`addWoofer`,
 `crossoverHz` 40..300 Hz, `wooferGainDb` -18..+12 dB): the main group is
 high-passed and the summed room woofers are low-passed with a complementary

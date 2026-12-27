@@ -649,11 +649,28 @@ fn synthesize_room_response_subset(
     apply_woofer_lowpass: bool,
 ) -> RoomResponse {
     let room = room_input.normalized();
+    let head_source = room.head_source();
+    let head_direct = head_source
+        && include_main_speakers
+        && options.only_speaker.map_or(true, |only| only == 0);
     let mut sources: Vec<(Speaker, bool)> = Vec::new();
     if include_main_speakers {
-        sources.extend(room.speakers.iter().cloned().map(|speaker| (speaker, false)));
+        if head_source {
+            sources.push((
+                Speaker {
+                    x: room.listener.x,
+                    y: room.listener.y,
+                    z: EAR_HEIGHT_M,
+                    gain_db: 0.0,
+                    polarity: 1,
+                },
+                false,
+            ));
+        } else {
+            sources.extend(room.speakers.iter().cloned().map(|speaker| (speaker, false)));
+        }
     }
-    if include_woofers {
+    if include_woofers && !head_source {
         sources.extend(room.woofers.iter().cloned().map(|speaker| (speaker, true)));
     }
     let mut metrics = compute_room_metrics(&room);
@@ -724,6 +741,9 @@ fn synthesize_room_response_subset(
     let speaker_gains: Vec<f64> = sources
         .iter()
         .map(|(speaker, _)| {
+            if head_source {
+                return 1.0;
+            }
             let gain_db = clamp(finite_or(speaker.gain_db, 0.0), -24.0, 24.0);
             let polarity = if speaker.polarity == -1 { -1.0 } else { 1.0 };
             10.0f64.powf(gain_db / 20.0) * polarity
@@ -778,6 +798,9 @@ fn synthesize_room_response_subset(
             let paths = enumerate_image_sources(&room, source, *ear_position, &enumerate_options);
             for path in paths {
                 let order = path.order.max(0);
+                if head_source && order == 0 {
+                    continue;
+                }
                 let image_x = finite_or(path.x, source[0]);
                 let image_y = finite_or(path.y, source[1]);
                 let mut distance_m = if path.distance_m.is_finite() && path.distance_m > 0.0 {
@@ -878,8 +901,16 @@ fn synthesize_room_response_subset(
                 } else {
                     (image_x - ear_position[0], image_y - ear_position[1], finite_or(path.z, source[2]) - ear_position[2])
                 };
-                let pressure = beam_pressure(aim_deg, aim_pitch, beam_width, beam_dx, beam_dy, beam_dz);
-                let directivity = SPEAKER_REFLECTION_DIRECTIVITY.powi(order) * pressure;
+                let pressure = if head_source {
+                    1.0
+                } else {
+                    beam_pressure(aim_deg, aim_pitch, beam_width, beam_dx, beam_dy, beam_dz)
+                };
+                let directivity = if head_source {
+                    1.0
+                } else {
+                    SPEAKER_REFLECTION_DIRECTIVITY.powi(order) * pressure
+                };
                 let mut base_gain = (speaker_gain * directivity) / distance_m.max(0.05);
                 if order > 0 {
                     base_gain *= early_gain_linear;
@@ -909,8 +940,16 @@ fn synthesize_room_response_subset(
         }
     }
 
-    let virtual_channels = count_by_ear[0] + count_by_ear[1];
-    let early_path_count = ((count_by_ear[0] + count_by_ear[1]) as f64 / 2.0).round() as usize;
+    let virtual_channels = if head_source {
+        2
+    } else {
+        count_by_ear[0] + count_by_ear[1]
+    };
+    let early_path_count = if head_source {
+        1
+    } else {
+        ((count_by_ear[0] + count_by_ear[1]) as f64 / 2.0).round() as usize
+    };
 
     if include_late_tail {
         let max_tail_start_sec = (max_time_sec * 0.1).min(0.01);
@@ -968,8 +1007,12 @@ fn synthesize_room_response_subset(
     }
 
     let ear_kernel = design_ear_kernel(&curve, sr, binaural_amount);
-    let shaped_left = apply_zero_phase_kernel(&early_left, &ear_kernel);
-    let shaped_right = apply_zero_phase_kernel(&early_right, &ear_kernel);
+    let mut shaped_left = apply_zero_phase_kernel(&early_left, &ear_kernel);
+    let mut shaped_right = apply_zero_phase_kernel(&early_right, &ear_kernel);
+    if head_direct && !shaped_left.is_empty() && !shaped_right.is_empty() {
+        shaped_left[0] += 1.0;
+        shaped_right[0] += 1.0;
+    }
     let mut max_abs = 0.0f64;
     for n in 0..length_samples {
         let al = shaped_left[n].abs();
@@ -1262,8 +1305,9 @@ pub fn synthesize_room_speaker_responses(
     normalization: Normalization,
 ) -> RoomSpeakerResponses {
     let room = room_input.normalized();
+    let source_count = if room.head_source() { 1 } else { room.source_count() };
     let mut raw_speakers: Vec<RoomResponse> = Vec::new();
-    for index in 0..room.source_count() {
+    for index in 0..source_count {
         let mut opts = options.clone();
         opts.only_speaker = Some(index);
         opts.normalize = false;
@@ -1921,6 +1965,52 @@ mod tests {
             late_energy < direct_energy * 1e-6,
             "zero reflection rate left wet energy: late {late_energy:.3e}, direct {direct_energy:.3e}"
         );
+    }
+
+    #[test]
+    fn head_source_passes_direct_stereo_and_adds_room_echoes() {
+        let mut room = RoomState::default();
+        room.source_mode = crate::room_data::SOURCE_MODE_HEAD.to_string();
+        room.speakers[0].x = 0.2;
+        room.speakers[0].y = 0.2;
+        let direct_options = SynthOptions {
+            sample_rate: 48000,
+            max_order: Some(0),
+            max_time_sec: Some(0.05),
+            include_late_tail: false,
+            normalize: false,
+            duration_sec: Some(0.05),
+            ..SynthOptions::default()
+        };
+        let direct = synthesize_room_response(&room, &direct_options);
+        assert_eq!(direct.left[0], 1.0);
+        assert_eq!(direct.right[0], 1.0);
+        assert!(direct.left[1..].iter().all(|value| value.abs() < 1e-9));
+        assert!(direct.right[1..].iter().all(|value| value.abs() < 1e-9));
+
+        let echo_options = SynthOptions {
+            sample_rate: 48000,
+            max_order: Some(1),
+            max_time_sec: Some(0.2),
+            include_late_tail: false,
+            normalize: false,
+            duration_sec: Some(0.2),
+            ..SynthOptions::default()
+        };
+        let echoed = synthesize_room_response(&room, &echo_options);
+        assert_eq!(echoed.left[0], 1.0);
+        assert_eq!(echoed.right[0], 1.0);
+        let echo_energy: f64 = echoed.left[1..]
+            .iter()
+            .chain(&echoed.right[1..])
+            .map(|value| (*value as f64) * (*value as f64))
+            .sum();
+        assert!(
+            echo_energy > 1e-8,
+            "head source produced no room echoes: {echo_energy:.3e}"
+        );
+        let per_source = synthesize_room_speaker_responses(&room, &direct_options, Normalization::None);
+        assert_eq!(per_source.speakers.len(), 1);
     }
 
     #[test]

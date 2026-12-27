@@ -134,7 +134,7 @@ fs::path Room::save(const fs::path& folder) const
 std::string Room::presetText() const
 {
     std::ostringstream out;
-    out << "LyraRoom 15\n" << std::setprecision(9) << width << ' ' << depth << ' ' << height << ' ' << temperature_c << '\n';
+    out << "LyraRoom 16\n" << std::setprecision(9) << width << ' ' << depth << ' ' << height << ' ' << temperature_c << '\n';
     for (int id : material) out << id << ' ';
     out << order << ' ' << max_time_ms
         << '\n' << facing_deg << ' ' << listener_x << ' ' << listener_y << ' ' << mix << '\n';
@@ -152,7 +152,7 @@ std::string Room::presetText() const
     out << preDelayMs << ' ' << earlyGainDb << ' ' << tailGainDb << ' ' << clarity << ' '
         << hfDampingDb << ' ' << tailDecayScale << ' ' << wetWidth << ' ' << bassMonoHz << ' '
         << duckingDb << ' ' << presenceDuckDb << ' ' << (limiter ? 1 : 0) << ' '
-        << binauralAmount << '\n';
+        << binauralAmount << ' ' << (sourceMode == 1 ? 1 : 0) << '\n';
     out << reflectionFilterCount << '\n';
     for (int i=0;i<reflectionFilterCount;++i) {
         const auto& filter = reflectionFilters[i];
@@ -178,7 +178,8 @@ Room Room::parse(std::istream& in,bool* legacy)
     in >> r.width >> r.depth >> r.height >> r.temperature_c;
     for (int& id : r.material) in >> id;
     in >> r.order >> r.max_time_ms >> r.facing_deg >> r.listener_x >> r.listener_y >> r.mix;
-    const bool binauralHeader = header=="LyraRoom 15";
+    const bool sourceModeHeader = header=="LyraRoom 16";
+    const bool binauralHeader = sourceModeHeader || header=="LyraRoom 15";
     const bool shapeHeader = binauralHeader || header=="LyraRoom 14";
     const bool filterHeader = shapeHeader || header=="LyraRoom 13";
     const bool adjustHeader = filterHeader || header=="LyraRoom 12";
@@ -248,6 +249,12 @@ Room Room::parse(std::istream& in,bool* legacy)
         r.limiter = limiterFlag!=0;
         if (binauralHeader && (!(in >> r.binauralAmount) || !(r.binauralAmount>=0 && r.binauralAmount<=1)))
             throw std::runtime_error("Invalid binaural amount");
+        if (sourceModeHeader) {
+            int mode = 0;
+            if (!(in >> mode) || (mode!=0 && mode!=1))
+                throw std::runtime_error("Invalid room source mode");
+            r.sourceMode = mode;
+        }
     }
     if (filterHeader) {
         if (!(in >> r.reflectionFilterCount) || r.reflectionFilterCount<0 ||

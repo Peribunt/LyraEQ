@@ -143,6 +143,7 @@ static std::string roomState(const SoundRoom& r,bool live)
     // directive distinguishes full-range Desk channels from Studio woofers.
     state.SetNamedValue(L"woofers",extras);
     state.SetNamedValue(L"wooferLowpassHz",number(r.wooferLowpassHz));
+    state.SetNamedValue(L"sourceMode",JsonValue::CreateStringValue(r.sourceMode == 1 ? L"head" : L"speakers"));
     state.SetNamedValue(L"aimDegrees",aims);
     state.SetNamedValue(L"aimPitchDeg",pitches);
     state.SetNamedValue(L"beamWidthDeg",beams);
@@ -227,6 +228,7 @@ bool wet(const SoundRoom* room,bool stereo)
 
 double originalGain(const SoundRoom& room)
 {
+    if (room.sourceMode==1) return 0.0;
     return room.original ? std::pow(10.,room.originalDb/20.) : 1.-room.mix;
 }
 
@@ -352,7 +354,7 @@ std::string publishRoom(LyraStudio* session,const SoundRoom& room,double dryGain
     }
     auto snippet = winrt::to_string(call(session,"room.snippet").GetString());
     std::string options;
-    if (room.mains()!=2) options = " speakers="+std::to_string(room.mains());
+    if (room.mains()!=2 && room.sourceMode!=1) options = " speakers="+std::to_string(room.mains());
     if (std::any_of(std::begin(room.material),std::end(room.material),[](int id){ return id>=LYRA_BRICK; })) {
         options += " surfaces=";
         for (int i=0;i<LYRA_SURFACES;++i) {
