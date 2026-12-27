@@ -13,6 +13,7 @@
   <img src="https://img.shields.io/badge/UI-DirectX%2011-30302e?style=flat-square&labelColor=151514" alt="DirectX 11">
   <img src="https://img.shields.io/badge/engine-Equalizer%20APO%201.4.2-20201f?style=flat-square&labelColor=151514" alt="Equalizer APO 1.4.2">
   <img src="https://img.shields.io/badge/license-GPLv2-30302e?style=flat-square&labelColor=151514" alt="GPLv2">
+  <a href="https://discord.gg/RJpJYnnBjn"><img src="https://img.shields.io/badge/Discord-Join-5865F2?style=flat-square&logo=discord&logoColor=white&labelColor=151514" alt="Join Discord"></a>
 </p>
 
 <p align="center">
