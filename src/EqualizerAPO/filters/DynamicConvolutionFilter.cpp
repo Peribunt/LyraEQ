@@ -67,8 +67,8 @@ namespace
 	const unsigned DIRECT_HISTORY_MASK = DIRECT_HISTORY_SIZE - 1;
 	const double PINNA_FRONT_HZ = 4800.0;
 	const double PINNA_REAR_HZ = 9500.0;
-	const double PINNA_FRONT_GAIN_DB = 2.2;
-	const double PINNA_REAR_GAIN_DB = 1.8;
+	const double PINNA_FRONT_GAIN_DB = 1.5;
+	const double PINNA_REAR_GAIN_DB = 1.2;
 	const double PINNA_FRONT_LOG_WIDTH = 0.28;
 	const double PINNA_REAR_LOG_WIDTH = 0.24;
 	const int ROOM_MAIN_SPEAKERS = 2;
@@ -89,7 +89,9 @@ namespace
 	const unsigned EAR_HISTORY_MASK = EAR_HISTORY_SIZE - 1;
 	const float ROOM_FADE_SECONDS = 0.100f;
 	const float FDN_INPUT_BASE = 0.80f;
-	const double EAR_BASE_MIX = 0.4;
+	const double HEAD_BASE_ATTENUATION_DB = 1.5;
+	const double HEAD_HF_ATTENUATION_DB = 11.0;
+	const double EAR_BASE_MIX = 0.12;
 	const int BINAURAL_AMOUNT_STEPS = 101;
 }
 
@@ -328,6 +330,7 @@ namespace
 		double duckingDb;
 		double presenceDuckDb;
 		bool limiter;
+		int sourceMode;
 		double binauralAmount;
 		double speakerAimDeg[ROOM_SPEAKERS];
 		double speakerAimPitchDeg[ROOM_SPEAKERS];
@@ -394,6 +397,7 @@ namespace
 		params.duckingDb = 0.0;
 		params.presenceDuckDb = 0.0;
 		params.limiter = false;
+		params.sourceMode = 0;
 		params.binauralAmount = 1.0;
 		for (int band = 0; band < 6; band++)
 		{
@@ -831,6 +835,9 @@ namespace
 		snapshot.listenerX = clampDouble(finiteFloat(sharedHeader->ListenerX, 2.5f), 0.0, snapshot.width);
 		snapshot.listenerY = clampDouble(finiteFloat(sharedHeader->ListenerY, 2.0f), 0.0, snapshot.depth);
 		snapshot.listenerFacingDeg = clampDouble(finiteFloat(sharedHeader->ListenerFacingDeg, 0.0f), -360.0, 720.0);
+		const int limiterBits = (int)sharedHeader->Limiter;
+		snapshot.limiter = (limiterBits & 1) != 0;
+		snapshot.sourceMode = (limiterBits & 2) != 0 ? 1 : 0;
 		const RoomParams speakerDefaults = defaultRoomParams();
 		for (int speaker = 0; speaker < ROOM_MAIN_SPEAKERS; speaker++)
 		{
@@ -856,6 +863,8 @@ namespace
 			snapshot.speakerPolarity[speaker] = source->Polarity < 0 ? -1.0 : 1.0;
 		}
 		snapshot.speakerCount = min(fullRange, ROOM_MAIN_SPEAKERS) + extraCount;
+		if (snapshot.sourceMode != 0)
+			snapshot.speakerCount = max(1, min(fullRange, ROOM_MAIN_SPEAKERS));
 		snapshot.wooferLowpassHz = clampDouble(finiteFloat(sharedHeader->WooferLowpassHz, 80.0f), 40.0, 200.0);
 		for (int band = 0; band < ROOM_BAND_COUNT; band++)
 		{
@@ -881,7 +890,6 @@ namespace
 		snapshot.bassMonoHz = clampDouble(finiteFloat(sharedHeader->BassMonoHz, 0.0f), 0.0, 200.0);
 		snapshot.duckingDb = clampDouble(finiteFloat(sharedHeader->DuckingDb, 0.0f), 0.0, 9.0);
 		snapshot.presenceDuckDb = clampDouble(finiteFloat(sharedHeader->PresenceDuckDb, 0.0f), 0.0, 9.0);
-		snapshot.limiter = sharedHeader->Limiter != 0;
 		const LONG amount0 = sharedHeader->ReflectionBandQRate[0];
 		const LONG amount1 = sharedHeader->ReflectionBandQRate[1];
 		const LONG amount2 = sharedHeader->ReflectionBandQRate[2];
@@ -1706,7 +1714,7 @@ void DynamicConvolutionFilter::Engine::rebuildDirectKernel(int speaker, int ear,
 	{
 		const double frequency = (double)bin * (double)sampleRate / (double)headBins;
 		const double hf = (frequency * frequency) / (frequency * frequency + 2500.0 * 2500.0);
-		const double attenuationDb = clampDouble(shadowStrength, 0.0, 1.0) * (2.0 + 14.0 * hf) * clampDouble(binauralAmount, 0.0, 1.0);
+		const double attenuationDb = clampDouble(shadowStrength, 0.0, 1.0) * (HEAD_BASE_ATTENUATION_DB + HEAD_HF_ATTENUATION_DB * hf) * clampDouble(binauralAmount, 0.0, 1.0);
 		headMagnitude[bin] = pow(10.0, -attenuationDb / 20.0);
 	}
 	double headData[HEAD_MAX_HALF * 2 + 1];
@@ -1962,6 +1970,7 @@ void DynamicConvolutionFilter::Engine::updateControl(unsigned chunkFrames, bool 
 		}
 	}
 	smooth.limiter = target.limiter;
+	smooth.sourceMode = target.sourceMode;
 	updateWooferLowpassCoefficients();
 
 	const double clarityAmount = clampDouble(smooth.clarity, 0.0, 100.0) / 100.0;
@@ -2130,16 +2139,17 @@ void DynamicConvolutionFilter::Engine::updateControl(unsigned chunkFrames, bool 
 
 	const double hfFrac1k = 1.0e6 / (1.0e6 + 2500.0 * 2500.0);
 	const double hfFrac4k = 16.0e6 / (16.0e6 + 2500.0 * 2500.0);
-	const double headHfExponent = 14.0 * (hfFrac4k - hfFrac1k);
+	const double headHfExponent = HEAD_HF_ATTENUATION_DB * (hfFrac4k - hfFrac1k);
 	const double binauralAmount = clampDouble(smooth.binauralAmount, 0.0, 1.0);
+	const bool headSource = smooth.sourceMode != 0;
 	double nearestCenterDistance = 1.0e30;
 
 	for (int speaker = 0; speaker < smooth.speakerCount; speaker++)
 	{
-		const double speakerGain = pow(10.0, smooth.speakerGainDb[speaker] / 20.0) * smooth.speakerPolarity[speaker];
-		const double sourceX = smooth.speakerX[speaker];
-		const double sourceY = smooth.speakerY[speaker];
-		const double sourceZ = smooth.speakerZ[speaker];
+		const double speakerGain = headSource ? 1.0 : pow(10.0, smooth.speakerGainDb[speaker] / 20.0) * smooth.speakerPolarity[speaker];
+		const double sourceX = headSource ? smooth.listenerX : smooth.speakerX[speaker];
+		const double sourceY = headSource ? smooth.listenerY : smooth.speakerY[speaker];
+		const double sourceZ = headSource ? acoustics::earHeight : smooth.speakerZ[speaker];
 		const double centerDx = smooth.listenerX - sourceX;
 		const double centerDy = smooth.listenerY - sourceY;
 		const double centerDz = acoustics::earHeight - sourceZ;
@@ -2147,12 +2157,12 @@ void DynamicConvolutionFilter::Engine::updateControl(unsigned chunkFrames, bool 
 		if (centerDistance < nearestCenterDistance)
 			nearestCenterDistance = centerDistance;
 
-		const double aimRadians = smooth.speakerAimDeg[speaker] * ROOM_PI / 180.0;
-		const double aimPitch = smooth.speakerAimPitchDeg[speaker] * ROOM_PI / 180.0;
+		const double aimRadians = headSource ? 0.0 : smooth.speakerAimDeg[speaker] * ROOM_PI / 180.0;
+		const double aimPitch = headSource ? 0.0 : smooth.speakerAimPitchDeg[speaker] * ROOM_PI / 180.0;
 		const double beamX = sin(aimRadians) * cos(aimPitch);
 		const double beamY = -cos(aimRadians) * cos(aimPitch);
 		const double beamZ = sin(aimPitch);
-		const double beamWidth = clampDouble(smooth.speakerBeamWidthDeg[speaker], 0.0, 160.0);
+		const double beamWidth = headSource ? 0.0 : clampDouble(smooth.speakerBeamWidthDeg[speaker], 0.0, 160.0);
 		double beamExponent = 0.0;
 		if (beamWidth > 0.0)
 		{
@@ -2180,7 +2190,7 @@ void DynamicConvolutionFilter::Engine::updateControl(unsigned chunkFrames, bool 
 			{
 				const ImageCell& cell = cells[cellIndex];
 				EarlyPath& path = paths[speaker][ear][cellIndex];
-				path.isDirect = cell.order == 0;
+				path.isDirect = cell.order == 0 && !headSource;
 				path.comboIndex = cell.comboIndex;
 
 				double desiredDelay = (double)path.delayStart;
@@ -2188,7 +2198,7 @@ void DynamicConvolutionFilter::Engine::updateControl(unsigned chunkFrames, bool 
 				double desiredLp = (double)path.lpStart;
 				double frontness = 0.0;
 
-				if (cell.order <= effectiveOrder)
+				if (cell.order <= effectiveOrder && !(headSource && cell.order == 0))
 				{
 					const double imageX = image1D(sourceX, smooth.width, cell.ix);
 					const double imageY = image1D(sourceY, smooth.depth, cell.iy);
@@ -2217,7 +2227,7 @@ void DynamicConvolutionFilter::Engine::updateControl(unsigned chunkFrames, bool 
 							lateral = (centerDx * rightX + centerDy * rightY) / horizontal;
 						const double sameSide = (ear == 0 ? -1.0 : 1.0) * lateral;
 						const double shadowStrength = clampDouble(-sameSide, 0.0, 1.0);
-						const double headAttenuationDb = shadowStrength * (2.0 + 14.0 * hfFrac1k) * binauralAmount;
+						const double headAttenuationDb = shadowStrength * (HEAD_BASE_ATTENUATION_DB + HEAD_HF_ATTENUATION_DB * hfFrac1k) * binauralAmount;
 						const double headScalar = pow(10.0, -headAttenuationDb / 20.0);
 						const double headHf = pow(10.0, -shadowStrength * headHfExponent * binauralAmount / 20.0);
 						if (cell.order == 0)
@@ -2230,10 +2240,10 @@ void DynamicConvolutionFilter::Engine::updateControl(unsigned chunkFrames, bool 
 						}
 
 						const double distanceGain = acoustics::directGain(distance);
-						const double spread = cell.order == 0 ? 1.0 : pow(SPEAKER_DIRECTIVITY, (double)cell.order);
-						const double pressure = cell.order == 0
+						const double spread = headSource ? 1.0 : (cell.order == 0 ? 1.0 : pow(SPEAKER_DIRECTIVITY, (double)cell.order));
+						const double pressure = headSource ? 1.0 : (cell.order == 0
 							? beamGain(earX[ear] - sourceX, earY[ear] - sourceY, earZ - sourceZ)
-							: beamGain(imageX - earX[ear], imageY - earY[ear], imageZ - earZ);
+							: beamGain(imageX - earX[ear], imageY - earY[ear], imageZ - earZ));
 						if (cell.order == 0)
 							desiredGain = speakerGain * distanceGain * pressure;
 						else
@@ -2610,6 +2620,7 @@ void DynamicConvolutionFilter::Engine::processChunk(
 
 	const float preampGain = (float)pow(10.0, clampDouble(smoothParams.roomPreampDb, -60.0, 0.0) / 20.0);
 	const float limiterRelease = (float)(1.0 - exp(-1.0 / ((double)sampleRate * 0.120)));
+	const bool headSource = smoothParams.sourceMode != 0;
 	for (unsigned i = 0; i < chunkFrames; i++)
 	{
 		if (roomFade < 1.0f)
@@ -2621,7 +2632,7 @@ void DynamicConvolutionFilter::Engine::processChunk(
 		const float fade = roomFade;
 		float dryLeft = 0.0f;
 		float dryRight = 0.0f;
-		if (dryGain != 0.0f)
+		if (dryGain != 0.0f && !headSource)
 		{
 			const float t = (float)(i + 1) / (float)chunkFrames;
 			const float dryDelay = dryDelayStart + (dryDelayEnd - dryDelayStart) * t;
@@ -2651,8 +2662,8 @@ void DynamicConvolutionFilter::Engine::processChunk(
 		{
 			limiterGain += (1.0f - limiterGain) * limiterRelease;
 		}
-		const float wetLeft = wetRoomLeft + dryLeft;
-		const float wetRight = wetRoomRight + dryRight;
+		const float wetLeft = wetRoomLeft + dryLeft + (headSource ? inputLeft[i] : 0.0f);
+		const float wetRight = wetRoomRight + dryRight + (headSource ? inputRight[i] : 0.0f);
 		float outputLeft = inputLeft[i] * (1.0f - fade) + wetLeft * fade;
 		float outputRight = inputRight[i] * (1.0f - fade) + wetRight * fade;
 		if (!isfinite(outputLeft))

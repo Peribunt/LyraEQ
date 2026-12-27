@@ -381,6 +381,22 @@ void checkSoundAdjustments(Circuit& circuit,const fs::path& data,const Endpoint&
         }
         return energy;
     };
+    auto lateEnergy = [&](const std::string& config) {
+        auto filter = roomFilter(config);
+        filter->initialize(48000,256,{L"L",L"R"});
+        std::array<float,256> left{},right{};
+        float* channels[]{left.data(),right.data()};
+        double energy = 0.0;
+        for (int block=0;block<8;++block) {
+            left.fill(0);
+            right.fill(0);
+            if (!block) left[0] = right[0] = .1f;
+            filter->process(channels,channels,256);
+            for (int i=0;i<256;++i)
+                if (block*256+i >= 700) energy += left[i]*left[i] + right[i]*right[i];
+        }
+        return energy;
+    };
     const double immediate = earlyEnergy(build());
     room.preDelayMs = 40;
     const double delayed = earlyEnergy(build());
@@ -394,6 +410,14 @@ void checkSoundAdjustments(Circuit& circuit,const fs::path& data,const Endpoint&
     room.reflectionFilters[0] = {200,1.f,100,true,4};
     const double lowPass = earlyEnergy(build());
     require(lowPass < unfiltered*.9, "Reflection filter shape did not attenuate wet reflections");
+    room.reflectionFilterCount = 0;
+    const double unfilteredLate = lateEnergy(build());
+    room.reflectionFilters[0] = {20000,1.f,0,true,1};
+    room.reflectionFilters[1] = {20,1.f,0,true,2};
+    room.reflectionFilterCount = 2;
+    const double mutedLate = lateEnergy(build());
+    require(unfilteredLate > 0.0 && mutedLate < unfilteredLate*.02,
+            "Zero reflection rate shelves did not mute wet reflections and tail");
     room.reflectionFilterCount = 0;
     room.order = 0;
     room.limiter = true;
@@ -479,11 +503,55 @@ void checkSoundAdjustments(Circuit& circuit,const fs::path& data,const Endpoint&
         return energy;
     };
     const double flatLow = directEnergy(0.0f,1000.0f), flatHigh = directEnergy(0.0f,18000.0f);
-    const double fullLow = directEnergy(1.0f,1000.0f), fullHigh = directEnergy(1.0f,18000.0f);
+    const double fullLow = directEnergy(1.0f,1000.0f), fullMid = directEnergy(1.0f,4000.0f);
+    const double fullHigh = directEnergy(1.0f,18000.0f);
     require(flatHigh/flatLow > .8 && flatHigh/flatLow < 1.25,
             "Zero binaural amount did not make the direct path flat");
     require(fullHigh/fullLow < flatHigh/flatLow*.8,
             "Binaural amount did not reduce head/pinna/ear coloration");
+    require(fullMid/fullLow < 1.6,
+            "Binaural direct path has a cup-like 4 kHz resonance");
+
+    // Head source mode: normal headphone channels pass through unchanged while
+    // room echoes radiate from the listener's head and ignore speaker placement.
+    SoundRoom headRoom{};
+    lyra_room_defaults(&headRoom);
+    headRoom.order = 2;
+    headRoom.max_time_ms = 250;
+    headRoom.sourceMode = 1;
+    headRoom.speakerCount = 1;
+    headRoom.speakers[0] = {0.2f,0.2f,0.3f,0,1};
+    headRoom.original = false;
+    headRoom.preampDb = 0;
+    headRoom.mix = 1;
+    headRoom.limiter = false;
+    for (int face=0;face<LYRA_SURFACES;++face) headRoom.material[face] = LYRA_CONCRETE;
+    auto headResponse = [&](const SoundRoom& configured) {
+        auto filter = roomFilter(circuit.build(data,{output},eq,false,&configured));
+        filter->initialize(48000,256,{L"L",L"R"});
+        std::vector<float> left(2048,0),right(2048,0);
+        for (int block=0;block<8;++block) {
+            float* channels[]{left.data()+block*256,right.data()+block*256};
+            if (block==0) { channels[0][0] = .25f; channels[1][0] = -.125f; }
+            filter->process(channels,channels,256);
+        }
+        return std::pair{left,right};
+    };
+    auto head = headResponse(headRoom);
+    require(std::abs(head.first[0]-.25f)<1e-4f && std::abs(head.second[0]+.125f)<1e-4f,
+            "Head source did not pass normal headphone direct channels");
+    double headEcho = 0.0;
+    for (int i=128;i<2048;++i) headEcho += head.first[i]*head.first[i] + head.second[i]*head.second[i];
+    require(headEcho > 1e-7, "Head source did not produce room echoes");
+    SoundRoom moved = headRoom;
+    moved.speakerCount = 2;
+    moved.speakers[0] = {4.8f,3.8f,2.5f,0,1};
+    moved.speakers[1] = {0.1f,0.1f,0.1f,0,1};
+    auto movedHead = headResponse(moved);
+    for (int i=0;i<2048;++i)
+        require(std::abs(movedHead.first[i]-head.first[i])<1e-6f &&
+                std::abs(movedHead.second[i]-head.second[i])<1e-6f,
+                "Head source still depended on speaker placement");
 }
 
 // Keep one processor running: a listener move must update the existing map,

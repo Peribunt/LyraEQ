@@ -71,6 +71,21 @@ synthesis and the live C++ engine apply a 24 dB/oct low-pass at
 through them. In live stereo processing woofers receive the low-passed mono
 `(L+R)/2` sum while A/B continue to receive left/right.
 
+### Source mode: speakers or head
+
+`RoomState.sourceMode` selects between `"speakers"` (default; the placed A/B
+and WF sources drive the room) and `"head"` (normal headphone channels drive
+the room). In head mode the placed speakers and woofers are ignored for
+acoustics: the stereo input passes through directly at unity gain with no
+delay or head/pinna/ear coloration, while a virtual source at the listener's
+head position radiates reflections and the diffuse tail into the room. Room
+dimensions, materials, reflection order/time, pre-delay, early/tail gains,
+reflection-rate filters, clarity, damping, binaural amount, wet width, bass
+mono, ducking, limiter and room trim shape the echoes; the direct headphone
+channels remain untouched. Speaker placement is preserved in the room state
+and resumes when switching back to `"speakers"`. Presets use `LyraRoom 16`;
+the live shared snapshot carries the mode in bit 1 of the limiter field.
+
 ### Anthropometry and ear resonance
 
 The listener uses average adult anthropometric constants: head width 0.155 m,
@@ -103,8 +118,12 @@ maximum reflection time. Path delay is distance/c and spreading is modeled as
 speaker × image-source path × ear with windowed-sinc fractional delay,
 1/d spreading, per-wall frequency-dependent absorption, speaker gain/polarity,
 light base ear resonance, directional pinna cue, head shadow, and a
-deterministic diffuse late tail shaped by RT60. The synthesis is normalized to
-avoid clipping. All room sources (A, B and any WF woofers) are synthesized;
+deterministic diffuse late tail shaped by RT60. The binaural path mixes the ear
+resonance curve at a light 12% so the direct sound stays natural instead of
+cupping, and applies the same softened binaural shaping to the reflected/tail
+field. Reflection-rate filters shape both early reflections and the late tail;
+a 0% gain-shape filter removes that band from the wet field. The synthesis is
+normalized to avoid clipping. All room sources (A, B and any WF woofers) are synthesized;
 `synthesizeRoomSpeakerResponses()` produces one stereo ear pair per source with
 energy/response normalization.
 Synthesis stays in f64 and uses runtime-dispatched AVX-512/AVX2/scalar kernels
@@ -161,8 +180,8 @@ reflection rate, showing the reflected energy at each frequency in real time.
 **Pre-delay** offsets
 reflections and the late tail behind the direct sound; **Early refl.** and
 **Late tail** balance the wet components; **Binaural** scales head shadow,
-pinna cues and ear resonance from 0% (flat stereo direct path) to 100% (full
-binaural coloration); **Clarity**
+pinna cues and the light ear resonance from 0% (flat stereo direct path) to
+100% (full binaural coloration); **Clarity**
 scales wet reflections/tail and adds HF damping; **HF damping** darkens
 reflections and tail; **Tail decay** scales band-dependent RT60 (bass decays
 longer than mids/highs); **Wet width** and **Bass mono** shape only the wet
@@ -219,6 +238,10 @@ synchronous.
 
 Open the **Room Simulator** tab in Lyra EQ:
 
+- In **Speakers → Source**, switch between **Speakers** (placed speaker
+  emulation) and **Head** (normal headphone channels at the listener head).
+  Head mode keeps the direct L/R channels clean and radiates room echoes from
+  the listener position; speaker placement is saved while Head is active.
 - Edit room width, depth, height, temperature, wall/floor/ceiling materials,
   reflection order, maximum reflection time, listener facing, and per-speaker
   gain, polarity, and vertical height.
@@ -258,7 +281,8 @@ Open the **Room Simulator** tab in Lyra EQ:
   auto-centres both head yaw and Listener facing at 0°, and listener facing is
   held when no face is visible or pose RMS exceeds 15 px. Turning the head left
   decreases listener facing by default. The listener facing field is locked
-  while tracking is active.
+  while tracking is active. The webcam preview overlays the live 468-point
+  Argus face mesh as a wireframe, mirrored with **Flip preview**.
 - Toggle **Apply room circuit to all Equalizer APO audio devices** and the
   original-channel mix option; applied room changes publish compact room
   parameters live through shared memory without rewriting the config. Use
@@ -271,7 +295,8 @@ Open the **Room Simulator** tab in Lyra EQ:
 ## Persistence
 
 - `ui/data/room-state.json` (repository) or
-  `%LOCALAPPDATA%\Lyra EQ\room-state.json` (installed) — current room/layout.
+  `%LOCALAPPDATA%\Lyra EQ\room-state.json` (installed) — current room/layout,
+  including `sourceMode` (`"speakers"` or `"head"`).
 - `ui/data/room-applied.json` or `%LOCALAPPDATA%\Lyra EQ\room-applied.json` —
   applied-circuit, original-mix, room-preamp (`roomPreampDb`), and preview
   settings.

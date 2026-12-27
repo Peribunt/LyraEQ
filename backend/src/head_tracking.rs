@@ -21,6 +21,13 @@ pub const CALIBRATION_TARGET_DEGREES: f32 = 90.0;
 pub const MAX_POSE_RMS_PIXELS: f32 = 15.0;
 const MODEL_DETECTOR: &str = "argus_face_detector.agn";
 const MODEL_MESH: &str = "argus_face_mesh.agn";
+pub const ARGUS_LANDMARK_COUNT: usize = 468;
+
+/// Latest face mesh in normalized source-image coordinates.
+#[derive(Clone, Copy, Debug)]
+pub struct FaceMesh {
+    pub points: [[f32; 2]; ARGUS_LANDMARK_COUNT],
+}
 
 fn finite_or(value: f64, fallback: f64) -> f64 {
     if value.is_finite() { value } else { fallback }
@@ -347,6 +354,7 @@ pub struct HeadTrackingStatus {
     pub pose: Option<HeadPose>,
     pub camera_count: Option<u32>,
     pub frames_processed: u64,
+    pub face_mesh: Option<FaceMesh>,
 }
 
 impl HeadTrackingStatus {
@@ -356,6 +364,7 @@ impl HeadTrackingStatus {
             pose: None,
             camera_count: None,
             frames_processed: 0,
+            face_mesh: None,
         }
     }
 }
@@ -439,6 +448,22 @@ impl HeadTracker {
 
     pub fn last_pose(&self) -> Option<HeadPose> {
         self.last_pose
+    }
+
+    /// Copy the latest normalized face-mesh points as interleaved x,y pairs.
+    pub fn copy_face_mesh(&self, out: &mut [f32]) -> usize {
+        let Ok(guard) = self.status.lock() else {
+            return 0;
+        };
+        let Some(mesh) = guard.face_mesh else {
+            return 0;
+        };
+        let count = (out.len() / 2).min(ARGUS_LANDMARK_COUNT);
+        for i in 0..count {
+            out[i * 2] = mesh.points[i][0];
+            out[i * 2 + 1] = mesh.points[i][1];
+        }
+        count
     }
 
     pub fn needs_calibration(&self) -> bool {
@@ -547,7 +572,6 @@ mod ffi {
     use std::ffi::c_void;
 
     pub const ARGUS_MAX_FACES: usize = 4;
-    pub const ARGUS_LANDMARK_COUNT: usize = 468;
     pub const ARGUS_KEYPOINT_COUNT: usize = 6;
     pub const ARGUS_PIXEL_BGRX8: u32 = 0;
 
@@ -699,6 +723,7 @@ fn set_worker_status(
         guard.pose = pose;
         guard.camera_count = camera_count;
         guard.frames_processed = frames_processed;
+        guard.face_mesh = None;
     }
 }
 
@@ -784,8 +809,6 @@ fn run_worker(
         return;
     }
 
-    let mut result_state = HeadTrackingStatus::new(HeadTrackingState::WaitingForFace);
-    result_state.camera_count = camera_count;
     let mut result = Box::new(unsafe { std::mem::zeroed::<ArgusResult>() });
     let mut frames_processed = 0u64;
     let mut failed = false;
@@ -838,9 +861,25 @@ fn run_worker(
 
         let mut next_state = HeadTrackingState::WaitingForFace;
         let mut next_pose = None;
+        let mut next_mesh = None;
         if result.face_count > 0 {
             let face = &result.faces[0];
             if face.has_pose != 0 {
+                let mut points = [[0.0f32; 2]; ARGUS_LANDMARK_COUNT];
+                let mut mesh_valid = true;
+                for (i, landmark) in face.landmarks.iter().enumerate() {
+                    if !landmark.x.is_finite() || !landmark.y.is_finite() {
+                        mesh_valid = false;
+                        break;
+                    }
+                    points[i] = [
+                        landmark.x / image.width as f32,
+                        landmark.y / image.height as f32,
+                    ];
+                }
+                if mesh_valid {
+                    next_mesh = Some(FaceMesh { points });
+                }
                 let pose = HeadPose {
                     yaw: face.yaw,
                     pitch: face.pitch,
@@ -861,12 +900,12 @@ fn run_worker(
                 next_pose = Some(pose);
             }
         }
-        result_state.state = next_state;
-        result_state.pose = next_pose;
-        result_state.camera_count = camera_count;
-        result_state.frames_processed = frames_processed;
         if let Ok(mut guard) = status.lock() {
-            *guard = result_state.clone();
+            guard.state = next_state;
+            guard.pose = next_pose;
+            guard.camera_count = camera_count;
+            guard.frames_processed = frames_processed;
+            guard.face_mesh = next_mesh;
         }
     }
 
@@ -1158,5 +1197,30 @@ mod tests {
             argus_destroy(context);
             argus_image_free(allocation);
         }
+    }
+
+    #[test]
+    fn face_mesh_copy_interleaves_normalized_points_and_handles_capacity() {
+        let mut tracker = HeadTracker::new();
+        let mut mesh = FaceMesh {
+            points: [[0.0; 2]; ARGUS_LANDMARK_COUNT],
+        };
+        mesh.points[0] = [0.25, 0.5];
+        mesh.points[ARGUS_LANDMARK_COUNT - 1] = [0.75, 0.125];
+        tracker.status.lock().unwrap().face_mesh = Some(mesh);
+
+        let mut out = [-1.0f32; ARGUS_LANDMARK_COUNT * 2];
+        assert_eq!(tracker.copy_face_mesh(&mut out), ARGUS_LANDMARK_COUNT);
+        assert_eq!(out[0], 0.25);
+        assert_eq!(out[1], 0.5);
+        assert_eq!(out[ARGUS_LANDMARK_COUNT * 2 - 2], 0.75);
+        assert_eq!(out[ARGUS_LANDMARK_COUNT * 2 - 1], 0.125);
+
+        let mut short = [0.0f32; 4];
+        assert_eq!(tracker.copy_face_mesh(&mut short), 2);
+        assert_eq!(short, [0.25, 0.5, 0.0, 0.0]);
+
+        tracker.status.lock().unwrap().face_mesh = None;
+        assert_eq!(tracker.copy_face_mesh(&mut out), 0);
     }
 }

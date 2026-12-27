@@ -442,6 +442,13 @@ void Desk::activate(Hit hit)
         modified = true;
         apply();
         break;
+    case C::RoomSource:
+        if (room.sourceMode == hit.index) break;
+        remember();
+        room.sourceMode = hit.index ? 1 : 0;
+        roomScroll = 0;
+        commit(true);
+        break;
     case C::Original:
         remember();
         room.original = !room.original;
@@ -657,10 +664,12 @@ void Desk::down(bool twice)
     if (pressed.id == C::Node) { eq.selected = pressed.index; dirty = true; }
     if (pressed.id == C::ReflectionNode) room.reflectionSelected = pressed.index;
     if (pressed.id == C::RoomPoint) {
+        if (room.headSource() && pressed.index >= 2) return;
         inspector = pressed.index;
         dragOffset = location(inspector);
     }
     if (pressed.id == C::Aim || pressed.id == C::BeamEdge) {
+        if (room.headSource()) return;
         inspector = std::abs(pressed.index);
         if (pressed.id==C::BeamEdge) {
             const int i = inspector-2;

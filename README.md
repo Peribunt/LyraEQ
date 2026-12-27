@@ -2,13 +2,13 @@
   <img src="assets/lyra-eq.png" alt="Lyra EQ logo" width="132" height="132">
 </p>
 
-<h1 align="center">Lyra EQ — Release 1.5.0</h1>
+<h1 align="center">Lyra EQ — Release 1.6.0</h1>
 
 <p align="center"><b>Native DirectX 11 equalizer, binaural room simulator and Windows audio engine.</b></p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/branch-release-20201f?style=flat-square&labelColor=151514" alt="Branch: release">
-  <img src="https://img.shields.io/badge/version-1.5.0-2ea043?style=flat-square&labelColor=151514" alt="Version 1.5.0">
+  <img src="https://img.shields.io/badge/version-1.6.0-2ea043?style=flat-square&labelColor=151514" alt="Version 1.6.0">
   <img src="https://img.shields.io/badge/platform-Windows%20x64-20201f?style=flat-square&labelColor=151514" alt="Windows x64">
   <img src="https://img.shields.io/badge/UI-DirectX%2011-30302e?style=flat-square&labelColor=151514" alt="DirectX 11">
   <img src="https://img.shields.io/badge/engine-Equalizer%20APO%201.4.2-20201f?style=flat-square&labelColor=151514" alt="Equalizer APO 1.4.2">
@@ -17,7 +17,7 @@
 
 <p align="center">
   Lyra Desk is a native Windows application for live system EQ, binaural room simulation and measured headphone correction.
-  It pairs a custom DirectX 11 interface with the Lyra EQ 1.5.0 backend and a customized Equalizer APO 1.4.2 engine.
+  It pairs a custom DirectX 11 interface with the Lyra EQ 1.6.0 backend and a customized Equalizer APO 1.4.2 engine.
 </p>
 
 <p align="center">
@@ -54,7 +54,7 @@
 </td>
 <td width="50%" valign="top">
   <img src="assets/features/desk-tracking.png" alt="Lyra Desk Argus head tracking controls" width="100%">
-  <br><b>Head tracking</b> — optional Argus webcam tracking with a 468-point face mesh, PnP head pose, calibration and live listener facing.
+  <br><b>Head tracking</b> — optional Argus webcam tracking with a live 468-point face-mesh overlay, PnP head pose, calibration and live listener facing.
 </td>
 </tr>
 <tr>
@@ -95,6 +95,7 @@
 
 - **Native DirectX 11 UI** built on the standalone C++ Lyra UI framework — no Electron, WebView or browser runtime.
 - **Six-source room simulation** in the live Windows audio service: mains plus up to four movable bass-only WF woofers with a 24 dB/oct low-pass, 13 room presets, 24 materials and a Glass room 2.2 layout.
+- **Head source mode** switches the room simulator between placed speakers and the normal headphone L/R channels at the listener's head: direct sound passes through unchanged while room echoes radiate from the listener position.
 - **Room-scoped EQ bypass** keeps the main EQ and preamp on original channels when mixed in; headphone correction follows the final mix.
 - **Theme presets** in Advanced → Preferences: 20 sorted dark and light palettes from Desk through Warm plus Cream, Day, Mint, Paper and Sky, shown in a compact responsive grid with a persistent procedural grain background.
 - **Binaural directivity amount** in Room → Sound Adjustments → Image: 0–100% scales head shadow, pinna cues and ear resonance in live and offline synthesis, from flat stereo at 0% to full binaural at 100%.
@@ -105,9 +106,9 @@
 
 ## Download & quick start
 
-**[Download LyraEQ-Setup.exe](https://github.com/Peribunt/LyraEQ/releases/download/1.5.0/LyraEQ-Setup.exe)** · [1.5.0 release notes](https://github.com/Peribunt/LyraEQ/releases/tag/1.5.0) · [Changelog](CHANGELOG.md)
+**[Download LyraEQ-Setup.exe](https://github.com/Peribunt/LyraEQ/releases/download/1.6.0/LyraEQ-Setup.exe)** · [1.6.0 release notes](https://github.com/Peribunt/LyraEQ/releases/tag/1.6.0) · [Changelog](CHANGELOG.md)
 
-**Source:** the [`release` branch](https://github.com/Peribunt/LyraEQ/tree/release) tracks the 1.5.0 stable release.
+**Source:** the [`release` branch](https://github.com/Peribunt/LyraEQ/tree/release) tracks the 1.6.0 stable release.
 
 **Portable:** run `LyraEQ.exe` or `launch-desk.cmd` from the repository root.
 
@@ -131,7 +132,7 @@ LyraEQ.exe --no-sync --no-update --data-dir "%TEMP%\LyraDeskPreview"
 | Layer | Technology | Role |
 | --- | --- | --- |
 | **Desk UI** | C++17/20 + DirectX 11 | Native window, Direct2D/Direct3D rendering, custom Lyra UI widgets, 3D room scene and live controls |
-| **Backend** | Rust 1.5.0 DLL | DSP, EQ state, room synthesis, persistence and C ABI (`LyraEQBackend.dll`) |
+| **Backend** | Rust 1.6.0 DLL | DSP, EQ state, room synthesis, persistence and C ABI (`LyraEQBackend.dll`) |
 | **Audio engine** | Equalizer APO 1.4.2 | Customized APO with dynamic room convolution, SIMD kernels, shared-memory room parameters and device setup helper |
 | **Installer** | C++ per-user setup | Installs Desk and runtime, installs/updates the bundled Equalizer APO engine, backs up non-Lyra installs and preserves settings |
 
@@ -181,6 +182,7 @@ See [ui.h](src/ui/include/ui/ui.h) and the [interactive gallery](src/ui/examples
 
 ### Room controls reference
 
+- **Room → Speakers → Source:** switch between **Speakers** (placed emulation) and **Head**. In Head mode the normal headphone L/R channels pass through directly and room reflections/tail radiate from the listener's head position; room dimensions, materials, reflection order and Sound Adjustments shape the echoes. Speaker placement is saved and resumes when switching back to Speakers.
 - **Room → Speakers:** **+** adds a main, **+ WF** adds a woofer and **−** or **Delete** removes the selected source. Keep at least one main; combine up to six virtual sources including up to four woofers. One main plays mono; multiple mains alternate left/right. Extra mains start at −6 dB.
 - **WF** sources sum left and right, with a shared 40–200 Hz low-pass at 24 dB/octave (80 Hz by default). They are simulated sources, not additional Windows outputs.
 - **Speakers → All** separates **All Speakers** and **All Woofers**. **All Speakers** syncs height, aim, gain, pattern, beam width and polarity for the main speakers; **All Woofers** syncs height, gain, auto gain, low-pass and polarity across every woofer, and newly added woofers inherit the existing woofer configuration. **Auto-face all speakers** aims only the main speakers at the listener; **Auto-face all woofers** is a separate option for the woofers. **Reset placement** snaps to a symmetric front-main / rear-woofer layout; **Mirror placing** in the room footer mirrors a dragged speaker across the room center (L↔R, L2↔R2, WF↔WF2, WF3↔WF4).
@@ -208,7 +210,7 @@ See [ui.h](src/ui/include/ui/ui.h) and the [interactive gallery](src/ui/examples
 
 ### Verification and limits
 
-- Desk has 14 CTest suites (`live_setup_playback`, `live_engine_setup`, `live_routing`, `live_curves`, `live_hearing`, `live_hearing_playback`, `live_correction_probe`, `live_releases`, `live_mixer`, `live_vb_devices`, `live_app_routing`, `ui_input`, `ui_layout`, `ui_text`); the backend suite has 89 passing tests (4 ignored).
+- Desk has 14 CTest suites (`live_setup_playback`, `live_engine_setup`, `live_routing`, `live_curves`, `live_hearing`, `live_hearing_playback`, `live_correction_probe`, `live_releases`, `live_mixer`, `live_vb_devices`, `live_app_routing`, `ui_input`, `ui_layout`, `ui_text`); the backend suite has 94 passing tests (4 ignored).
 - SIMD dispatch supports AVX-512F, AVX2+FMA, SSE2 and scalar fallbacks (`EAPO_SIMD_LEVEL` can cap dispatch for testing). Implementation notes are in [docs/simd-implementation.md](docs/simd-implementation.md).
 - Convolution accepts varying callback sizes; multiples of the configured block size avoid extra FFTs for partial blocks. Long hybrid convolution adds a few milliseconds of one-time filter initialization on the config-loader thread, not in `process`.
 - SIMD fast paths target x64; ARM64 builds remain scalar. Equalizer APO is GPLv2; distributed modifications must include source.

@@ -150,6 +150,7 @@ pub struct PublishedRoomParams {
     pub ducking_db: f32,
     pub presence_duck_db: f32,
     pub limiter: i32,
+    pub source_mode: i32,
     pub speaker_aim_deg: [f32; 6],
     pub speaker_aim_pitch_deg: [f32; 6],
     pub speaker_beam_width_deg: [f32; 6],
@@ -269,6 +270,7 @@ fn snapshot_from_room(room: &RoomState, room_preamp_db: f64) -> PublishedRoomPar
         ducking_db: finite_f32(room.ducking_db),
         presence_duck_db: finite_f32(room.presence_duck_db),
         limiter: if room.limiter { 1 } else { 0 },
+        source_mode: if room.head_source() { 1 } else { 0 },
         speaker_aim_deg: std::array::from_fn(|index| finite_f32(*room.aim_degrees.get(index).unwrap_or(&0.0))),
         speaker_aim_pitch_deg: std::array::from_fn(|index| finite_f32(*room.aim_pitch_deg.get(index).unwrap_or(&0.0))),
         speaker_beam_width_deg: std::array::from_fn(|index| finite_f32(*room.beam_width_deg.get(index).unwrap_or(&0.0))),
@@ -681,7 +683,12 @@ mod platform {
                 write_f32_at(base, OFF_BASS_MONO_HZ, params.bass_mono_hz);
                 write_f32_at(base, OFF_DUCKING_DB, params.ducking_db);
                 write_f32_at(base, OFF_PRESENCE_DUCK_DB, params.presence_duck_db);
-                write_i32_at(base, OFF_LIMITER, params.limiter);
+                // Bit 0: wet limiter. Bit 1: head source mode (0 speakers, 1 head).
+                write_i32_at(
+                    base,
+                    OFF_LIMITER,
+                    (params.limiter & 1) | ((params.source_mode & 1) << 1),
+                );
                 for index in 0..6 {
                     write_f32_at(base, OFF_SPEAKER_AIM_DEG + index * 4, params.speaker_aim_deg[index]);
                     write_f32_at(base, OFF_SPEAKER_AIM_PITCH_DEG + index * 4, params.speaker_aim_pitch_deg[index]);
@@ -848,7 +855,8 @@ mod platform {
                 bass_mono_hz: read_f32_at(base, OFF_BASS_MONO_HZ),
                 ducking_db: read_f32_at(base, OFF_DUCKING_DB),
                 presence_duck_db: read_f32_at(base, OFF_PRESENCE_DUCK_DB),
-                limiter: read_i32_at(base, OFF_LIMITER),
+                limiter: read_i32_at(base, OFF_LIMITER) & 1,
+                source_mode: (read_i32_at(base, OFF_LIMITER) >> 1) & 1,
                 speaker_aim_deg: std::array::from_fn(|index| read_f32_at(base, OFF_SPEAKER_AIM_DEG + index * 4)),
                 speaker_aim_pitch_deg: std::array::from_fn(|index| read_f32_at(base, OFF_SPEAKER_AIM_PITCH_DEG + index * 4)),
                 speaker_beam_width_deg: std::array::from_fn(|index| read_f32_at(base, OFF_SPEAKER_BEAM_WIDTH_DEG + index * 4)),
@@ -1006,6 +1014,7 @@ mod tests {
         room.ducking_db = 5.0;
         room.presence_duck_db = 3.0;
         room.limiter = true;
+        room.source_mode = "head".to_string();
         room.binaural_amount = 0.35;
         room.reflection_filters = vec![
             crate::room_data::ReflectionFilter {
@@ -1078,6 +1087,7 @@ mod tests {
         assert!((actual.ducking_db - room.ducking_db as f32).abs() < 1e-4);
         assert!((actual.presence_duck_db - room.presence_duck_db as f32).abs() < 1e-4);
         assert_eq!(actual.limiter, if room.limiter { 1 } else { 0 });
+        assert_eq!(actual.source_mode, if room.head_source() { 1 } else { 0 });
         for index in 0..4 {
             assert!((actual.speaker_aim_deg[index] - room.aim_degrees[index] as f32).abs() < 1e-4);
             assert!((actual.speaker_aim_pitch_deg[index] - room.aim_pitch_deg[index] as f32).abs() < 1e-4);

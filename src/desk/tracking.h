@@ -2,17 +2,22 @@
 #pragma once
 #include "LyraEQBackend.h"
 #include "camera.h"
-#include <future>
+#include <array>
+#include <cstddef>
 #include <cstdint>
+#include <future>
 #include <memory>
 #include <string>
 
 struct Tracking {
+    static constexpr std::size_t FaceMeshPoints = 468;
     // A live handle, never a setting on disk, is the user's camera opt-in.
     std::unique_ptr<LyraHeadTracker,decltype(&lyra_head_tracker_destroy)> handle{nullptr,lyra_head_tracker_destroy};
     bool active() const { return bool(handle); }
     std::future<void> closing;
     bool loaded = false, invert = false, flipPreview = true;
+    std::array<float, FaceMeshPoints*2> mesh{};
+    bool hasMesh = false;
     int camera = 0;
     double fov = 60, multiplier = 2, center = 0, baseFacing = 0;
 

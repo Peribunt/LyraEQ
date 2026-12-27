@@ -103,6 +103,7 @@ void Desk::roomPanel()
         const auto hint = face>=0 ? std::wstring(surfaces[face])+L"  ·  "+materials[room.material[face]] :
                           hover.id==C::Dimension ? L"Click to type · Drag to resize" :
                           hover.id==C::RoomPoint ? L"Shift + drag for height" :
+                          hover.id==C::RoomSource ? L"Speakers or head as source" :
                           hover.id==C::AddWoofer ? L"Add a bass-only woofer" :
                           hover.id==C::Aim ? L"Drag to rotate" :
                           hover.id==C::BeamEdge ? L"Drag to set beam width" :
@@ -130,6 +131,8 @@ void Desk::roomPanel()
     const bool all = inspector == Room::allTab;
     const bool adjust = inspector == Room::adjustTab;
     const bool speaker = inspector>=2 && inspector<=room.speakerCount+1;
+    const bool headSource = room.headSource();
+    const bool headPanel = headSource && (speaker || all);
     float left = x;
     const float tabSize = w<360 ? 12.f : 13.f;
     auto tab = [&](int i,const wchar_t* label,float fraction) {
@@ -152,18 +155,29 @@ void Desk::roomPanel()
     }
     canvas.line({x,115},{end,115},border);
     if (speaker || all) {
+        const float half = (w-4)/2;
+        for (int i=0;i<2;++i) {
+            const auto r = box(x+i*(half+4),121,half,28);
+            const bool hot = zone(r,C::RoomSource,i);
+            const bool active = headSource==(i==1);
+            if (active || hot) canvas.fill(r,raised,5);
+            if (active) canvas.outline(r,accent,5,1.f);
+            canvas.text(i==0 ? L"Speakers" : L"Head",r,12.5f,active?accent:hot?white:soft,active?600:450,1);
+        }
+    }
+    if ((speaker || all) && !headSource) {
         const float slot = std::min(40.f,(w-108)/(room.speakerCount+1));
         for (int i=0;i<=room.speakerCount;++i) {
             const int target = i==0 ? Room::allTab : i+1;
-            const auto r = box(x+i*slot,121,slot-2,28);
+            const auto r = box(x+i*slot,155,slot-2,28);
             const bool hot = zone(r,C::Inspector,target);
             const bool current = inspector==target;
             if (current || hot) canvas.fill(r,raised,5);
             canvas.text(i==0 ? L"All" : room.label(i-1),r,slot<32?11.f:13.f,current ? accent : hot ? white : muted,600,1);
         }
-        button(box(end-106,121,28,28),C::RemoveSpeaker,L"−",speaker && (room.mains()>1 || inspector!=2));
-        button(box(end-78,121,28,28),C::AddSpeaker,L"+",room.speakerCount<LYRA_MAX_SPEAKERS);
-        button(box(end-50,121,50,28),C::AddWoofer,L"+ WF",room.speakerCount<LYRA_MAX_SPEAKERS && room.wooferCount<4);
+        button(box(end-106,155,28,28),C::RemoveSpeaker,L"−",speaker && (room.mains()>1 || inspector!=2));
+        button(box(end-78,155,28,28),C::AddSpeaker,L"+",room.speakerCount<LYRA_MAX_SPEAKERS);
+        button(box(end-50,155,50,28),C::AddWoofer,L"+ WF",room.speakerCount<LYRA_MAX_SPEAKERS && room.wooferCount<4);
     }
     const int mainCount = room.mains();
     const int wooferCount = room.speakerCount - mainCount;
@@ -182,11 +196,11 @@ void Desk::roomPanel()
     }
     const bool directional = speaker && room.aim.width_deg[inspector-2]>0;
     const bool woofer = speaker && room.woofer(inspector-2);
-    const int rows = adjust ? 22 : all ? 18 : speaker ? (woofer?8:10) : inspector==Room::soundTab ? 7+room.speakerCount : 5+room.speakerCount;
-    const float start = adjust ? 264.f : speaker || all ? 152.f : 122.f;
+    const int rows = headPanel ? 3 : adjust ? 22 : all ? 18 : speaker ? (woofer?8:10) : inspector==Room::soundTab ? 7+room.speakerCount : 5+room.speakerCount;
+    const float start = headPanel ? 155.f : adjust ? 264.f : speaker || all ? 186.f : 122.f;
     const float viewportBottom = height - 209;
     const float viewportHeight = std::max(1.f, viewportBottom - start);
-    const bool scrollable = all || adjust;
+    const bool scrollable = !headPanel && (all || adjust);
     const float row = all ? std::min(77.f, std::max(30.f, viewportHeight / rows))
                           : adjust ? std::min(44.f, std::max(30.f, viewportHeight / rows))
                                    : std::min(77.f, viewportHeight / rows);
@@ -317,13 +331,23 @@ void Desk::roomPanel()
         canvas.unclip();
     }
     clipped(box(x,start,w,viewportHeight), [&] {
-    if (!inspector) swatches(x,w);
+    if (headPanel) {
+        const float y0 = middle(0);
+        canvas.text(L"Head source active",box(x,y0-18,w,36),18,white,600);
+        canvas.text(L"Headphones are the room source.",box(x,y0+18,w,24),13,soft);
+        canvas.text(L"Direct L/R stays unchanged; echoes",box(x,y0+42,w,24),13,soft);
+        canvas.text(L"radiate from your head position.",box(x,y0+66,w,24),13,soft);
+        canvas.text(L"Speaker placement is saved for when",box(x,y0+104,w,24),13,muted);
+        canvas.text(L"you switch back to Speakers.",box(x,y0+128,w,24),13,muted);
+    }
+    else if (!inspector) swatches(x,w);
     else if (inspector==Room::soundTab) {
         field(0,C::Order,L"Order");
         field(1,C::Time,L"Early limit");
         field(2,C::Temperature,w<300?L"Temp.":L"Temperature");
         const float originalY = middle(3);
-        switchRow(box(x,originalY-15,w,30),{C::Original},L"Mix original channels",room.original,white);
+        if (headSource) canvas.text(L"Head direct  ·  normal headphone channels",box(x,originalY-15,w,30),13,soft,500);
+        else switchRow(box(x,originalY-15,w,30),{C::Original},L"Mix original channels",room.original,white);
         switchRow(box(x,middle(4)-row/2,w,row),{C::BypassEq},L"Bypass EQ for room only",room.bypassEq,accent);
         field(5,C::RoomPreamp,L"Room trim");
         canvas.line({x,middle(5)+row/2},{end,middle(5)+row/2},border);

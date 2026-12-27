@@ -37,7 +37,7 @@ enum class Control {
     HeadsetMenu, SetHeadset,
     Outputs, Device, Monitor, Detach, UpdateRoomDriver, Refresh, Restore, Mode, Scale, Channel, Flatten,
     CopyCurve, PasteCurve, Hold, Split, Library, LoadSaved, SetChannel, SaveAs,
-    EqView, EffectsView, RoomView, RoomPower, RoomPoint, Inspector, AddSpeaker, RemoveSpeaker, Surface, Material, Polarity,
+    EqView, EffectsView, RoomView, RoomPower, RoomSource, RoomPoint, Inspector, AddSpeaker, RemoveSpeaker, Surface, Material, Polarity,
     Face, Orbit, Dimension, Readout, Projection, Reflections, MirrorPlacement, SelectSurface, Aim, BeamEdge, Radiation,
     MixerView, Routing, AppRoute, AppAuto, AppVolume,
     AppMute, WindowsMixer,
@@ -91,6 +91,7 @@ struct Room : SoundRoom {
     void loadOrigin(const std::string& source);
     Room resetTarget() const;
     const SoundRoom* active() const { return enabled ? this : nullptr; }
+    bool headSource() const { return sourceMode == 1; }
     bool trackFacing(float angle) {
         if (!enabled || std::abs(std::remainder(angle-facing_deg,360.f))<=.02f) return false;
         facing_deg = angle;

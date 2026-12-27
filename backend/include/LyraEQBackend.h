@@ -81,7 +81,7 @@ LYRA_BACKEND_API void lyra_backend_bytes_free(uint8_t* data, size_t length);
  *  devices.is_elevated          -> boolean
  *  devices.apply                payload: {"updates":[{"id":"...","input":false,"enabled":true}]}
  *  devices.set_enabled          payload: {"id":"...","input":false,"enabled":true}
- *  update.check                 payload: {"currentVersion":"1.5.0","channel":"release|beta"}
+ *  update.check                 payload: {"currentVersion":"1.6.0","channel":"release|beta"}
  *  update.launch_installer      payload: {"path":"LyraEQ-Setup.exe"}
  */
 LYRA_BACKEND_API char* lyra_backend_call(const char* method, const char* payload_json);
@@ -111,7 +111,7 @@ LYRA_BACKEND_API void lyra_studio_destroy(LyraStudio* studio);
  *  studio.stop_preview
  *  eq.get | eq.set              set payload: EqState
  *  eq.reset
- *  room.get | room.set          set payload: RoomState
+ *  room.get | room.set          set payload: RoomState (sourceMode: "speakers" | "head")
  *  room.snippet                 DynamicConvolution snippet
  *  room.applied_json
  *  room.live_enabled
@@ -190,6 +190,12 @@ LYRA_BACKEND_API char* lyra_head_tracker_call(
     LyraHeadTracker* tracker,
     const char* method,
     const char* payload_json);
+/* Copy the latest normalized 468-point face mesh as interleaved x,y pairs
+ * into out_xy. Returns the number of points copied (0 without a face). */
+LYRA_BACKEND_API uint32_t lyra_head_tracker_mesh(
+    LyraHeadTracker* tracker,
+    float* out_xy,
+    uint32_t capacity_points);
 
 #ifdef __cplusplus
 }

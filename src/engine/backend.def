@@ -8,6 +8,7 @@ EXPORTS
     lyra_head_tracker_create
     lyra_head_tracker_destroy
     lyra_head_tracker_call
+    lyra_head_tracker_mesh
     lyra_room_synthesize
     lyra_room_response_destroy
     lyra_room_response_length
