@@ -134,7 +134,7 @@ fs::path Room::save(const fs::path& folder) const
 std::string Room::presetText() const
 {
     std::ostringstream out;
-    out << "LyraRoom 11\n" << std::setprecision(9) << width << ' ' << depth << ' ' << height << ' ' << temperature_c << '\n';
+    out << "LyraRoom 16\n" << std::setprecision(9) << width << ' ' << depth << ' ' << height << ' ' << temperature_c << '\n';
     for (int id : material) out << id << ' ';
     out << order << ' ' << max_time_ms
         << '\n' << facing_deg << ' ' << listener_x << ' ' << listener_y << ' ' << mix << '\n';
@@ -149,6 +149,16 @@ std::string Room::presetText() const
     out << original << ' ' << originalDb << '\n';
     for (int i=0;i<speakerCount;++i) out << aim.pitch_deg[i] << ' ';
     out << '\n';
+    out << preDelayMs << ' ' << earlyGainDb << ' ' << tailGainDb << ' ' << clarity << ' '
+        << hfDampingDb << ' ' << tailDecayScale << ' ' << wetWidth << ' ' << bassMonoHz << ' '
+        << duckingDb << ' ' << presenceDuckDb << ' ' << (limiter ? 1 : 0) << ' '
+        << binauralAmount << ' ' << (sourceMode == 1 ? 1 : 0) << '\n';
+    out << reflectionFilterCount << '\n';
+    for (int i=0;i<reflectionFilterCount;++i) {
+        const auto& filter = reflectionFilters[i];
+        out << filter.hz << ' ' << filter.q << ' ' << filter.rate << ' ' << (filter.on ? 1 : 0) << ' '
+            << std::clamp(filter.shape,0,int(std::size(shapes))-1) << '\n';
+    }
     return out.str();
 }
 
@@ -168,7 +178,12 @@ Room Room::parse(std::istream& in,bool* legacy)
     in >> r.width >> r.depth >> r.height >> r.temperature_c;
     for (int& id : r.material) in >> id;
     in >> r.order >> r.max_time_ms >> r.facing_deg >> r.listener_x >> r.listener_y >> r.mix;
-    const bool autoFaceWoofersHeader = header=="LyraRoom 11";
+    const bool sourceModeHeader = header=="LyraRoom 16";
+    const bool binauralHeader = sourceModeHeader || header=="LyraRoom 15";
+    const bool shapeHeader = binauralHeader || header=="LyraRoom 14";
+    const bool filterHeader = shapeHeader || header=="LyraRoom 13";
+    const bool adjustHeader = filterHeader || header=="LyraRoom 12";
+    const bool autoFaceWoofersHeader = adjustHeader || header=="LyraRoom 11";
     const bool gainHeader = autoFaceWoofersHeader || header=="LyraRoom 10";
     const bool mirrorHeader = gainHeader || header=="LyraRoom 9";
     const bool autoFaceHeader = mirrorHeader || header=="LyraRoom 8";
@@ -220,6 +235,44 @@ Room Room::parse(std::istream& in,bool* legacy)
     }
     if (header=="LyraRoom 5" || layout)
         for (int i=0;i<r.speakerCount;++i) in >> r.aim.pitch_deg[i];
+    if (adjustHeader) {
+        int limiterFlag = 0;
+        if (!(in >> r.preDelayMs >> r.earlyGainDb >> r.tailGainDb >> r.clarity >> r.hfDampingDb
+                 >> r.tailDecayScale >> r.wetWidth >> r.bassMonoHz >> r.duckingDb >> r.presenceDuckDb >> limiterFlag) ||
+            !(r.preDelayMs>=0 && r.preDelayMs<=60) || !(r.earlyGainDb>=-12 && r.earlyGainDb<=6) ||
+            !(r.tailGainDb>=-12 && r.tailGainDb<=6) || !(r.clarity>=0 && r.clarity<=100) ||
+            !(r.hfDampingDb>=0 && r.hfDampingDb<=12) || !(r.tailDecayScale>=.5f && r.tailDecayScale<=1.5f) ||
+            !(r.wetWidth>=0 && r.wetWidth<=1.5f) || !(r.bassMonoHz>=0 && r.bassMonoHz<=200) ||
+            !(r.duckingDb>=0 && r.duckingDb<=9) || !(r.presenceDuckDb>=0 && r.presenceDuckDb<=9) ||
+            (limiterFlag!=0 && limiterFlag!=1))
+            throw std::runtime_error("Invalid sound adjustments");
+        r.limiter = limiterFlag!=0;
+        if (binauralHeader && (!(in >> r.binauralAmount) || !(r.binauralAmount>=0 && r.binauralAmount<=1)))
+            throw std::runtime_error("Invalid binaural amount");
+        if (sourceModeHeader) {
+            int mode = 0;
+            if (!(in >> mode) || (mode!=0 && mode!=1))
+                throw std::runtime_error("Invalid room source mode");
+            r.sourceMode = mode;
+        }
+    }
+    if (filterHeader) {
+        if (!(in >> r.reflectionFilterCount) || r.reflectionFilterCount<0 ||
+            r.reflectionFilterCount>LYRA_MAX_REFLECTION_FILTERS)
+            throw std::runtime_error("Invalid reflection filter count");
+        for (int i=0;i<r.reflectionFilterCount;++i) {
+            auto& filter = r.reflectionFilters[i];
+            int on = 0, shape = 0;
+            if (!(in >> filter.hz >> filter.q >> filter.rate >> on) ||
+                !(filter.hz>=20 && filter.hz<=20000) || !(filter.q>=.1f && filter.q<=20) ||
+                !(filter.rate>=0 && filter.rate<=100) || (on!=0 && on!=1))
+                throw std::runtime_error("Invalid reflection filter");
+            if (shapeHeader && (!(in >> shape) || shape<0 || shape>=int(std::size(shapes))))
+                throw std::runtime_error("Invalid reflection filter shape");
+            filter.on = on!=0;
+            filter.shape = shape;
+        }
+    }
     if (r.autoFace) r.faceAllSpeakers();
     if (r.autoFaceWoofers) r.faceAllWoofers();
     LyraReflection paths[LYRA_SURFACES];
@@ -356,6 +409,78 @@ void Room::resetPlacement()
     if (autoFaceWoofers) faceAllWoofers();
 }
 
+void Room::applySoundPreset(int index)
+{
+    struct Preset {
+        float preDelayMs, earlyGainDb, tailGainDb, clarity, hfDampingDb, tailDecayScale;
+        float wetWidth, bassMonoHz, duckingDb, presenceDuckDb;
+        bool limiter;
+    };
+    static constexpr Preset presets[] = {
+        { 0,  0,  0,  0, 0,   1.00f, 1.00f,   0, 0, 0, false },
+        { 20, -4, -3, 45, 4,  0.80f, 0.85f, 120, 4, 3, true  },
+        { 30, -6, -6, 65, 6,  0.70f, 0.75f, 150, 6, 5, true  },
+        { 10,  2,  2, 10, 1.5f,1.15f, 1.15f,  80, 0, 0, true  },
+    };
+    if (index < 0 || index >= int(std::size(presets))) return;
+    const auto& p = presets[index];
+    preDelayMs = p.preDelayMs;
+    earlyGainDb = p.earlyGainDb;
+    tailGainDb = p.tailGainDb;
+    clarity = p.clarity;
+    hfDampingDb = p.hfDampingDb;
+    tailDecayScale = p.tailDecayScale;
+    wetWidth = p.wetWidth;
+    bassMonoHz = p.bassMonoHz;
+    duckingDb = p.duckingDb;
+    presenceDuckDb = p.presenceDuckDb;
+    limiter = p.limiter;
+}
+
+float Room::reflectionRate(float hz) const
+{
+    double db = 0;
+    const float frequency = std::clamp(hz,20.f,20000.f);
+    for (int i=0;i<reflectionFilterCount;++i) {
+        const auto& filter = reflectionFilters[i];
+        if (!filter.on) continue;
+        const int shape = std::clamp(filter.shape,0,int(std::size(shapes))-1);
+        const bool gainShape = shapes[shape].gain;
+        const float rate = std::clamp(filter.rate,0.f,100.f);
+        if (gainShape && rate>=99.99f) continue;
+        const float gainDb = gainShape ? 20.f*std::log10(std::max(rate,.001f)/100.f) : 0.f;
+        BiQuad biquad(shapes[shape].type,gainDb,std::clamp(filter.hz,20.f,20000.f),48000,
+                      std::clamp(filter.q,.1f,20.f),false);
+        db += biquad.gainAt(frequency,48000);
+    }
+    return std::clamp(float(100*std::pow(10,db/20)),0.f,100.f);
+}
+
+bool Room::addReflectionFilter(float hz,float rate)
+{
+    if (reflectionFilterCount>=LYRA_MAX_REFLECTION_FILTERS) return false;
+    const int index = reflectionFilterCount++;
+    reflectionFilters[index] = {std::clamp(hz,20.f,20000.f),1.f,std::clamp(rate,0.f,100.f),true,0};
+    reflectionSelected = index;
+    return true;
+}
+
+void Room::removeReflectionFilter()
+{
+    if (reflectionFilterCount<=0) return;
+    const int index = std::clamp(reflectionSelected,0,reflectionFilterCount-1);
+    for (int i=index;i+1<reflectionFilterCount;++i) reflectionFilters[i] = reflectionFilters[i+1];
+    if (--reflectionFilterCount>0) reflectionFilters[reflectionFilterCount] = {};
+    reflectionSelected = std::clamp(index,0,std::max(0,reflectionFilterCount-1));
+}
+
+void Room::clearReflectionFilters()
+{
+    for (int i=0;i<reflectionFilterCount;++i) reflectionFilters[i] = {};
+    reflectionFilterCount = 0;
+    reflectionSelected = 0;
+}
+
 void Desk::place(int point, Point p)
 {
     p.x = std::clamp(std::round(p.x*100)/100,0.f,room.width);
@@ -390,6 +515,7 @@ Range Desk::range(C id) const
     case C::Gain: return {-60,60,.1f,L"%+.3f dB"};
     case C::Output: return {-30,30,.1f,L"%+.3f dB"};
     case C::InputGain: return {-60,12,.5f,L"%+.1f dB"};
+    case C::HearingLevel: return {hearing::silenceDb,0,1,L"%.0f dB"};
     case C::RoomPreamp: return {-60,0,.1f,L"%.1f dB"};
     case C::Lowpass: return {40,200,1,L"%.0f Hz"};
     case C::OriginalDb: return {-60,6,.1f,L"%+.1f dB"};
@@ -412,6 +538,20 @@ Range Desk::range(C id) const
     case C::WooferElevation: return {0,room.height,.01f,L"%.2f m"};
     case C::WooferGain: return {-24,24,.1f,L"%+.1f dB"};
     case C::Crossfeed: return {0,100,1,L"%.0f%%"};
+    case C::Clarity: return {0,100,1,L"%.0f%%"};
+    case C::PreDelay: return {0,60,1,L"%.0f ms"};
+    case C::EarlyGain: return {-12,6,.5f,L"%+.1f dB"};
+    case C::TailGain: return {-12,6,.5f,L"%+.1f dB"};
+    case C::HfDamping: return {0,12,.5f,L"%.1f dB"};
+    case C::TailDecay: return {.5f,1.5f,.05f,L"%.2f×"};
+    case C::WetWidth: return {0,150,1,L"%.0f%%"};
+    case C::BassMono: return {0,200,5,L"%.0f Hz"};
+    case C::WetDucking: return {0,9,.5f,L"%.1f dB"};
+    case C::PresenceDuck: return {0,9,.5f,L"%.1f dB"};
+    case C::BinauralAmount: return {0,100,1,L"%.0f%%"};
+    case C::ReflectionHz: return {20,20000,1,L"%.0f Hz",true};
+    case C::ReflectionQ: return {.1f,20,.05f,L"%.2f"};
+    case C::ReflectionRate: return {0,100,1,L"%.0f%%"};
     default: return {-24,24,.1f,L"%+.1f dB"};
     }
 }
@@ -425,6 +565,7 @@ float Desk::value(C id) const
     case C::Output: return eq.output;
     case C::Crossfeed: return effects.crossfeedChannels;
     case C::InputGain: return audio.monitorInput.gainDb();
+    case C::HearingLevel: return float(hearingTest.level);
     case C::Width: return room.width;
     case C::Depth: return room.depth;
     case C::Height: return room.height;
@@ -432,6 +573,23 @@ float Desk::value(C id) const
     case C::OriginalDb: return room.originalDb;
     case C::RoomPreamp: return room.preampDb;
     case C::Lowpass: return room.wooferLowpassHz;
+    case C::Clarity: return room.clarity;
+    case C::PreDelay: return room.preDelayMs;
+    case C::EarlyGain: return room.earlyGainDb;
+    case C::TailGain: return room.tailGainDb;
+    case C::HfDamping: return room.hfDampingDb;
+    case C::TailDecay: return room.tailDecayScale;
+    case C::WetWidth: return room.wetWidth*100.f;
+    case C::BassMono: return room.bassMonoHz;
+    case C::WetDucking: return room.duckingDb;
+    case C::PresenceDuck: return room.presenceDuckDb;
+    case C::BinauralAmount: return room.binauralAmount*100.f;
+    case C::ReflectionHz: case C::ReflectionQ: case C::ReflectionRate: {
+        const int index = std::clamp(room.reflectionSelected,0,std::max(0,room.reflectionFilterCount-1));
+        if (room.reflectionFilterCount<=0) return id==C::ReflectionHz ? 2000.f : id==C::ReflectionQ ? 1.f : 100.f;
+        const auto& filter = room.reflectionFilters[index];
+        return id==C::ReflectionHz ? filter.hz : id==C::ReflectionQ ? filter.q : filter.rate;
+    }
     case C::Order: return static_cast<float>(room.order);
     case C::Time: return room.max_time_ms;
     case C::Temperature: return room.temperature_c;
@@ -497,10 +655,34 @@ void Desk::setValue(C id, float v)
     case C::OriginalDb: room.originalDb = v; break;
     case C::RoomPreamp: room.preampDb = v; break;
     case C::Lowpass: room.wooferLowpassHz = v; break;
+    case C::Clarity: room.clarity = v; break;
+    case C::PreDelay: room.preDelayMs = v; break;
+    case C::EarlyGain: room.earlyGainDb = v; break;
+    case C::TailGain: room.tailGainDb = v; break;
+    case C::HfDamping: room.hfDampingDb = v; break;
+    case C::TailDecay: room.tailDecayScale = v; break;
+    case C::WetWidth: room.wetWidth = v/100.f; break;
+    case C::BassMono: room.bassMonoHz = v; break;
+    case C::WetDucking: room.duckingDb = v; break;
+    case C::PresenceDuck: room.presenceDuckDb = v; break;
+    case C::BinauralAmount: room.binauralAmount = v/100.f; break;
+    case C::ReflectionHz: case C::ReflectionQ: case C::ReflectionRate:
+        if (room.reflectionFilterCount>0) {
+            const int index = std::clamp(room.reflectionSelected,0,room.reflectionFilterCount-1);
+            auto& filter = room.reflectionFilters[index];
+            if (id==C::ReflectionHz) filter.hz = v;
+            else if (id==C::ReflectionQ) filter.q = v;
+            else filter.rate = v;
+        }
+        break;
     case C::Quality: eq.current()->q = v; break;
     case C::Output: eq.output = v; break;
     case C::Crossfeed: effects.crossfeedChannels = v; break;
     case C::InputGain: audio.monitorInput.setGainDb(v); break;
+    case C::HearingLevel:
+        hearingTest.level = int(v);
+        hearingTest.updateSound();
+        break;
     case C::Width: case C::Depth: {
         const float w = id == C::Width ? v : room.width, d = id == C::Depth ? v : room.depth;
         const auto& base = (pressed.id==C::Dimension || pressed.id==id) ? undo.back().room : room;

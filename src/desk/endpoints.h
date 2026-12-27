@@ -1,10 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include <array>
+#include <cmath>
 #include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
+
+inline constexpr int LYRA_SPECTRUM_BANDS = 32;
+inline float spectrumBandHz(int index)
+{
+    return 20.f*std::pow(1000.f,(index+.5f)/LYRA_SPECTRUM_BANDS);
+}
 
 enum class VbRole { Other, CableInput, CableOutput, Cable16, AuxInput, Virtual };
 
@@ -74,6 +82,7 @@ public:
     void reset();
 
     float left = 0, right = 0, holdL = 0, holdR = 0;
+    std::array<float,LYRA_SPECTRUM_BANDS> spectrum{};
     bool clipL = false, clipR = false, tap = false, available = false;
     std::wstring status = L"No output";
 

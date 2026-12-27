@@ -551,8 +551,13 @@ void Desk::roomScene(float right)
     const bool preview = animating();
     const float pulse = preview ? std::fmod((GetTickCount64()%4800)/4800.f*(top?2:3),1.f) : 0;
     const float speed = float(acoustics::soundSpeed(room));
+    const bool headSource = room.sourceMode == 1;
     const bool solo = inspector>=2 && inspector<room.speakerCount+2;
-    for (int i=0;i<room.speakerCount;++i) {
+    if (headSource) {
+        if (preview) canvas.ring(ear,18+pulse*32,accent,1.5f,(1-pulse)*.45f);
+        canvas.circle(ear,4.5f,accent,.85f);
+    }
+    for (int i=0;i<room.speakerCount && !headSource;++i) {
         const float alpha = solo && inspector!=i+2 ? .33f : 1;
         if (!top) {
             // Isolate the selected source in larger layouts. The other tabs
@@ -613,7 +618,7 @@ void Desk::roomScene(float right)
             canvas.circle(mix(source,ear,std::fmod(pulse*3,1.f)),2.3f,white,direct);
         }
     }
-    for (int i=0;i<room.mains();++i) coverage(i);
+    if (!headSource) for (int i=0;i<room.mains();++i) coverage(i);
     const float scale = modelScale(camera);
     // Rotate in the head's horizontal plane before projecting the entire arc.
     // Normalizing the foreshortened centre ray exaggerates yaw near the horizon.
@@ -632,7 +637,7 @@ void Desk::roomScene(float right)
 
     // Paint distant objects first, keeping the selected drag handle accessible.
     std::array<int,1+LYRA_MAX_SPEAKERS> order;
-    const auto last = order.begin()+room.speakerCount+1;
+    const auto last = order.begin()+(headSource ? 1 : room.speakerCount+1);
     for (int i=0;i<=room.speakerCount;++i) order[i] = i+1;
     if (!top) {
         auto depth = [&](int i) {
@@ -643,7 +648,7 @@ void Desk::roomScene(float right)
         };
         std::sort(order.begin(),last,[&](int a,int b) { return depth(a)<depth(b); });
     }
-    if (inspector>=1 && inspector<=room.speakerCount+1) {
+    if (!headSource && inspector>=1 && inspector<=room.speakerCount+1) {
         auto active = std::find(order.begin(),last,inspector);
         std::rotate(active,active+1,last);
     }

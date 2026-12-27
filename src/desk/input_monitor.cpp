@@ -20,8 +20,8 @@ struct Event {
 
 // Use normal shared playback so Windows runs the selected output's APO once.
 // A raw stream is used only for routed Music when the room bypasses EQ: the
-// cable already carries the complete Music chain, so the physical output's
-// APO must not process the relay a second time.
+// cable already carries the complete Music chain, and the routed config moves
+// the physical output's chain to Stage: pre-mix so the relay skips it.
 HRESULT open(IMMDeviceEnumerator* devices, const std::wstring& id, ComPtr<IAudioClient>& client, bool raw)
 {
     ComPtr<IMMDevice> device;

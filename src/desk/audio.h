@@ -8,12 +8,36 @@
 struct Equalizer;
 struct Effects;
 
+inline constexpr int LYRA_MAX_REFLECTION_FILTERS = 6;
+struct ReflectionFilter {
+    float hz = 2000;
+    float q = 1;
+    float rate = 70;
+    bool on = true;
+    int shape = 0;
+};
+
 struct SoundRoom : LyraRoom {
     LyraAim3D aim{{162,-162},{},{}};
     bool original = false;
     float originalDb = -6;
     float preampDb = 0;
     bool bypassEq = false;
+    float preDelayMs = 0;
+    float earlyGainDb = 0;
+    float tailGainDb = 0;
+    float clarity = 0;
+    float hfDampingDb = 0;
+    float tailDecayScale = 1;
+    float wetWidth = 1;
+    float bassMonoHz = 0;
+    float duckingDb = 0;
+    float presenceDuckDb = 0;
+    float binauralAmount = 1;
+    bool limiter = false;
+    std::array<ReflectionFilter,LYRA_MAX_REFLECTION_FILTERS> reflectionFilters{};
+    int reflectionFilterCount = 0;
+    int reflectionSelected = 0;
     std::array<bool,LYRA_MAX_SPEAKERS> autoGain{};
 
     void copySource(int dest,const SoundRoom& from,int src)

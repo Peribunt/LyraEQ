@@ -135,6 +135,7 @@ private:
     Ptr<ID3D11DeviceContext> immediate;
     Ptr<ID3D11VertexShader> cover;
     Ptr<ID3D11PixelShader> matte;
+    Ptr<ID3D11Buffer> matteParams;
     Ptr<ID3D11RenderTargetView> target;
     Ptr<IDXGISwapChain1> swapChain;
     Ptr<ID2D1SolidColorBrush> brush;

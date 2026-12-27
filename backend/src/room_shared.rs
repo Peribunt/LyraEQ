@@ -5,7 +5,8 @@
 //! room simulation filter polls using a seqlock protocol.
 
 use crate::room_data::{
-    absorption_at_frequency, default_room_positions, RoomState, WallSide, BAND_CENTERS_HZ,
+    absorption_at_frequency, default_room_positions, reflection_filter_shape_index, RoomState,
+    WallSide, BAND_CENTERS_HZ,
 };
 use std::path::PathBuf;
 
@@ -45,10 +46,26 @@ const EXTRA_SPEAKER_BYTES: usize = 20;
 const OFF_EXTRA_SPEAKERS: usize = 260;
 const OFF_EXTRA_SPEAKER_COUNT: usize = OFF_EXTRA_SPEAKERS + EXTRA_SPEAKER_CAPACITY * EXTRA_SPEAKER_BYTES;
 const OFF_WOOFER_LOWPASS_HZ: usize = OFF_EXTRA_SPEAKER_COUNT + 4;
-const OFF_RESERVED: usize = OFF_WOOFER_LOWPASS_HZ + 4;
+const OFF_PRE_DELAY_MS: usize = OFF_WOOFER_LOWPASS_HZ + 4;
+const OFF_EARLY_GAIN_DB: usize = OFF_PRE_DELAY_MS + 4;
+const OFF_TAIL_GAIN_DB: usize = OFF_EARLY_GAIN_DB + 4;
+const OFF_CLARITY: usize = OFF_TAIL_GAIN_DB + 4;
+const OFF_HF_DAMPING_DB: usize = OFF_CLARITY + 4;
+const OFF_TAIL_DECAY_SCALE: usize = OFF_HF_DAMPING_DB + 4;
+const OFF_WET_WIDTH: usize = OFF_TAIL_DECAY_SCALE + 4;
+const OFF_BASS_MONO_HZ: usize = OFF_WET_WIDTH + 4;
+const OFF_DUCKING_DB: usize = OFF_BASS_MONO_HZ + 4;
+const OFF_PRESENCE_DUCK_DB: usize = OFF_DUCKING_DB + 4;
+const OFF_LIMITER: usize = OFF_PRESENCE_DUCK_DB + 4;
+const OFF_SPEAKER_AIM_DEG: usize = OFF_LIMITER + 4;
+const OFF_SPEAKER_AIM_PITCH_DEG: usize = OFF_SPEAKER_AIM_DEG + 6 * 4;
+const OFF_SPEAKER_BEAM_WIDTH_DEG: usize = OFF_SPEAKER_AIM_PITCH_DEG + 6 * 4;
+const OFF_REFLECTION_BAND_HZ: usize = OFF_SPEAKER_BEAM_WIDTH_DEG + 6 * 4;
+const OFF_REFLECTION_BAND_Q_RATE: usize = OFF_REFLECTION_BAND_HZ + 6 * 4;
+const OFF_RESERVED: usize = OFF_REFLECTION_BAND_Q_RATE + 6 * 4;
 
 const _: [(); ROOM_PARAMS_TOTAL_BYTES] = [(); 512];
-const _: [(); 41] = [(); (ROOM_PARAMS_TOTAL_BYTES - OFF_RESERVED) / 4];
+const _: [(); 0] = [(); (ROOM_PARAMS_TOTAL_BYTES - OFF_RESERVED) / 4];
 
 #[cfg(test)]
 pub(crate) static SHARED_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -122,6 +139,23 @@ pub struct PublishedRoomParams {
     pub extra_speakers: [PublishedSpeaker; EXTRA_SPEAKER_CAPACITY],
     pub extra_speaker_count: i32,
     pub woofer_lowpass_hz: f32,
+    pub pre_delay_ms: f32,
+    pub early_gain_db: f32,
+    pub tail_gain_db: f32,
+    pub clarity: f32,
+    pub hf_damping_db: f32,
+    pub tail_decay_scale: f32,
+    pub wet_width: f32,
+    pub bass_mono_hz: f32,
+    pub ducking_db: f32,
+    pub presence_duck_db: f32,
+    pub limiter: i32,
+    pub source_mode: i32,
+    pub speaker_aim_deg: [f32; 6],
+    pub speaker_aim_pitch_deg: [f32; 6],
+    pub speaker_beam_width_deg: [f32; 6],
+    pub reflection_band_hz: [f32; 6],
+    pub reflection_band_q_rate: [i32; 6],
 }
 
 fn finite_f32(value: f64) -> f32 {
@@ -165,6 +199,24 @@ fn snapshot_from_room(room: &RoomState, room_preamp_db: f64) -> PublishedRoomPar
         .get(1)
         .cloned()
         .unwrap_or_else(|| default_speakers[1].clone());
+    let mut reflection_band_hz = [0.0f32; 6];
+    let mut reflection_band_q_rate = [0i32; 6];
+    for (index, filter) in room.reflection_filters.iter().take(6).enumerate() {
+        // Bits 0..10: Q*100, bits 11..24: rate*100, bits 25..27: filter shape
+        // index, bit 31: disabled. The remaining bits stay zero.
+        let q11 = ((filter.q.clamp(0.1, 20.0) * 100.0).round() as i32) & 0x7FF;
+        let rate14 = ((filter.rate.clamp(0.0, 100.0) * 100.0).round() as i32) & 0x3FFF;
+        let shape3 = reflection_filter_shape_index(&filter.shape) as i32 & 0x7;
+        let disabled = if filter.on { 0 } else { i32::MIN };
+        reflection_band_hz[index] = finite_f32(filter.hz);
+        reflection_band_q_rate[index] = q11 | (rate14 << 11) | (shape3 << 25) | disabled;
+    }
+    // Store binaural amount in the unused bits 28..30 of the first four
+    // reflection slots: 10 bits, with 0 reserved for legacy snapshots (100%).
+    let amount_raw = ((room.binaural_amount.clamp(0.0, 1.0) * 1000.0).round() as i32 + 1).clamp(1, 1001);
+    for (slot, packed) in reflection_band_q_rate.iter_mut().take(4).enumerate() {
+        *packed |= ((amount_raw >> (slot * 3)) & 0x7) << 28;
+    }
     let mut extra_speakers = [PublishedSpeaker::default(); EXTRA_SPEAKER_CAPACITY];
     let extra_speaker_count = room.woofers.len().min(EXTRA_SPEAKER_CAPACITY);
     for (slot, woofer) in extra_speakers.iter_mut().zip(room.woofers.iter()) {
@@ -207,6 +259,23 @@ fn snapshot_from_room(room: &RoomState, room_preamp_db: f64) -> PublishedRoomPar
         extra_speakers,
         extra_speaker_count: extra_speaker_count as i32,
         woofer_lowpass_hz: finite_f32(room.woofer_lowpass_hz),
+        pre_delay_ms: finite_f32(room.pre_delay_ms),
+        early_gain_db: finite_f32(room.early_gain_db),
+        tail_gain_db: finite_f32(room.tail_gain_db),
+        clarity: finite_f32(room.clarity),
+        hf_damping_db: finite_f32(room.hf_damping_db),
+        tail_decay_scale: finite_f32(room.tail_decay_scale),
+        wet_width: finite_f32(room.wet_width),
+        bass_mono_hz: finite_f32(room.bass_mono_hz),
+        ducking_db: finite_f32(room.ducking_db),
+        presence_duck_db: finite_f32(room.presence_duck_db),
+        limiter: if room.limiter { 1 } else { 0 },
+        source_mode: if room.head_source() { 1 } else { 0 },
+        speaker_aim_deg: std::array::from_fn(|index| finite_f32(*room.aim_degrees.get(index).unwrap_or(&0.0))),
+        speaker_aim_pitch_deg: std::array::from_fn(|index| finite_f32(*room.aim_pitch_deg.get(index).unwrap_or(&0.0))),
+        speaker_beam_width_deg: std::array::from_fn(|index| finite_f32(*room.beam_width_deg.get(index).unwrap_or(&0.0))),
+        reflection_band_hz,
+        reflection_band_q_rate,
     }
 }
 
@@ -604,6 +673,29 @@ mod platform {
                 }
                 write_i32_at(base, OFF_EXTRA_SPEAKER_COUNT, params.extra_speaker_count);
                 write_f32_at(base, OFF_WOOFER_LOWPASS_HZ, params.woofer_lowpass_hz);
+                write_f32_at(base, OFF_PRE_DELAY_MS, params.pre_delay_ms);
+                write_f32_at(base, OFF_EARLY_GAIN_DB, params.early_gain_db);
+                write_f32_at(base, OFF_TAIL_GAIN_DB, params.tail_gain_db);
+                write_f32_at(base, OFF_CLARITY, params.clarity);
+                write_f32_at(base, OFF_HF_DAMPING_DB, params.hf_damping_db);
+                write_f32_at(base, OFF_TAIL_DECAY_SCALE, params.tail_decay_scale);
+                write_f32_at(base, OFF_WET_WIDTH, params.wet_width);
+                write_f32_at(base, OFF_BASS_MONO_HZ, params.bass_mono_hz);
+                write_f32_at(base, OFF_DUCKING_DB, params.ducking_db);
+                write_f32_at(base, OFF_PRESENCE_DUCK_DB, params.presence_duck_db);
+                // Bit 0: wet limiter. Bit 1: head source mode (0 speakers, 1 head).
+                write_i32_at(
+                    base,
+                    OFF_LIMITER,
+                    (params.limiter & 1) | ((params.source_mode & 1) << 1),
+                );
+                for index in 0..6 {
+                    write_f32_at(base, OFF_SPEAKER_AIM_DEG + index * 4, params.speaker_aim_deg[index]);
+                    write_f32_at(base, OFF_SPEAKER_AIM_PITCH_DEG + index * 4, params.speaker_aim_pitch_deg[index]);
+                    write_f32_at(base, OFF_SPEAKER_BEAM_WIDTH_DEG + index * 4, params.speaker_beam_width_deg[index]);
+                    write_f32_at(base, OFF_REFLECTION_BAND_HZ + index * 4, params.reflection_band_hz[index]);
+                    write_i32_at(base, OFF_REFLECTION_BAND_Q_RATE + index * 4, params.reflection_band_q_rate[index]);
+                }
                 for offset in (OFF_RESERVED..ROOM_PARAMS_TOTAL_BYTES).step_by(4) {
                     write_i32_at(base, offset, 0);
                 }
@@ -753,6 +845,23 @@ mod platform {
                 }),
                 extra_speaker_count: read_i32_at(base, OFF_EXTRA_SPEAKER_COUNT),
                 woofer_lowpass_hz: read_f32_at(base, OFF_WOOFER_LOWPASS_HZ),
+                pre_delay_ms: read_f32_at(base, OFF_PRE_DELAY_MS),
+                early_gain_db: read_f32_at(base, OFF_EARLY_GAIN_DB),
+                tail_gain_db: read_f32_at(base, OFF_TAIL_GAIN_DB),
+                clarity: read_f32_at(base, OFF_CLARITY),
+                hf_damping_db: read_f32_at(base, OFF_HF_DAMPING_DB),
+                tail_decay_scale: read_f32_at(base, OFF_TAIL_DECAY_SCALE),
+                wet_width: read_f32_at(base, OFF_WET_WIDTH),
+                bass_mono_hz: read_f32_at(base, OFF_BASS_MONO_HZ),
+                ducking_db: read_f32_at(base, OFF_DUCKING_DB),
+                presence_duck_db: read_f32_at(base, OFF_PRESENCE_DUCK_DB),
+                limiter: read_i32_at(base, OFF_LIMITER) & 1,
+                source_mode: (read_i32_at(base, OFF_LIMITER) >> 1) & 1,
+                speaker_aim_deg: std::array::from_fn(|index| read_f32_at(base, OFF_SPEAKER_AIM_DEG + index * 4)),
+                speaker_aim_pitch_deg: std::array::from_fn(|index| read_f32_at(base, OFF_SPEAKER_AIM_PITCH_DEG + index * 4)),
+                speaker_beam_width_deg: std::array::from_fn(|index| read_f32_at(base, OFF_SPEAKER_BEAM_WIDTH_DEG + index * 4)),
+                reflection_band_hz: std::array::from_fn(|index| read_f32_at(base, OFF_REFLECTION_BAND_HZ + index * 4)),
+                reflection_band_q_rate: std::array::from_fn(|index| read_i32_at(base, OFF_REFLECTION_BAND_Q_RATE + index * 4)),
             };
             fence(Ordering::Acquire);
             let seq2 = load_atomic(base, OFF_SEQUENCE, Ordering::Acquire);
@@ -891,6 +1000,38 @@ mod tests {
             crate::room_data::Speaker { x: 0.9, y: 0.8, z: 0.35, gain_db: 1.0, polarity: -1 },
         ];
         room.woofer_lowpass_hz = 110.0;
+        room.aim_degrees = vec![35.0, -35.0, 0.0, 0.0];
+        room.aim_pitch_deg = vec![-10.0, -10.0, 0.0, 0.0];
+        room.beam_width_deg = vec![90.0, 90.0, 0.0, 0.0];
+        room.pre_delay_ms = 18.0;
+        room.early_gain_db = -3.5;
+        room.tail_gain_db = -2.0;
+        room.clarity = 42.0;
+        room.hf_damping_db = 4.5;
+        room.tail_decay_scale = 0.8;
+        room.wet_width = 0.85;
+        room.bass_mono_hz = 120.0;
+        room.ducking_db = 5.0;
+        room.presence_duck_db = 3.0;
+        room.limiter = true;
+        room.source_mode = "head".to_string();
+        room.binaural_amount = 0.35;
+        room.reflection_filters = vec![
+            crate::room_data::ReflectionFilter {
+                hz: 1800.0,
+                q: 1.5,
+                rate: 45.0,
+                on: true,
+                shape: "PK".to_string(),
+            },
+            crate::room_data::ReflectionFilter {
+                hz: 5000.0,
+                q: 2.0,
+                rate: 20.0,
+                on: false,
+                shape: "LSC".to_string(),
+            },
+        ];
         room.wall_material = "glass".to_string();
         room.set_wall_material(WallSide::Left, "wood");
         room.set_wall_material(WallSide::Front, "concrete");
@@ -935,6 +1076,46 @@ mod tests {
         assert_eq!(actual.ceiling_absorption, expected_absorption(&room.ceiling_material));
         assert_eq!(actual.extra_speaker_count, room.woofers.len() as i32);
         assert!((actual.woofer_lowpass_hz - room.woofer_lowpass_hz as f32).abs() < 1e-4);
+        assert!((actual.pre_delay_ms - room.pre_delay_ms as f32).abs() < 1e-4);
+        assert!((actual.early_gain_db - room.early_gain_db as f32).abs() < 1e-4);
+        assert!((actual.tail_gain_db - room.tail_gain_db as f32).abs() < 1e-4);
+        assert!((actual.clarity - room.clarity as f32).abs() < 1e-4);
+        assert!((actual.hf_damping_db - room.hf_damping_db as f32).abs() < 1e-4);
+        assert!((actual.tail_decay_scale - room.tail_decay_scale as f32).abs() < 1e-4);
+        assert!((actual.wet_width - room.wet_width as f32).abs() < 1e-4);
+        assert!((actual.bass_mono_hz - room.bass_mono_hz as f32).abs() < 1e-4);
+        assert!((actual.ducking_db - room.ducking_db as f32).abs() < 1e-4);
+        assert!((actual.presence_duck_db - room.presence_duck_db as f32).abs() < 1e-4);
+        assert_eq!(actual.limiter, if room.limiter { 1 } else { 0 });
+        assert_eq!(actual.source_mode, if room.head_source() { 1 } else { 0 });
+        for index in 0..4 {
+            assert!((actual.speaker_aim_deg[index] - room.aim_degrees[index] as f32).abs() < 1e-4);
+            assert!((actual.speaker_aim_pitch_deg[index] - room.aim_pitch_deg[index] as f32).abs() < 1e-4);
+            assert!((actual.speaker_beam_width_deg[index] - room.beam_width_deg[index] as f32).abs() < 1e-4);
+        }
+        for index in 0..6 {
+            if index < room.reflection_filters.len() {
+                let filter = &room.reflection_filters[index];
+                assert!((actual.reflection_band_hz[index] - filter.hz as f32).abs() < 1e-4);
+                let packed = actual.reflection_band_q_rate[index];
+                let q = (packed & 0x7FF) as f32 / 100.0;
+                let rate = ((packed >> 11) & 0x3FFF) as f32 / 100.0;
+                let shape = (packed >> 25) & 0x7;
+                let on = packed >= 0;
+                assert!((q - filter.q as f32).abs() < 1e-3);
+                assert!((rate - filter.rate as f32).abs() < 1e-3);
+                assert_eq!(shape, crate::room_data::reflection_filter_shape_index(&filter.shape) as i32);
+                assert_eq!(on, filter.on);
+            } else {
+                assert_eq!(actual.reflection_band_hz[index], 0.0);
+                assert_eq!(actual.reflection_band_q_rate[index] & 0x0FFF_FFFF, 0);
+            }
+        }
+        let amount_raw: i32 = (0..4)
+            .map(|slot| ((actual.reflection_band_q_rate[slot] >> 28) & 0x7) << (slot * 3))
+            .sum();
+        assert!(amount_raw > 0);
+        assert!((((amount_raw - 1) as f32) / 1000.0 - room.binaural_amount as f32).abs() < 1e-3);
         for (index, woofer) in room.woofers.iter().enumerate() {
             let published = &actual.extra_speakers[index];
             assert!((published.x - woofer.x as f32).abs() < 1e-4);
@@ -968,7 +1149,23 @@ mod tests {
         assert_eq!(OFF_EXTRA_SPEAKERS, 260);
         assert_eq!(OFF_EXTRA_SPEAKER_COUNT, 340);
         assert_eq!(OFF_WOOFER_LOWPASS_HZ, 344);
-        assert_eq!(OFF_RESERVED, 348);
+        assert_eq!(OFF_PRE_DELAY_MS, 348);
+        assert_eq!(OFF_EARLY_GAIN_DB, 352);
+        assert_eq!(OFF_TAIL_GAIN_DB, 356);
+        assert_eq!(OFF_CLARITY, 360);
+        assert_eq!(OFF_HF_DAMPING_DB, 364);
+        assert_eq!(OFF_TAIL_DECAY_SCALE, 368);
+        assert_eq!(OFF_WET_WIDTH, 372);
+        assert_eq!(OFF_BASS_MONO_HZ, 376);
+        assert_eq!(OFF_DUCKING_DB, 380);
+        assert_eq!(OFF_PRESENCE_DUCK_DB, 384);
+        assert_eq!(OFF_LIMITER, 388);
+        assert_eq!(OFF_SPEAKER_AIM_DEG, 392);
+        assert_eq!(OFF_SPEAKER_AIM_PITCH_DEG, 416);
+        assert_eq!(OFF_SPEAKER_BEAM_WIDTH_DEG, 440);
+        assert_eq!(OFF_REFLECTION_BAND_HZ, 464);
+        assert_eq!(OFF_REFLECTION_BAND_Q_RATE, 488);
+        assert_eq!(OFF_RESERVED, 512);
     }
 
     #[test]

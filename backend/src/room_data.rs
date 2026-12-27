@@ -304,6 +304,67 @@ impl WallSide {
     }
 }
 
+pub const MAX_REFLECTION_FILTERS: usize = 6;
+pub const MIN_REFLECTION_FILTER_HZ: f64 = 20.0;
+pub const MAX_REFLECTION_FILTER_HZ: f64 = 20000.0;
+pub const MIN_REFLECTION_FILTER_Q: f64 = 0.1;
+pub const MAX_REFLECTION_FILTER_Q: f64 = 20.0;
+pub const MIN_REFLECTION_FILTER_RATE: f64 = 0.0;
+pub const MAX_REFLECTION_FILTER_RATE: f64 = 100.0;
+pub const REFLECTION_FILTER_SHAPES: [&str; 8] = ["PK", "LSC", "HSC", "HPQ", "LPQ", "NO", "BP", "AP"];
+
+pub fn reflection_filter_shape_index(shape: &str) -> usize {
+    REFLECTION_FILTER_SHAPES
+        .iter()
+        .position(|candidate| candidate.eq_ignore_ascii_case(shape.trim()))
+        .unwrap_or(0)
+}
+
+fn normalize_reflection_filter_shape(value: Option<&Value>) -> String {
+    if let Some(code) = value.and_then(|value| value.as_str()) {
+        let upper = code.trim().to_ascii_uppercase();
+        let canonical = match upper.as_str() {
+            "PK" | "PEAK" | "PEAKING" | "BELL" => "PK",
+            "LSC" | "LOWSHELF" | "LOW_SHELF" | "LOW SHELF" => "LSC",
+            "HSC" | "HIGHSHELF" | "HIGH_SHELF" | "HIGH SHELF" => "HSC",
+            "HPQ" | "HIGHPASS" | "HIGH_PASS" | "LOWCUT" | "LOW_CUT" | "LOW CUT" => "HPQ",
+            "LPQ" | "LOWPASS" | "LOW_PASS" | "HIGHCUT" | "HIGH_CUT" | "HIGH CUT" => "LPQ",
+            "NO" | "NOTCH" => "NO",
+            "BP" | "BANDPASS" | "BAND_PASS" | "BAND PASS" => "BP",
+            "AP" | "ALLPASS" | "ALL_PASS" | "ALL PASS" => "AP",
+            _ => "PK",
+        };
+        return canonical.to_string();
+    }
+    if let Some(index) = value.and_then(|value| value.as_i64()) {
+        if (0..REFLECTION_FILTER_SHAPES.len() as i64).contains(&index) {
+            return REFLECTION_FILTER_SHAPES[index as usize].to_string();
+        }
+    }
+    "PK".to_string()
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReflectionFilter {
+    #[serde(default = "default_reflection_filter_hz")]
+    pub hz: f64,
+    #[serde(default = "default_reflection_filter_q")]
+    pub q: f64,
+    #[serde(default = "default_reflection_filter_rate")]
+    pub rate: f64,
+    #[serde(default = "default_true")]
+    pub on: bool,
+    #[serde(default = "default_reflection_filter_shape")]
+    pub shape: String,
+}
+
+fn default_reflection_filter_hz() -> f64 { 2000.0 }
+fn default_reflection_filter_q() -> f64 { 1.0 }
+fn default_reflection_filter_rate() -> f64 { 70.0 }
+fn default_reflection_filter_shape() -> String { "PK".to_string() }
+fn default_true() -> bool { true }
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct RoomState {
@@ -326,11 +387,85 @@ pub struct RoomState {
     pub reflection_order: i32,
     pub max_reflection_time_ms: f64,
     pub listener: Listener,
+    #[serde(default = "default_source_mode")]
+    pub source_mode: String,
     pub speakers: Vec<Speaker>,
     #[serde(default)]
     pub woofers: Vec<Speaker>,
     #[serde(default = "default_woofer_lowpass_hz")]
     pub woofer_lowpass_hz: f64,
+    #[serde(default)]
+    pub aim_degrees: Vec<f64>,
+    #[serde(default)]
+    pub aim_pitch_deg: Vec<f64>,
+    #[serde(default)]
+    pub beam_width_deg: Vec<f64>,
+    #[serde(default)]
+    pub pre_delay_ms: f64,
+    #[serde(default)]
+    pub early_gain_db: f64,
+    #[serde(default)]
+    pub tail_gain_db: f64,
+    #[serde(default)]
+    pub clarity: f64,
+    #[serde(default)]
+    pub hf_damping_db: f64,
+    #[serde(default = "default_tail_decay_scale")]
+    pub tail_decay_scale: f64,
+    #[serde(default = "default_wet_width")]
+    pub wet_width: f64,
+    #[serde(default)]
+    pub bass_mono_hz: f64,
+    #[serde(default)]
+    pub ducking_db: f64,
+    #[serde(default)]
+    pub presence_duck_db: f64,
+    #[serde(default)]
+    pub limiter: bool,
+    #[serde(default = "default_binaural_amount")]
+    pub binaural_amount: f64,
+    #[serde(default)]
+    pub reflection_filters: Vec<ReflectionFilter>,
+}
+
+pub const MIN_PRE_DELAY_MS: f64 = 0.0;
+pub const MAX_PRE_DELAY_MS: f64 = 60.0;
+pub const MIN_EARLY_GAIN_DB: f64 = -12.0;
+pub const MAX_EARLY_GAIN_DB: f64 = 6.0;
+pub const MIN_TAIL_GAIN_DB: f64 = -12.0;
+pub const MAX_TAIL_GAIN_DB: f64 = 6.0;
+pub const MIN_CLARITY: f64 = 0.0;
+pub const MAX_CLARITY: f64 = 100.0;
+pub const MIN_HF_DAMPING_DB: f64 = 0.0;
+pub const MAX_HF_DAMPING_DB: f64 = 12.0;
+pub const MIN_TAIL_DECAY_SCALE: f64 = 0.5;
+pub const MAX_TAIL_DECAY_SCALE: f64 = 1.5;
+pub const MIN_WET_WIDTH: f64 = 0.0;
+pub const MAX_WET_WIDTH: f64 = 1.5;
+pub const MIN_BASS_MONO_HZ: f64 = 0.0;
+pub const MAX_BASS_MONO_HZ: f64 = 200.0;
+pub const MIN_DUCKING_DB: f64 = 0.0;
+pub const MAX_DUCKING_DB: f64 = 9.0;
+pub const MIN_PRESENCE_DUCK_DB: f64 = 0.0;
+pub const MAX_PRESENCE_DUCK_DB: f64 = 9.0;
+pub const MIN_BINAURAL_AMOUNT: f64 = 0.0;
+pub const MAX_BINAURAL_AMOUNT: f64 = 1.0;
+pub const SOURCE_MODE_SPEAKERS: &str = "speakers";
+pub const SOURCE_MODE_HEAD: &str = "head";
+
+fn default_binaural_amount() -> f64 {
+    1.0
+}
+
+fn default_source_mode() -> String {
+    SOURCE_MODE_SPEAKERS.to_string()
+}
+
+fn normalize_source_mode(value: Option<&Value>) -> String {
+    match value.and_then(|value| value.as_str()) {
+        Some(mode) if mode.eq_ignore_ascii_case(SOURCE_MODE_HEAD) => SOURCE_MODE_HEAD.to_string(),
+        _ => SOURCE_MODE_SPEAKERS.to_string(),
+    }
 }
 
 pub const MAX_WOOFERS: usize = 4;
@@ -339,6 +474,14 @@ pub const MAX_WOOFER_LOWPASS_HZ: f64 = 200.0;
 
 fn default_woofer_lowpass_hz() -> f64 {
     80.0
+}
+
+fn default_tail_decay_scale() -> f64 {
+    1.0
+}
+
+fn default_wet_width() -> f64 {
+    1.0
 }
 
 /// Display label for a room source: main speakers are A and B; movable
@@ -377,12 +520,29 @@ impl Default for RoomState {
             reflection_order: 4,
             max_reflection_time_ms: 250.0,
             listener: Listener { x: 2.5, y: 2.0, facing_deg: 0.0 },
+            source_mode: default_source_mode(),
             speakers: vec![
                 Speaker { x: 1.25, y: 1.0, z: SPEAKER_HEIGHT_M, gain_db: 0.0, polarity: 1 },
                 Speaker { x: 3.75, y: 1.0, z: SPEAKER_HEIGHT_M, gain_db: 0.0, polarity: 1 },
             ],
             woofers: Vec::new(),
             woofer_lowpass_hz: default_woofer_lowpass_hz(),
+            aim_degrees: Vec::new(),
+            aim_pitch_deg: Vec::new(),
+            beam_width_deg: Vec::new(),
+            pre_delay_ms: 0.0,
+            early_gain_db: 0.0,
+            tail_gain_db: 0.0,
+            clarity: 0.0,
+            hf_damping_db: 0.0,
+            tail_decay_scale: 1.0,
+            wet_width: 1.0,
+            bass_mono_hz: 0.0,
+            ducking_db: 0.0,
+            presence_duck_db: 0.0,
+            limiter: false,
+            binaural_amount: default_binaural_amount(),
+            reflection_filters: Vec::new(),
         }
     }
 }
@@ -498,6 +658,7 @@ pub fn normalize_room_value(raw: &Value) -> RoomState {
         y: clamp_value(value_f64(listener_source.and_then(|o| o.get("y")), default_listener.y), 0.0, depth, depth / 2.0),
         facing_deg: normalize_facing_deg(listener_source.and_then(|o| o.get("facingDeg")).map(|v| value_f64(Some(v), 0.0)).unwrap_or(0.0)),
     };
+    let source_mode = normalize_source_mode(source.get("sourceMode"));
     let speaker_list = source.get("speakers").and_then(|v| v.as_array());
     let speakers = vec![
         normalize_speaker(speaker_list.and_then(|list| list.get(0)), 0, width, depth, height),
@@ -515,6 +676,77 @@ pub fn normalize_room_value(raw: &Value) -> RoomState {
         MAX_WOOFER_LOWPASS_HZ,
         default_woofer_lowpass_hz(),
     );
+    let pre_delay_ms = clamp_value(value_f64(source.get("preDelayMs"), 0.0), MIN_PRE_DELAY_MS, MAX_PRE_DELAY_MS, 0.0);
+    let early_gain_db = clamp_value(value_f64(source.get("earlyGainDb"), 0.0), MIN_EARLY_GAIN_DB, MAX_EARLY_GAIN_DB, 0.0);
+    let tail_gain_db = clamp_value(value_f64(source.get("tailGainDb"), 0.0), MIN_TAIL_GAIN_DB, MAX_TAIL_GAIN_DB, 0.0);
+    let clarity = clamp_value(value_f64(source.get("clarity"), 0.0), MIN_CLARITY, MAX_CLARITY, 0.0);
+    let hf_damping_db = clamp_value(value_f64(source.get("hfDampingDb"), 0.0), MIN_HF_DAMPING_DB, MAX_HF_DAMPING_DB, 0.0);
+    let tail_decay_scale = clamp_value(value_f64(source.get("tailDecayScale"), 1.0), MIN_TAIL_DECAY_SCALE, MAX_TAIL_DECAY_SCALE, 1.0);
+    let wet_width = clamp_value(value_f64(source.get("wetWidth"), 1.0), MIN_WET_WIDTH, MAX_WET_WIDTH, 1.0);
+    let bass_mono_hz = clamp_value(value_f64(source.get("bassMonoHz"), 0.0), MIN_BASS_MONO_HZ, MAX_BASS_MONO_HZ, 0.0);
+    let ducking_db = clamp_value(value_f64(source.get("duckingDb"), 0.0), MIN_DUCKING_DB, MAX_DUCKING_DB, 0.0);
+    let presence_duck_db = clamp_value(value_f64(source.get("presenceDuckDb"), 0.0), MIN_PRESENCE_DUCK_DB, MAX_PRESENCE_DUCK_DB, 0.0);
+    let limiter = source.get("limiter").and_then(|value| value.as_bool()).unwrap_or(false);
+    let binaural_amount = clamp_value(
+        value_f64(source.get("binauralAmount"), default_binaural_amount()),
+        MIN_BINAURAL_AMOUNT,
+        MAX_BINAURAL_AMOUNT,
+        default_binaural_amount(),
+    );
+    let mut reflection_filters = Vec::new();
+    if let Some(filters) = source.get("reflectionFilters").and_then(|value| value.as_array()) {
+        for raw_filter in filters.iter().take(MAX_REFLECTION_FILTERS) {
+            let object = raw_filter.as_object();
+            reflection_filters.push(ReflectionFilter {
+                hz: clamp_value(value_f64(object.and_then(|o| o.get("hz")), 2000.0),
+                                MIN_REFLECTION_FILTER_HZ, MAX_REFLECTION_FILTER_HZ, 2000.0),
+                q: clamp_value(value_f64(object.and_then(|o| o.get("q")), 1.0),
+                               MIN_REFLECTION_FILTER_Q, MAX_REFLECTION_FILTER_Q, 1.0),
+                rate: clamp_value(value_f64(object.and_then(|o| o.get("rate")), 70.0),
+                                  MIN_REFLECTION_FILTER_RATE, MAX_REFLECTION_FILTER_RATE, 70.0),
+                on: object.and_then(|o| o.get("on")).and_then(|value| value.as_bool()).unwrap_or(true),
+                shape: normalize_reflection_filter_shape(object.and_then(|o| o.get("shape"))),
+            });
+        }
+    }
+    let total_sources = speakers.len() + woofers.len();
+    let raw_aim = source.get("aimDegrees").and_then(|value| value.as_array());
+    let raw_pitch = source.get("aimPitchDeg").and_then(|value| value.as_array());
+    let raw_beam = source.get("beamWidthDeg").and_then(|value| value.as_array());
+    let default_aim = |speaker: &Speaker| -> (f64, f64) {
+        let dx = listener.x - speaker.x;
+        let dy = speaker.y - listener.y;
+        let horizontal = (dx * dx + dy * dy).sqrt();
+        let degrees = if horizontal > 1e-9 { dx.atan2(dy).to_degrees() } else { 0.0 };
+        let pitch = if horizontal > 1e-9 || (EAR_HEIGHT_M - speaker.z).abs() > 1e-9 {
+            (EAR_HEIGHT_M - speaker.z).atan2(horizontal).to_degrees()
+        } else {
+            0.0
+        };
+        (degrees, pitch)
+    };
+    let sources: Vec<&Speaker> = speakers.iter().chain(woofers.iter()).collect();
+    let mut aim_degrees = Vec::with_capacity(total_sources);
+    let mut aim_pitch_deg = Vec::with_capacity(total_sources);
+    let mut beam_width_deg = Vec::with_capacity(total_sources);
+    for (index, speaker) in sources.iter().enumerate() {
+        let (default_degrees, default_pitch) = default_aim(speaker);
+        let degrees = raw_aim
+            .and_then(|values| values.get(index))
+            .map(|value| value_f64(Some(value), default_degrees))
+            .unwrap_or(default_degrees);
+        let pitch = raw_pitch
+            .and_then(|values| values.get(index))
+            .map(|value| value_f64(Some(value), default_pitch))
+            .unwrap_or(default_pitch);
+        let beam = raw_beam
+            .and_then(|values| values.get(index))
+            .map(|value| value_f64(Some(value), 0.0))
+            .unwrap_or(0.0);
+        aim_degrees.push(clean_zero(clamp_value(degrees, -360.0, 360.0, default_degrees)));
+        aim_pitch_deg.push(clean_zero(clamp_value(pitch, -90.0, 90.0, default_pitch)));
+        beam_width_deg.push(if beam <= 0.0 { 0.0 } else { clamp_value(beam, 30.0, 160.0, 0.0) });
+    }
     let _ = default_speakers;
     RoomState {
         version: 1,
@@ -532,9 +764,26 @@ pub fn normalize_room_value(raw: &Value) -> RoomState {
         reflection_order,
         max_reflection_time_ms,
         listener,
+        source_mode,
         speakers,
         woofers,
         woofer_lowpass_hz,
+        aim_degrees,
+        aim_pitch_deg,
+        beam_width_deg,
+        pre_delay_ms,
+        early_gain_db,
+        tail_gain_db,
+        clarity,
+        hf_damping_db,
+        tail_decay_scale,
+        wet_width,
+        bass_mono_hz,
+        ducking_db,
+        presence_duck_db,
+        limiter,
+        binaural_amount,
+        reflection_filters,
     }
 }
 
@@ -554,12 +803,34 @@ impl RoomState {
         normalize_room_value(&serde_json::to_value(self).unwrap_or(Value::Null))
     }
 
+    /// True when the room uses the listener's head (normal headphone channels)
+    /// as the sound source instead of the placed speakers.
+    pub fn head_source(&self) -> bool {
+        self.source_mode == SOURCE_MODE_HEAD
+    }
+
     /// All acoustic sources in the room: the A/B main speakers followed by
     /// any movable WF woofers.
     pub fn all_sources(&self) -> Vec<Speaker> {
         let mut sources = self.speakers.clone();
         sources.extend(self.woofers.iter().cloned());
         sources
+    }
+
+    /// Sources that actually radiate into the room. In head mode a single
+    /// virtual source sits at the listener head position.
+    pub fn acoustic_sources(&self) -> Vec<Speaker> {
+        if self.head_source() {
+            vec![Speaker {
+                x: self.listener.x,
+                y: self.listener.y,
+                z: EAR_HEIGHT_M,
+                gain_db: 0.0,
+                polarity: 1,
+            }]
+        } else {
+            self.all_sources()
+        }
     }
 
     pub fn source_count(&self) -> usize {
@@ -1013,6 +1284,21 @@ mod tests {
     }
 
     #[test]
+    fn source_mode_defaults_to_speakers_and_accepts_head() {
+        let default = normalize_room_value(&serde_json::json!({}));
+        assert_eq!(default.source_mode, SOURCE_MODE_SPEAKERS);
+        assert!(!default.head_source());
+        let head = normalize_room_value(&serde_json::json!({ "sourceMode": "HEAD" }));
+        assert_eq!(head.source_mode, SOURCE_MODE_HEAD);
+        assert!(head.head_source());
+        assert_eq!(head.acoustic_sources().len(), 1);
+        assert_eq!(head.acoustic_sources()[0].x, head.listener.x);
+        assert_eq!(head.acoustic_sources()[0].y, head.listener.y);
+        let invalid = normalize_room_value(&serde_json::json!({ "sourceMode": "speaker" }));
+        assert_eq!(invalid.source_mode, SOURCE_MODE_SPEAKERS);
+    }
+
+    #[test]
     fn unit_system_converts_and_round_trips() {
         assert_eq!(UnitSystem::Metric.length_from_meters(5.0), 5.0);
         let feet = UnitSystem::Imperial.length_from_meters(50.0);
@@ -1025,6 +1311,86 @@ mod tests {
         assert_eq!(UnitSystem::parse("imperial"), UnitSystem::Imperial);
         assert_eq!(UnitSystem::parse("metric"), UnitSystem::Metric);
         assert_eq!(UnitSystem::parse("unknown"), UnitSystem::Metric);
+    }
+
+    #[test]
+    fn sound_adjustments_and_speaker_aim_are_normalized() {
+        let raw = serde_json::json!({
+            "preDelayMs": 999,
+            "earlyGainDb": -99,
+            "tailGainDb": 99,
+            "clarity": 150,
+            "hfDampingDb": -4,
+            "tailDecayScale": 0.1,
+            "wetWidth": 4,
+            "bassMonoHz": 999,
+            "duckingDb": 99,
+            "presenceDuckDb": 99,
+            "limiter": true,
+            "binauralAmount": 99,
+            "aimDegrees": [90, 999],
+            "aimPitchDeg": [999, -999],
+            "beamWidthDeg": [10, 999]
+        });
+        let room = normalize_room_value(&raw);
+        assert_eq!(room.pre_delay_ms, MAX_PRE_DELAY_MS);
+        assert_eq!(room.early_gain_db, MIN_EARLY_GAIN_DB);
+        assert_eq!(room.tail_gain_db, MAX_TAIL_GAIN_DB);
+        assert_eq!(room.clarity, MAX_CLARITY);
+        assert_eq!(room.hf_damping_db, MIN_HF_DAMPING_DB);
+        assert_eq!(room.tail_decay_scale, MIN_TAIL_DECAY_SCALE);
+        assert_eq!(room.wet_width, MAX_WET_WIDTH);
+        assert_eq!(room.bass_mono_hz, MAX_BASS_MONO_HZ);
+        assert_eq!(room.ducking_db, MAX_DUCKING_DB);
+        assert_eq!(room.presence_duck_db, MAX_PRESENCE_DUCK_DB);
+        assert!(room.limiter);
+        assert_eq!(room.binaural_amount, MAX_BINAURAL_AMOUNT);
+        assert_eq!(room.aim_degrees.len(), 2);
+        assert_eq!(room.aim_degrees[0], 90.0);
+        assert_eq!(room.aim_degrees[1], 360.0);
+        assert_eq!(room.aim_pitch_deg[0], 90.0);
+        assert_eq!(room.aim_pitch_deg[1], -90.0);
+        assert_eq!(room.beam_width_deg[0], 30.0);
+        assert_eq!(room.beam_width_deg[1], 160.0);
+        let round_trip = RoomState::from_json_str(&room.to_json_pretty());
+        assert_eq!(round_trip.pre_delay_ms, room.pre_delay_ms);
+        assert_eq!(round_trip.tail_decay_scale, room.tail_decay_scale);
+        assert_eq!(round_trip.beam_width_deg, room.beam_width_deg);
+        assert!(round_trip.limiter);
+    }
+
+    #[test]
+    fn reflection_filters_are_normalized_and_bounded() {
+        let raw = serde_json::json!({
+            "reflectionFilters": [
+                {"hz": 99999, "q": 99, "rate": 150, "on": false, "shape": "HPQ"},
+                {"hz": 1, "q": 0, "rate": -5, "on": true, "shape": 3},
+                {"hz": 1000, "shape": "low shelf"},
+                {"hz": 2000, "shape": "unknown"},
+                {"hz": 3000, "shape": "BP"},
+                {"hz": 4000, "shape": "AP"},
+                {"hz": 5000, "shape": "PK"}
+            ]
+        });
+        let room = normalize_room_value(&raw);
+        assert_eq!(room.reflection_filters.len(), MAX_REFLECTION_FILTERS);
+        assert_eq!(room.reflection_filters[0].hz, MAX_REFLECTION_FILTER_HZ);
+        assert_eq!(room.reflection_filters[0].q, MAX_REFLECTION_FILTER_Q);
+        assert_eq!(room.reflection_filters[0].rate, MAX_REFLECTION_FILTER_RATE);
+        assert!(!room.reflection_filters[0].on);
+        assert_eq!(room.reflection_filters[0].shape, "HPQ");
+        assert_eq!(room.reflection_filters[1].hz, MIN_REFLECTION_FILTER_HZ);
+        assert_eq!(room.reflection_filters[1].q, MIN_REFLECTION_FILTER_Q);
+        assert_eq!(room.reflection_filters[1].rate, MIN_REFLECTION_FILTER_RATE);
+        assert!(room.reflection_filters[1].on);
+        assert_eq!(room.reflection_filters[1].shape, "HPQ");
+        assert_eq!(room.reflection_filters[2].shape, "LSC");
+        assert_eq!(room.reflection_filters[3].shape, "PK");
+        assert_eq!(room.reflection_filters[4].shape, "BP");
+        assert_eq!(room.reflection_filters[5].shape, "AP");
+        assert_eq!(reflection_filter_shape_index("ap"), 7);
+        let round_trip = RoomState::from_json_str(&room.to_json_pretty());
+        assert_eq!(round_trip.reflection_filters, room.reflection_filters);
     }
 
     #[test]

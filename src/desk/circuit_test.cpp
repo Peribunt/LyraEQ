@@ -2,6 +2,7 @@
 #include "audio.h"
 #include "circuit.h"
 #include "equalizer.h"
+#include "hearing_profile.h"
 #include "filters/DynamicConvolutionFilterFactory.h"
 #include "filters/ReflectionDiffuser.h"
 #include "room_materials.h"
@@ -133,6 +134,10 @@ void checkRouted(Circuit& circuit,const fs::path& dir,const Endpoint& cable,cons
     require(once(physical,"Preamp: -6") && once(physical,"Fc 1300 Hz") && once(physical,"Preamp: -11") &&
             physical.find("Fc 1300 Hz")<physical.find("Preamp: -11") && physical.find("DynamicConvolution:")==none,
             "Shared output must apply EQ then correction exactly once");
+    const auto physicalDevice = config.find("Device: "+std::string(output.guid.begin(),output.guid.end()));
+    const auto premix = config.find("Stage: pre-mix\r\n");
+    require(premix!=none && physicalDevice!=none && premix<physicalDevice,
+            "Routed bypass did not move Media processing to the pre-mix stage");
     const auto normal = circuit.build(dir,{output},eq,false,nullptr);
     require(physical==playback(normal,output) && routed(nullptr)==normal,
             "Disabling Room changed shared EQ or left processing on Music");
@@ -202,6 +207,69 @@ void checkRouted(Circuit& circuit,const fs::path& dir,const Endpoint& cable,cons
     require(publishedGain()>raised+6,"Moving the listener did not recompute speaker gain");
     room.autoGain[0] = false;
     require(publishedGain()==-3,"Distance compensation overwrote manual trim");
+}
+
+void checkHearing(const fs::path& dir,const Endpoint& output,const Endpoint& other,const Equalizer& eq,SoundRoom room)
+{
+    Circuit circuit;
+    live::writeAtomic(dir/L"headphone-correction.json",
+        R"({"preampDb":-11,"name":"Headphones","bands":[{"id":"1","type":"PK","frequency":600,"gain":3,"q":1,"enabled":true}]})");
+    const auto curve = readHeadphoneCorrection(dir);
+    require(curve.output==-11 && curve.bands.size()==1 && curve.bands[0].hz==600 && curve.bands[0].db==3,
+            "Test stimulus did not load the active headphone curve");
+    hearing::Profile profile{};
+    profile.enabled = true;
+    for (auto& ear : profile.thresholds) ear.fill(-30);
+    profile.thresholds[0][0] = -60;
+    profile.thresholds[1][6] = -13;
+    profile.thresholds[1][1] = hearing::missing;
+    hearing::save(dir,output,profile);
+    const auto saved = hearing::load(dir,output);
+    require(saved && saved->enabled && saved->thresholds==profile.thresholds,"Hearing results lost on reload");
+    const auto config = circuit.build(dir,{output,other},eq,false,&room);
+    const auto personal = playback(config,output), shared = playback(config,other);
+    const auto none = std::string::npos;
+    require(once(personal,"Channel: L\r\nGraphicEQ: 62 0; 125 -6; 250 0") &&
+            once(personal,"Channel: R\r\nGraphicEQ: 62 0; 125 0; 250 0") &&
+            once(personal,"8000 4.25; 16000 0\r\nChannel: all") &&
+            once(personal,"Preamp: -11") && once(personal,"Preamp: -4.25 dB") &&
+            personal.find("DynamicConvolution:")<personal.find("Preamp: -11") &&
+            personal.find("Preamp: -11")<personal.find("Fc 600 Hz") &&
+            personal.find("Fc 600 Hz")<personal.find("Preamp: -4.25 dB") &&
+            personal.find("Preamp: -4.25 dB")<personal.find("GraphicEQ:") &&
+            once(shared,"Preamp: -11") && shared.find("GraphicEQ:")==none,
+            "Hearing EQ must follow model EQ only on its output with shared headroom and missing bands flat");
+    require(circuit.build(dir,{output},eq,true,&room).empty(),"Bypass retained hearing EQ");
+    room.bypassEq = true;
+    const auto routed = circuit.buildRouted(dir,other,output,eq,false,&room,true);
+    for (const auto* device : {&other,&output}) {
+        const auto chain = playback(routed,*device);
+        require(once(chain,"Fc 600 Hz") && once(chain,"125 -6") && chain.find("Fc 600 Hz")<chain.find("125 -6"),
+                "Raw relay and physical output must each carry model then hearing EQ exactly once");
+    }
+    require(circuit.buildRouted(dir,other,output,eq,false,&room,false).find("GraphicEQ:")==none,
+            "Routed correction switch retained hearing EQ");
+    room.bypassEq = false;
+    const auto normal = circuit.buildRouted(dir,other,output,eq,false,&room,true);
+    require(once(normal,"125 -6") && playback(normal,other).find("GraphicEQ:")==none,
+            "Shared relay applied hearing correction twice");
+    live::writeAtomic(dir/L"headphone-correction.json","null");
+    circuit.reloadCorrection(dir);
+    const auto personalOnly = circuit.build(dir,{output},eq,false,nullptr);
+    require(once(personalOnly,"8000 4.25") && personalOnly.find("Fc 600 Hz")==none,
+            "Clearing the model also cleared hearing EQ or left stale headphone filters");
+    live::writeAtomic(dir/L"headphone-correction.json",R"({"preampDb":-11,"bands":[]})");
+    profile.enabled = false;
+    hearing::save(dir,output,profile);
+    circuit.reloadCorrection(dir);
+    const auto off = circuit.build(dir,{output},eq,false,nullptr);
+    require(off.find("GraphicEQ:")==none && once(off,"Preamp: -11"),"Turning off personal EQ did not restore model EQ");
+    profile.enabled = true;
+    profile.thresholds[0][0] = 60;
+    hearing::save(dir,output,profile);
+    require(!hearing::load(dir,output),"Invalid threshold accepted");
+    hearing::save(dir,output,std::nullopt);
+    require(!hearing::load(dir,output),"Removed hearing profile returned");
 }
 
 void checkProfiles(const fs::path& dir,const Endpoint& a,const Endpoint& b,const Endpoint& noFront,
@@ -280,6 +348,210 @@ void checkProfiles(const fs::path& dir,const Endpoint& a,const Endpoint& b,const
             playback(off,a)==playback(second,a),"None must clear only the shared headphone correction");
     require(circuit.build(dir,selected,eq,false,&room,b.guid,&mediaEq,&media).find("Preamp: -11")==none,
             "Cleared correction remained active on a profile");
+}
+
+void checkSoundAdjustments(Circuit& circuit,const fs::path& data,const Endpoint& output,const Equalizer& eq)
+{
+    SoundRoom room{};
+    lyra_room_defaults(&room);
+    room.order = 1;
+    room.max_time_ms = 500;
+    room.mix = 1;
+    room.original = false;
+    room.preampDb = 0;
+    room.speakerCount = 1;
+    room.speakers[0] = {2,2,1.2f,0,1};
+    room.listener_x = 1;
+    room.listener_y = 2;
+    for (int face=0;face<LYRA_SURFACES;++face) room.material[face] = LYRA_CONCRETE;
+    const auto build = [&] { return circuit.build(data,{output},eq,false,&room); };
+    auto earlyEnergy = [&](const std::string& config) {
+        auto filter = roomFilter(config);
+        filter->initialize(48000,256,{L"L",L"R"});
+        std::array<float,256> left{},right{};
+        float* channels[]{left.data(),right.data()};
+        double energy = 0.0;
+        for (int block=0;block<4;++block) {
+            left.fill(0);
+            right.fill(0);
+            if (!block) left[0] = right[0] = .1f;
+            filter->process(channels,channels,256);
+            for (int i=0;i<256;++i)
+                if (block*256+i >= 300) energy += left[i]*left[i] + right[i]*right[i];
+        }
+        return energy;
+    };
+    auto lateEnergy = [&](const std::string& config) {
+        auto filter = roomFilter(config);
+        filter->initialize(48000,256,{L"L",L"R"});
+        std::array<float,256> left{},right{};
+        float* channels[]{left.data(),right.data()};
+        double energy = 0.0;
+        for (int block=0;block<8;++block) {
+            left.fill(0);
+            right.fill(0);
+            if (!block) left[0] = right[0] = .1f;
+            filter->process(channels,channels,256);
+            for (int i=0;i<256;++i)
+                if (block*256+i >= 700) energy += left[i]*left[i] + right[i]*right[i];
+        }
+        return energy;
+    };
+    const double immediate = earlyEnergy(build());
+    room.preDelayMs = 40;
+    const double delayed = earlyEnergy(build());
+    require(delayed < immediate*.7, "Pre-delay did not move reflections behind the direct sound");
+    room.preDelayMs = 0;
+    const double unfiltered = earlyEnergy(build());
+    room.reflectionFilters[0] = {1000,0.5f,0,true,0};
+    room.reflectionFilterCount = 1;
+    const double filtered = earlyEnergy(build());
+    require(filtered < unfiltered*.9, "Reflection-rate filter did not attenuate wet reflections");
+    room.reflectionFilters[0] = {200,1.f,100,true,4};
+    const double lowPass = earlyEnergy(build());
+    require(lowPass < unfiltered*.9, "Reflection filter shape did not attenuate wet reflections");
+    room.reflectionFilterCount = 0;
+    const double unfilteredLate = lateEnergy(build());
+    room.reflectionFilters[0] = {20000,1.f,0,true,1};
+    room.reflectionFilters[1] = {20,1.f,0,true,2};
+    room.reflectionFilterCount = 2;
+    const double mutedLate = lateEnergy(build());
+    require(unfilteredLate > 0.0 && mutedLate < unfilteredLate*.02,
+            "Zero reflection rate shelves did not mute wet reflections and tail");
+    room.reflectionFilterCount = 0;
+    room.order = 0;
+    room.limiter = true;
+    auto limited = roomFilter(build());
+    limited->initialize(48000,256,{L"L",L"R"});
+    float peak = 0.0f;
+    for (int block=0;block<40;++block) {
+        std::array<float,256> left{},right{};
+        for (int i=0;i<256;++i) {
+            const float sample = 1.5f*std::sin(2.0f*3.14159265f*1000.0f*(block*256+i)/48000.0f);
+            left[i] = right[i] = sample;
+        }
+        float* channels[]{left.data(),right.data()};
+        limited->process(channels,channels,256);
+        if (block >= 30)
+            for (int i=0;i<256;++i) peak = std::max(peak,std::max(std::abs(left[i]),std::abs(right[i])));
+    }
+    require(peak < 1.05f, "Wet limiter did not bound the room output");
+
+    SoundRoom dryRoom{};
+    lyra_room_defaults(&dryRoom);
+    dryRoom.order = 0;
+    dryRoom.speakerCount = 1;
+    dryRoom.speakers[0] = {2,2,1.2f,0,1};
+    dryRoom.listener_x = 1;
+    dryRoom.listener_y = 2;
+    dryRoom.original = true;
+    dryRoom.originalDb = 0;
+    dryRoom.preampDb = -60;
+    dryRoom.mix = 1;
+    for (int face=0;face<LYRA_SURFACES;++face) dryRoom.material[face] = LYRA_CONCRETE;
+    Equalizer flat;
+    auto dryFilter = roomFilter(circuit.build(data,{output},flat,false,&dryRoom));
+    dryFilter->initialize(48000,256,{L"L",L"R"});
+    double inputEnergy = 0.0, outputEnergy = 0.0;
+    for (int block=0;block<64;++block) {
+        std::array<float,256> left{},right{};
+        for (int i=0;i<256;++i) {
+            const float sample = .25f*std::sin(2.0f*3.14159265f*18000.0f*(block*256+i)/48000.0f);
+            left[i] = right[i] = sample;
+        }
+        float* channels[]{left.data(),right.data()};
+        dryFilter->process(channels,channels,256);
+        if (block >= 32)
+            for (int i=0;i<256;++i) {
+                const float expected = .25f*std::sin(2.0f*3.14159265f*18000.0f*(block*256+i)/48000.0f);
+                inputEnergy += 2.0*expected*expected;
+                outputEnergy += left[i]*left[i] + right[i]*right[i];
+            }
+    }
+    require(outputEnergy > inputEnergy*.9, "Original-channel dry path lost high-frequency quality");
+
+    auto directEnergy = [&](float amount, float hz) {
+        SoundRoom room{};
+        lyra_room_defaults(&room);
+        room.order = 0;
+        room.speakerCount = 1;
+        room.speakers[0] = {2,2,1.2f,0,1};
+        room.listener_x = 1;
+        room.listener_y = 2;
+        room.original = false;
+        room.preampDb = 0;
+        room.mix = 1;
+        room.tailGainDb = -12;
+        room.clarity = 100;
+        room.max_time_ms = 20;
+        room.binauralAmount = amount;
+        for (int face=0;face<LYRA_SURFACES;++face) room.material[face] = LYRA_CONCRETE;
+        auto filter = roomFilter(circuit.build(data,{output},flat,false,&room));
+        filter->initialize(48000,256,{L"L",L"R"});
+        double energy = 0.0;
+        for (int block=0;block<48;++block) {
+            std::array<float,256> left{},right{};
+            for (int i=0;i<256;++i) {
+                const float sample = .25f*std::sin(2.0f*3.14159265f*hz*(block*256+i)/48000.0f);
+                left[i] = right[i] = sample;
+            }
+            float* channels[]{left.data(),right.data()};
+            filter->process(channels,channels,256);
+            if (block >= 24)
+                for (int i=0;i<256;++i) energy += left[i]*left[i] + right[i]*right[i];
+        }
+        return energy;
+    };
+    const double flatLow = directEnergy(0.0f,1000.0f), flatHigh = directEnergy(0.0f,18000.0f);
+    const double fullLow = directEnergy(1.0f,1000.0f), fullMid = directEnergy(1.0f,4000.0f);
+    const double fullHigh = directEnergy(1.0f,18000.0f);
+    require(flatHigh/flatLow > .8 && flatHigh/flatLow < 1.25,
+            "Zero binaural amount did not make the direct path flat");
+    require(fullHigh/fullLow < flatHigh/flatLow*.8,
+            "Binaural amount did not reduce head/pinna/ear coloration");
+    require(fullMid/fullLow < 1.6,
+            "Binaural direct path has a cup-like 4 kHz resonance");
+
+    // Head source mode: normal headphone channels pass through unchanged while
+    // room echoes radiate from the listener's head and ignore speaker placement.
+    SoundRoom headRoom{};
+    lyra_room_defaults(&headRoom);
+    headRoom.order = 2;
+    headRoom.max_time_ms = 250;
+    headRoom.sourceMode = 1;
+    headRoom.speakerCount = 1;
+    headRoom.speakers[0] = {0.2f,0.2f,0.3f,0,1};
+    headRoom.original = false;
+    headRoom.preampDb = 0;
+    headRoom.mix = 1;
+    headRoom.limiter = false;
+    for (int face=0;face<LYRA_SURFACES;++face) headRoom.material[face] = LYRA_CONCRETE;
+    auto headResponse = [&](const SoundRoom& configured) {
+        auto filter = roomFilter(circuit.build(data,{output},eq,false,&configured));
+        filter->initialize(48000,256,{L"L",L"R"});
+        std::vector<float> left(2048,0),right(2048,0);
+        for (int block=0;block<8;++block) {
+            float* channels[]{left.data()+block*256,right.data()+block*256};
+            if (block==0) { channels[0][0] = .25f; channels[1][0] = -.125f; }
+            filter->process(channels,channels,256);
+        }
+        return std::pair{left,right};
+    };
+    auto head = headResponse(headRoom);
+    require(std::abs(head.first[0]-.25f)<1e-4f && std::abs(head.second[0]+.125f)<1e-4f,
+            "Head source did not pass normal headphone direct channels");
+    double headEcho = 0.0;
+    for (int i=128;i<2048;++i) headEcho += head.first[i]*head.first[i] + head.second[i]*head.second[i];
+    require(headEcho > 1e-7, "Head source did not produce room echoes");
+    SoundRoom moved = headRoom;
+    moved.speakerCount = 2;
+    moved.speakers[0] = {4.8f,3.8f,2.5f,0,1};
+    moved.speakers[1] = {0.1f,0.1f,0.1f,0,1};
+    auto movedHead = headResponse(moved);
+    for (int i=0;i<2048;++i)
+        require(std::abs(movedHead.first[i]-head.first[i])<1e-6f &&
+                std::abs(movedHead.second[i]-head.second[i])<1e-6f,
+                "Head source still depended on speaker placement");
 }
 
 // Keep one processor running: a listener move must update the existing map,
@@ -584,7 +856,17 @@ void run()
     Equalizer eq;
     eq.output = -6;
     eq.bands = {{1300,-3,1.2f},{70,2,1,0,false}};
+    {
+        const Folder hearingDir;
+        require(SetEnvironmentVariableW(L"PUBLIC",hearingDir.path.c_str()),"Cannot isolate hearing test");
+        checkHearing(hearingDir.path,a,b,eq,room);
+        require(SetEnvironmentVariableW(L"PUBLIC",dir.c_str()),"Cannot restore isolated publisher");
+    }
     checkProfiles(dir,a,b,noFront,eq,room);
+    {
+        Circuit adjustmentCircuit;
+        checkSoundAdjustments(adjustmentCircuit,dir,a,eq);
+    }
     const std::string legacy = "Preamp: -12 dB\r\n";
     const auto file = dir/L"config.txt";
     live::writeAtomic(file,legacy);

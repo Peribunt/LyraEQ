@@ -31,6 +31,7 @@ float Desk::physical(C id,float v) const
 
 std::wstring Desk::reading(C id) const
 {
+    if (id==C::BassMono && value(id)<=0) return L"Off";
     if (id==C::Crossfeed) {
         const float channels = value(id);
         if (channels<=.5f) return L"Mono";

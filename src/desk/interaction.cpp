@@ -195,7 +195,7 @@ void Desk::activate(Hit hit)
     case C::Maximize: ShowWindow(window,IsZoomed(window)?SW_RESTORE:SW_MAXIMIZE); break;
     case C::Close: PostMessageW(window,WM_CLOSE,0,0); break;
     case C::Dismiss: toast.clear(); break;
-    case C::PresetMenu: case C::ShapeMenu: case C::Channel: menu = hit.id; break;
+    case C::PresetMenu: case C::ShapeMenu: case C::ReflectionShapeMenu: case C::Channel: menu = hit.id; break;
     case C::Outputs: case C::Refresh:
         toast.clear();
         menu = C::Outputs;
@@ -274,6 +274,7 @@ void Desk::activate(Hit hit)
     case C::MixerView: advanced = effectsView = false; mixerView = true; break;
     case C::Advanced: mixerView = effectsView = false; advanced = true; break;
     case C::CorrectionLink: mixerView = effectsView = false; advanced = true; page = 0; break;
+    case C::HearingLink: mixerView = effectsView = false; advanced = true; page = hearingPage; break;
     case C::EffectsOrder:
         if (hit.index<0 || hit.index>1 || effects.order==EffectOrder(hit.index)) break;
         remember();
@@ -300,6 +301,7 @@ void Desk::activate(Hit hit)
     case C::CorrectionAction: correctionAction(hit.index); break;
     case C::TrackingAction: trackingAction(hit.index); break;
     case C::AnalysisAction: analysisAction(hit.index); break;
+    case C::HearingAction: hearingAction(hit.index); break;
     case C::Units: imperial = hit.index!=0; preferences(true); break;
     case C::Theme: theme = hit.index; preferences(true); break;
     case C::CheckUpdate: checkUpdate(false); break;
@@ -337,6 +339,62 @@ void Desk::activate(Hit hit)
         remember();
         room.bypassEq = !room.bypassEq;
         commit(true);
+        break;
+    case C::WetLimiter:
+        remember();
+        room.limiter = !room.limiter;
+        commit(true);
+        break;
+    case C::AdjustPreset:
+        remember();
+        room.applySoundPreset(hit.index);
+        commit(true);
+        break;
+    case C::ReflectionAdd:
+        if (room.reflectionFilterCount<LYRA_MAX_REFLECTION_FILTERS) {
+            remember();
+            room.addReflectionFilter(2000,70);
+            commit(true);
+        }
+        break;
+    case C::ReflectionRemove:
+        if (room.reflectionFilterCount>0) {
+            remember();
+            room.removeReflectionFilter();
+            commit(true);
+        }
+        break;
+    case C::ReflectionReset:
+        if (room.reflectionFilterCount>0) {
+            remember();
+            room.clearReflectionFilters();
+            commit(true);
+        }
+        break;
+    case C::ReflectionEnable:
+        if (room.reflectionFilterCount>0) {
+            remember();
+            const int index = std::clamp(room.reflectionSelected,0,room.reflectionFilterCount-1);
+            room.reflectionFilters[index].on = !room.reflectionFilters[index].on;
+            commit(true);
+        }
+        break;
+    case C::ReflectionShape:
+        if (room.reflectionFilterCount>0) {
+            remember();
+            const int index = std::clamp(room.reflectionSelected,0,room.reflectionFilterCount-1);
+            room.reflectionFilters[index].shape = std::clamp(hit.index,0,int(std::size(shapes))-1);
+            commit(true);
+        }
+        break;
+    case C::ReflectionPrevious:
+    case C::ReflectionNext:
+        if (room.reflectionFilterCount>0) {
+            const int count = room.reflectionFilterCount;
+            const int index = std::clamp(room.reflectionSelected,0,count-1);
+            room.reflectionSelected = (index + count + (hit.id==C::ReflectionNext?1:-1)) % count;
+            refresh();
+        }
         break;
     case C::AutoGain: {
         remember();
@@ -383,6 +441,13 @@ void Desk::activate(Hit hit)
         room.enabled = !room.enabled;
         modified = true;
         apply();
+        break;
+    case C::RoomSource:
+        if (room.sourceMode == hit.index) break;
+        remember();
+        room.sourceMode = hit.index ? 1 : 0;
+        roomScroll = 0;
+        commit(true);
         break;
     case C::Original:
         remember();
@@ -527,7 +592,8 @@ void Desk::activate(Hit hit)
         eq = std::move(next.eq);
         room = std::move(next.room);
         effects = next.effects;
-        if (inspector!=Room::soundTab && inspector!=Room::allTab) inspector = std::min(inspector,room.speakerCount+1);
+        if (inspector!=Room::soundTab && inspector!=Room::allTab && inspector!=Room::adjustTab)
+            inspector = std::min(inspector,room.speakerCount+1);
         from.pop_back();
         lastWheel = {};
         modified = true;
@@ -585,16 +651,25 @@ void Desk::down(bool twice)
         commit();
         return;
     }
-    if (hover.id == C::None || hover.id == C::Plot) return;
+    if (twice && hover.id == C::ReflectionPlot && room.reflectionFilterCount<LYRA_MAX_REFLECTION_FILTERS) {
+        const float t = std::clamp((mouse.x-reflectionPlot.left)/(reflectionPlot.right-reflectionPlot.left),0.f,1.f);
+        remember();
+        if (room.addReflectionFilter(logarithmic(t,20,20000),65)) commit(true);
+        return;
+    }
+    if (hover.id == C::None || hover.id == C::Plot || hover.id == C::ReflectionPlot) return;
     capture(hover);
     changed = false;
     if (pressed.id==C::AppRoute || pressed.id==C::AppVolume) { mixerDown(); return; }
     if (pressed.id == C::Node) { eq.selected = pressed.index; dirty = true; }
+    if (pressed.id == C::ReflectionNode) room.reflectionSelected = pressed.index;
     if (pressed.id == C::RoomPoint) {
+        if (room.headSource() && pressed.index >= 2) return;
         inspector = pressed.index;
         dragOffset = location(inspector);
     }
     if (pressed.id == C::Aim || pressed.id == C::BeamEdge) {
+        if (room.headSource()) return;
         inspector = std::abs(pressed.index);
         if (pressed.id==C::BeamEdge) {
             const int i = inspector-2;
@@ -631,7 +706,7 @@ void Desk::down(bool twice)
     }
     if (parameter(pressed.id) && !pressed.index) {
         dragTrack = findRegion(pressed)->rect;
-        if (pressed.id!=C::InputGain) remember();
+        if (pressed.id!=C::InputGain && pressed.id!=C::HearingLevel) remember();
         slide();
     }
     refresh();
@@ -658,6 +733,24 @@ void Desk::move(Point p)
     }
     const bool aiming = pressed.id==C::Aim || pressed.id==C::BeamEdge;
     if (pressed.id == C::Aim && inspector >= 2 && room.autoFace) return;
+    if (pressed.id == C::ReflectionNode) {
+        if (!changed) {
+            if (!dragged(2)) return;
+            remember();
+            changed = true;
+        }
+        if (room.reflectionFilterCount>0) {
+            const int index = std::clamp(pressed.index,0,room.reflectionFilterCount-1);
+            room.reflectionSelected = index;
+            const float tx = std::clamp((mouse.x-reflectionPlot.left)/(reflectionPlot.right-reflectionPlot.left),0.f,1.f);
+            const float ty = std::clamp((reflectionPlot.bottom-mouse.y)/(reflectionPlot.bottom-reflectionPlot.top),0.f,1.f);
+            setValue(C::ReflectionHz,logarithmic(tx,20,20000));
+            const int shape = std::clamp(room.reflectionFilters[index].shape,0,int(std::size(shapes))-1);
+            if (shapes[shape].gain) setValue(C::ReflectionRate,ty*100);
+            commit(true);
+        }
+        return;
+    }
     if (pressed.id != C::Node && pressed.id != C::RoomPoint && pressed.id != C::Dimension && !aiming) return;
     if (!changed) {
         if (!dragged(2)) return;
@@ -713,8 +806,8 @@ void Desk::slide()
     const float t = std::clamp((mouse.x-dragTrack.left)/(dragTrack.right-dragTrack.left),0.f,1.f);
     const C id = pressed.id;
     setValue(id,range(id).at(t));
-    if (id==C::InputGain) {
-        modified = true;
+    if (id==C::InputGain || id==C::HearingLevel) {
+        if (id==C::InputGain) modified = true;
         refresh();
     } else if (id==C::Crossfeed) commitEffects();
     else commit(id >= C::Width);
@@ -734,7 +827,8 @@ void Desk::up()
     } else if (clicked && !(changed && action.id==C::Dimension)) {
         if (parameter(action.id)) {
             if (action.index) adjust(action,static_cast<float>(action.index));
-        } else if (action.id != C::None && action.id != C::Node) activate(action);
+        } else if (action.id != C::None && action.id != C::Node &&
+                   action.id != C::ReflectionNode && action.id != C::ReflectionPlot) activate(action);
     }
     refresh();
 }
@@ -756,13 +850,15 @@ void Desk::wheel(float delta)
         return;
     }
     if (pressed.id != C::None || menu != C::None) return;
-    if (roomView && inspector == Room::allTab && roomScrollMax > 0 && ui::contains(roomScrollBox, mouse)) {
+    if (roomView && (inspector == Room::allTab || inspector == Room::adjustTab) &&
+        roomScrollMax > 0 && ui::contains(roomScrollBox, mouse)) {
         roomScroll = std::clamp(roomScroll - delta * roomScrollStep, 0.f, roomScrollMax);
         refresh();
         return;
     }
     if (advanced) {
         if (page==0) scrollCorrection(-int(std::copysign(3.f,delta)));
+        else if (page==hearingPage && hitAt(mouse).id==C::HearingLevel) adjust({C::HearingLevel},delta);
         return;
     }
     finishSize(true);
@@ -782,9 +878,9 @@ void Desk::adjust(Hit target, float steps)
         target.id = C::Quality;
     }
     if (!parameter(target.id)) return;
-    if (target.id==C::InputGain) {
+    if (target.id==C::InputGain || target.id==C::HearingLevel) {
         setValue(target.id,value(target.id)+steps*range(target.id).step);
-        modified = true;
+        if (target.id==C::InputGain) modified = true;
         refresh();
         return;
     }

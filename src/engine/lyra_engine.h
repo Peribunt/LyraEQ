@@ -26,6 +26,8 @@ struct LyraRoom {
     int speakerCount = 2;
     int wooferCount = 0;
     float wooferLowpassHz = 80;
+    // 0 = placed speakers, 1 = listener head / normal headphone channels.
+    int sourceMode = 0;
     int mains() const { return speakerCount-wooferCount; }
     bool woofer(int index) const { return index>=mains(); }
 };

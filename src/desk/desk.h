@@ -11,6 +11,8 @@
 #include "lyra_engine.h"
 #include "scene.h"
 #include "correction.h"
+#include "hearing_playback.h"
+#include "hearing_profile.h"
 #include "tracking.h"
 #include "analysis.h"
 #include <future>
@@ -29,24 +31,32 @@ enum class Control {
     Frequency, Gain, Quality, Output, Width, Depth, Height, Wet, Order, Time, Temperature,
     Facing, Pitch, PosX, PosY, Elevation, BeamWidth, OriginalDb, RoomPreamp, Lowpass, SpeakerGain, InputGain, ResetInputGain, Dismiss, Original,
     AddWoofer, BypassEq, AutoFace, AutoGain, ResetPlacement, Units, QMode, DeleteSaved, Advanced, Page, CorrectionAction, TrackingAction, AnalysisAction,
-    Theme, CheckUpdate, Releases, StartupCheck, InstallUpdate, DismissUpdate, UpdatePanel,
+    HearingAction, HearingLink, HearingLevel, Theme, CheckUpdate, Releases, StartupCheck, InstallUpdate, DismissUpdate, UpdatePanel,
     BandList, SelectBand, WallMenu, AllWalls, CaptureDevice, Inputs,
     CameraMenu, SetCamera, SearchField, CorrectionLink, SavedPhones, UsePhone, DeletePhone, Listen,
     HeadsetMenu, SetHeadset,
     Outputs, Device, Monitor, Detach, UpdateRoomDriver, Refresh, Restore, Mode, Scale, Channel, Flatten,
     CopyCurve, PasteCurve, Hold, Split, Library, LoadSaved, SetChannel, SaveAs,
-    EqView, EffectsView, RoomView, RoomPower, RoomPoint, Inspector, AddSpeaker, RemoveSpeaker, Surface, Material, Polarity,
+    EqView, EffectsView, RoomView, RoomPower, RoomSource, RoomPoint, Inspector, AddSpeaker, RemoveSpeaker, Surface, Material, Polarity,
     Face, Orbit, Dimension, Readout, Projection, Reflections, MirrorPlacement, SelectSurface, Aim, BeamEdge, Radiation,
     MixerView, Routing, AppRoute, AppAuto, AppVolume,
     AppMute, WindowsMixer,
     EffectsOrder, ReverseChannels, CrossfeedFilter, Crossfeed,
-    WooferElevation, WooferGain, WooferAutoGain, WooferPolarity, AutoFaceWoofers
+    WooferElevation, WooferGain, WooferAutoGain, WooferPolarity, AutoFaceWoofers,
+    Clarity, PreDelay, EarlyGain, TailGain, HfDamping, TailDecay, WetWidth, BassMono,
+    WetDucking, PresenceDuck, BinauralAmount, WetLimiter, AdjustPreset,
+    ReflectionPlot, ReflectionNode, ReflectionAdd, ReflectionRemove, ReflectionReset,
+    ReflectionHz, ReflectionQ, ReflectionRate,
+    ReflectionEnable, ReflectionShapeMenu, ReflectionShape, ReflectionPrevious, ReflectionNext
 };
 
 inline bool parameter(Control id)
 {
     return (id >= Control::Frequency && id <= Control::InputGain) || id == Control::Crossfeed ||
-           id == Control::WooferElevation || id == Control::WooferGain;
+           id == Control::WooferElevation || id == Control::WooferGain || id == Control::HearingLevel ||
+           (id >= Control::Clarity && id <= Control::PresenceDuck) ||
+           id == Control::BinauralAmount ||
+           (id >= Control::ReflectionHz && id <= Control::ReflectionRate);
 }
 
 struct Range {
@@ -62,6 +72,7 @@ struct Room : SoundRoom {
     bool enabled = false, edited = false, autoFace = false, autoFaceWoofers = false, mirrorPlacement = false;
     static constexpr int soundTab = LYRA_MAX_SPEAKERS+2;
     static constexpr int allTab = LYRA_MAX_SPEAKERS+3;
+    static constexpr int adjustTab = LYRA_MAX_SPEAKERS+4;
     float lastWidth[LYRA_MAX_SPEAKERS]{80,80,80,80,80,80};
     const wchar_t* label(int i) const {
         constexpr const wchar_t* names[] = {L"L",L"R",L"L2",L"R2",L"L3",L"R3"};
@@ -80,6 +91,7 @@ struct Room : SoundRoom {
     void loadOrigin(const std::string& source);
     Room resetTarget() const;
     const SoundRoom* active() const { return enabled ? this : nullptr; }
+    bool headSource() const { return sourceMode == 1; }
     bool trackFacing(float angle) {
         if (!enabled || std::abs(std::remainder(angle-facing_deg,360.f))<=.02f) return false;
         facing_deg = angle;
@@ -93,6 +105,11 @@ struct Room : SoundRoom {
     void faceAllSpeakers();
     void faceAllWoofers();
     void resetPlacement();
+    void applySoundPreset(int index);
+    float reflectionRate(float hz) const;
+    bool addReflectionFilter(float hz,float rate);
+    void removeReflectionFilter();
+    void clearReflectionFilters();
     int mirrorPartner(int speaker) const;
     void mirrorSpeaker(int source);
     static Room preset(int index);
@@ -166,6 +183,27 @@ private:
     bool advanced = false, imperial = false;
     int page = 0, theme = 0;
     Correction correction;
+    static constexpr int hearingPage = 3;
+    struct HearingSession {
+        enum Stage { Setup, Testing, Review, Saved } stage = Setup;
+        hearing::Playback playback;
+        hearing::Test test;
+        std::optional<hearing::Profile> saved;
+        hearing::Gains gains{};
+        std::wstring endpoint;
+        bool referenceReady = false;
+        int level = hearing::silenceDb;
+        bool bandReady = false;
+        bool paused = false;
+        void updateSound() { playback.setLevel(paused ? hearing::silenceDb : level); }
+        bool canContinue() const { return !paused && level>=hearing::floorDb && playback.running(); }
+        void reset();
+        void playBand();
+    } hearingTest;
+    bool personalCorrection() const;
+    void hearingPanel();
+    void hearingAction(int action);
+    void hearingTick();
     Headphones headsetChoice = Headphones::Auto, headset = Headphones::OverEar;
     std::wstring headphoneId, headphoneName;
     void correctionChanged();
@@ -213,6 +251,7 @@ private:
     RoomCamera camera;
     bool reflections = true;
     Rect surfaceBox{};
+    Rect reflectionPlot{};
     Rect roomScrollBox{};
     float roomScroll = 0, roomScrollMax = 0, roomScrollStep = 30;
     Point dragOffset{}, dragVector{};
@@ -224,7 +263,7 @@ private:
     void sizeChar(wchar_t ch);
     void finishSize(bool accept, bool keepInvalid = false);
     void drawSize(Rect r);
-    bool animating() const { return roomView && !advanced && !mixerView && reflections && visibleDesk(); }
+    bool animating() const { return roomView && !advanced && !mixerView && (reflections || inspector==Room::adjustTab) && visibleDesk(); }
     bool bypass = false;
     bool pending = false;
     bool split = true, modified = false;

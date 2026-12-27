@@ -7,6 +7,7 @@
 #include "circuit.h"
 #include "audio.h"
 #include "equalizer.h"
+#include "hearing_profile.h"
 #include "managed_impulses.h"
 #include <algorithm>
 #include <cmath>
@@ -122,7 +123,7 @@ static std::string roomState(const SoundRoom& r,bool live)
     listener.SetNamedValue(L"y",number(r.listener_y));
     listener.SetNamedValue(L"facingDeg",number(r.facing_deg));
     state.SetNamedValue(L"listener",listener);
-    JsonArray speakers, extras;
+    JsonArray speakers, extras, aims, pitches, beams;
     for (int i=0;i<r.speakerCount;++i) {
         if (!live && i>=2 && !r.woofer(i)) continue;
         const auto& s = r.speakers[i];
@@ -130,15 +131,47 @@ static std::string roomState(const SoundRoom& r,bool live)
         speaker.SetNamedValue(L"x",number(s.x));
         speaker.SetNamedValue(L"y",number(s.y));
         speaker.SetNamedValue(L"z",number(s.z));
-        speaker.SetNamedValue(L"gainDb",number(r.listenerGain(i)));
+        speaker.SetNamedValue(L"gainDb",number(live ? r.speakerGain(i) : r.listenerGain(i)));
         speaker.SetNamedValue(L"polarity",number(s.polarity));
         (i<2 && !r.woofer(i) ? speakers : extras).Append(speaker);
+        aims.Append(number(r.aim.degrees[i]));
+        pitches.Append(number(r.aim.pitch_deg[i]));
+        beams.Append(number(r.aim.width_deg[i]));
     }
     state.SetNamedValue(L"speakers",speakers);
     // The v2 publisher provides four extra position/gain slots. The filter
     // directive distinguishes full-range Desk channels from Studio woofers.
     state.SetNamedValue(L"woofers",extras);
     state.SetNamedValue(L"wooferLowpassHz",number(r.wooferLowpassHz));
+    state.SetNamedValue(L"sourceMode",JsonValue::CreateStringValue(r.sourceMode == 1 ? L"head" : L"speakers"));
+    state.SetNamedValue(L"aimDegrees",aims);
+    state.SetNamedValue(L"aimPitchDeg",pitches);
+    state.SetNamedValue(L"beamWidthDeg",beams);
+    state.SetNamedValue(L"preDelayMs",number(r.preDelayMs));
+    state.SetNamedValue(L"earlyGainDb",number(r.earlyGainDb));
+    state.SetNamedValue(L"tailGainDb",number(r.tailGainDb));
+    state.SetNamedValue(L"clarity",number(r.clarity));
+    state.SetNamedValue(L"hfDampingDb",number(r.hfDampingDb));
+    state.SetNamedValue(L"tailDecayScale",number(r.tailDecayScale));
+    state.SetNamedValue(L"wetWidth",number(r.wetWidth));
+    state.SetNamedValue(L"bassMonoHz",number(r.bassMonoHz));
+    state.SetNamedValue(L"duckingDb",number(r.duckingDb));
+    state.SetNamedValue(L"presenceDuckDb",number(r.presenceDuckDb));
+    state.SetNamedValue(L"binauralAmount",number(r.binauralAmount));
+    state.SetNamedValue(L"limiter",JsonValue::CreateBooleanValue(r.limiter));
+    JsonArray filters;
+    for (int i=0;i<r.reflectionFilterCount;++i) {
+        const auto& filter = r.reflectionFilters[i];
+        JsonObject band;
+        band.SetNamedValue(L"hz",number(filter.hz));
+        band.SetNamedValue(L"q",number(filter.q));
+        band.SetNamedValue(L"rate",number(filter.rate));
+        band.SetNamedValue(L"on",JsonValue::CreateBooleanValue(filter.on));
+        const int shape = std::clamp(filter.shape,0,int(std::size(shapes))-1);
+        band.SetNamedValue(L"shape",JsonValue::CreateStringValue(winrt::to_hstring(shapes[shape].code)));
+        filters.Append(band);
+    }
+    state.SetNamedValue(L"reflectionFilters",filters);
     return winrt::to_string(state.Stringify());
 }
 
@@ -148,17 +181,24 @@ std::string roomJson(const SoundRoom& r) { return roomState(r,false); }
 namespace {
 // Correction is shared, not part of either room. Use the stateless backend
 // curve generator so even EQ-only playback never publishes a room snapshot.
-std::string correctionConfig(const std::filesystem::path& data)
+studio::JsonObject correctionProfile(const std::filesystem::path& data)
 {
     const auto file = data/L"headphone-correction.json";
     std::ifstream in(file,std::ios::binary);
     if (!in && std::filesystem::exists(file)) throw std::runtime_error("Cannot read headphone correction");
     const std::string text(std::istreambuf_iterator<char>{in},{});
-    if (text.empty()) return {};
+    if (text.empty()) return nullptr;
     using namespace winrt::Windows::Data::Json;
     const auto value = JsonValue::Parse(winrt::to_hstring(text));
-    if (value.ValueType()==JsonValueType::Null) return {};
-    const auto profile = value.GetObject();
+    if (value.ValueType()==JsonValueType::Null) return nullptr;
+    return value.GetObject();
+}
+
+std::string correctionConfig(const std::filesystem::path& data)
+{
+    using namespace winrt::Windows::Data::Json;
+    const auto profile = correctionProfile(data);
+    if (!profile) return {};
     JsonObject curve;
     curve.SetNamedValue(L"preamp",profile.GetNamedValue(L"preampDb"));
     curve.SetNamedValue(L"bands",profile.GetNamedValue(L"bands"));
@@ -188,6 +228,7 @@ bool wet(const SoundRoom* room,bool stereo)
 
 double originalGain(const SoundRoom& room)
 {
+    if (room.sourceMode==1) return 0.0;
     return room.original ? std::pow(10.,room.originalDb/20.) : 1.-room.mix;
 }
 
@@ -313,7 +354,7 @@ std::string publishRoom(LyraStudio* session,const SoundRoom& room,double dryGain
     }
     auto snippet = winrt::to_string(call(session,"room.snippet").GetString());
     std::string options;
-    if (room.mains()!=2) options = " speakers="+std::to_string(room.mains());
+    if (room.mains()!=2 && room.sourceMode!=1) options = " speakers="+std::to_string(room.mains());
     if (std::any_of(std::begin(room.material),std::end(room.material),[](int id){ return id>=LYRA_BRICK; })) {
         options += " surfaces=";
         for (int i=0;i<LYRA_SURFACES;++i) {
@@ -347,7 +388,7 @@ std::string separateDrySnippet(const SoundRoom& room,std::string snippet,const s
 }
 
 void compose(std::string& result,const Outputs& outputs,const Equalizer& eq,const SoundRoom* room,
-             LyraStudio* session,bool media,const std::string* correction,const Effects& effects)
+             LyraStudio* session,bool media,const Effects& effects)
 {
     // room.set_applied flushes the entire global configuration. Compose the
     // same dry/room split inside this profile's playback scope instead.
@@ -367,15 +408,53 @@ void compose(std::string& result,const Outputs& outputs,const Equalizer& eq,cons
         if (bypassEq && !outputs.eqOnly.empty()) route(result,outputs.eqOnly,filters);
     }
     if (!after.empty()) route(result,outputs.devices,after);
-    if (correction && !correction->empty()) route(result,outputs.devices,*correction);
 }
+}
+
+Equalizer readHeadphoneCorrection(const std::filesystem::path& data)
+{
+    try {
+        const auto object = correctionProfile(data);
+        if (!object) return {};
+        Equalizer curve;
+        curve.output = float(object.GetNamedNumber(L"preampDb"));
+        curve.name = object.GetNamedString(L"name",L"");
+        for (const auto& item : object.GetNamedArray(L"bands")) {
+            const auto filter = item.GetObject();
+            if (!filter.GetNamedBoolean(L"enabled",true)) continue;
+            const auto code = winrt::to_string(filter.GetNamedString(L"type"));
+            const auto shape = std::find_if(std::begin(shapes),std::end(shapes),[&](const Shape& s){ return code==s.code; });
+            if (shape==std::end(shapes)) throw std::runtime_error("Unsupported correction filter");
+            curve.bands.push_back({float(filter.GetNamedNumber(L"frequency")),float(filter.GetNamedNumber(L"gain")),
+                float(filter.GetNamedNumber(L"q")),int(shape-shapes),true,winrt::to_string(filter.GetNamedString(L"channel",L""))});
+        }
+        return curve;
+    } catch (const winrt::hresult_error& e) { throw std::runtime_error(winrt::to_string(e.message())); }
 }
 
 void Circuit::reloadCorrection(const std::filesystem::path& data)
 {
+    hearingFilters.clear();
     correction.reset();
     try { correction = correctionConfig(data); }
     catch (const winrt::hresult_error& e) { throw std::runtime_error(winrt::to_string(e.message())); }
+}
+
+const std::string& Circuit::correctionFor(const std::filesystem::path& data,const Endpoint& output)
+{
+    if (!correction) reloadCorrection(data);
+    if (hearing::supported(output)) {
+        // The hearing test measures the residual after headphone EQ. Cache
+        // the combined chain only for outputs with a personal adjustment.
+        auto [it,inserted] = hearingFilters.try_emplace(output.guid);
+        if (inserted) {
+            const auto profile = hearing::load(data,output);
+            if (profile && profile->enabled)
+                it->second = *correction + hearing::filters(hearing::correction(profile->thresholds));
+        }
+        if (!it->second.empty()) return it->second;
+    }
+    return *correction;
 }
 
 std::string Circuit::build(const std::filesystem::path& data,const std::vector<Endpoint>& selected,
@@ -385,23 +464,28 @@ std::string Circuit::build(const std::filesystem::path& data,const std::vector<E
 {
     if (bypass || selected.empty()) return {};
     Outputs musicOutputs, mediaOutputs;
+    const auto isMedia = [&](const Endpoint& endpoint) {
+        return mediaEq && !mediaGuid.empty() && !_wcsicmp(endpoint.guid.c_str(),mediaGuid.c_str());
+    };
     for (const auto& endpoint : selected) {
         validateGuid(endpoint);
-        const bool match = mediaEq && !mediaGuid.empty() && !_wcsicmp(endpoint.guid.c_str(),mediaGuid.c_str());
-        (match ? mediaOutputs : musicOutputs).add(endpoint);
+        (isMedia(endpoint) ? mediaOutputs : musicOutputs).add(endpoint);
     }
     if (!wet(room,!musicOutputs.stereo.empty())) room = nullptr;
     if (!wet(mediaRoom,!mediaOutputs.stereo.empty())) mediaRoom = nullptr;
-    if (!correction && ((musicCorrection && !musicOutputs.devices.empty()) || (mediaCorrection && !mediaOutputs.devices.empty())))
-        reloadCorrection(data);
     try {
         if (room && !music) music = studio::live(data,studio::Mapping::Music);
         if (mediaRoom && !media) media = studio::live(data,studio::Mapping::Media);
         std::string result;
         if (!musicOutputs.devices.empty())
-            compose(result,musicOutputs,eq,room,music,false,musicCorrection ? &*correction : nullptr,effects);
+            compose(result,musicOutputs,eq,room,music,false,effects);
         if (!mediaOutputs.devices.empty())
-            compose(result,mediaOutputs,*mediaEq,mediaRoom,media,true,mediaCorrection ? &*correction : nullptr,effects);
+            compose(result,mediaOutputs,*mediaEq,mediaRoom,media,true,effects);
+        for (const auto& endpoint : selected) {
+            if (!(isMedia(endpoint) ? mediaCorrection : musicCorrection)) continue;
+            const auto& filters = correctionFor(data,endpoint);
+            if (!filters.empty()) route(result,std::string(endpoint.guid.begin(),endpoint.guid.end()),filters);
+        }
         result += "Device: all\r\n";
         return result;
     } catch (const winrt::hresult_error& e) { throw std::runtime_error(winrt::to_string(e.message())); }
@@ -415,7 +499,7 @@ std::string Circuit::buildRouted(const std::filesystem::path& data,const Endpoin
     validateGuid(cable);
     validateGuid(output);
     if (!wet(room,cable.supportsRoom())) room = nullptr;
-    if (correctionEnabled && !correction) reloadCorrection(data);
+    const auto* finalFilters = correctionEnabled ? &correctionFor(data,output) : nullptr;
     try {
         std::string result;
         const std::string cableId(cable.guid.begin(),cable.guid.end());
@@ -435,18 +519,25 @@ std::string Circuit::buildRouted(const std::filesystem::path& data,const Endpoin
                 if (!before.empty()) route(result,cableId,before);
                 route(result,cableId,snippet);
                 if (!after.empty()) route(result,cableId,after);
-                if (correctionEnabled && !correction->empty()) route(result,cableId,*correction);
+                if (finalFilters && !finalFilters->empty()) route(result,cableId,*finalFilters);
             } else {
                 // Both wet and dry reach the physical output's shared EQ and
                 // correction through the relay; the cable only renders Room.
                 route(result,cableId,publishRoom(music,*room,originalGain(*room),false));
             }
         }
-        // Media and system sounds still use the physical output's APO.
+        // Media and system sounds still use the physical output's APO. The
+        // routed Music relay is a raw stream, so it skips pre-mix processing;
+        // Equalizer APO installations that register both stages can still run
+        // the post-mix APO on it. Keep the physical chain in pre-mix while
+        // bypassEq is active so the relay is not equalized a second time while
+        // Media and system sounds keep their EQ and correction.
+        if (room && room->bypassEq)
+            result += "Stage: pre-mix\r\n";
         if (!before.empty()) route(result,id,before);
         route(result,id,filters);
         if (!after.empty()) route(result,id,after);
-        if (correctionEnabled && !correction->empty()) route(result,id,*correction);
+        if (finalFilters && !finalFilters->empty()) route(result,id,*finalFilters);
         result += "Device: all\r\n";
         return result;
     } catch (const winrt::hresult_error& e) { throw std::runtime_error(winrt::to_string(e.message())); }
@@ -456,6 +547,7 @@ void Circuit::disconnect() noexcept
 {
     lyra_studio_destroy(std::exchange(music,nullptr));
     lyra_studio_destroy(std::exchange(media,nullptr));
+    hearingFilters.clear();
     correction.reset();
 }
 Circuit::~Circuit() { disconnect(); }
