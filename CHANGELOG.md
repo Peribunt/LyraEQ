@@ -2,6 +2,38 @@
 
 All notable changes to Lyra EQ are documented here.
 
+## [1.6.0] - 2026-12-26
+
+### Added
+
+- **Head source mode** in Room → Speakers → Source: switch between **Speakers**
+  (placed speaker emulation) and **Head** (normal headphone L/R channels at the
+  listener's head). In Head mode the direct L/R signal passes through unchanged
+  while room reflections and the late tail radiate from the listener position;
+  speaker placement is saved and resumes when switching back. Persisted as
+  `RoomState.sourceMode`, `LyraRoom 16` presets and the shared snapshot limiter
+  bit; offline synthesis, live engine, analysis and BRIR export all support it.
+- **Head tracking face-mesh overlay**: the webcam preview now draws the live
+  468-point Argus face-mesh wireframe over the detected face, following
+  **Flip preview** and the preview's aspect-fit scaling.
+- **Binaural directivity tuning**: reduced ear-canal resonance mix, pinna cue
+  gains and head-shadow high-frequency attenuation in both live and offline
+  synthesis to remove the cupped/muffled direct sound while retaining spatial
+  cues.
+
+### Fixed
+
+- **Zero reflection rate**: offline synthesis now applies the reflection-rate
+  kernel to the late tail after normalization (instead of renormalizing it back
+  to full level) and honors non-gain reflection filter shapes, so 0% gain
+  filters mute both early reflections and the tail.
+- **Live reflection-rate wet muting**: verified zero-rate shelves mute the
+  live wet reflections and tail while leaving the direct path untouched.
+
+### Changed
+
+- Stable release build version: `1.6.0` (backend `1.6.0`).
+
 ## [1.5.0] - 2026-12-25
 
 ### Added
